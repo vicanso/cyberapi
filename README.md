@@ -37,9 +37,9 @@ https://github.com/user-attachments/assets/297d1175-ae28-4d9b-a581-5bfd0e90b917
 **Cyber API** is a native API client for HTTP, GraphQL, gRPC and server-sent events. [GPUI](https://www.gpui.rs/) — the engine behind the Zed editor — draws it on the GPU, so a project with thousands of APIs opens at once.
 
 - ⚡ **Native and instant** — macOS, Windows and Linux; no Electron, no web view.
-- 🧩 **Every kind of API** — REST; GraphQL with schema completion; gRPC from server reflection or `.proto` files; WebSocket; event streams shown as they arrive.
-- 🔍 **See what really happened** — DNS, TCP, TLS and server time; the request as it went out; JSON formatted by default, as a tree or filtered with JSONPath; history, and the same checks from the app or `cyberapi-cli` in CI.
-- 🔗 **Less copy and paste** — switch environments beside the project's name, inherit auth from a folder, chain a response with `{{g(api, data.token)}}`, and follow an OpenAPI source while the values and secrets you typed stay.
+- 🧩 **Every kind of API** — REST; GraphQL with schema completion; gRPC from server reflection or `.proto` files; WebSocket; SSE event streams with automatic AI LLM aggregation (OpenAI, Anthropic, Gemini, Ollama: live Markdown, thinking, tool calls, TTFT & tok/s).
+- 🔍 **Inspect, test & benchmark** — DNS, TCP, TLS and server time; the request as it went out; JSON formatted by default, as a tree or filtered with JSONPath; history, CI checks via `cyberapi-cli`, and built-in load testing with live latency/RPS charts and HTML/JSON reports.
+- 🔗 **Docs, mocks & less copy-paste** — switch environments beside the project's name, inherit auth from a folder, chain responses with `{{g(api, data.token)}}`, follow an OpenAPI source while keeping your values and secrets, run a Schema/Faker mock server, and export standalone HTML or Markdown docs.
 - 👥 **Built for teams** — a self-hosted web version from the same code; the desktop app signs in, works offline and syncs when you choose.
 - 🤖 **Ready for AI assistants** — Claude Code, Cursor and other MCP clients read your APIs, secrets masked, and send them when you allow.
 
@@ -49,7 +49,7 @@ https://github.com/user-attachments/assets/297d1175-ae28-4d9b-a581-5bfd0e90b917
 
 Sending a request, an event stream as it arrives, and syncing an OpenAPI document into the tree. GraphQL, the JSON tree, and the DNS / TCP / TLS timings are in the [gallery](./docs/GALLERY.md).
 
-Coming from Postman, Insomnia, Hoppscotch, Bruno or Swagger? **Import the collection, or just paste a cURL command.**
+Coming from Postman, Insomnia, Hoppscotch, Bruno, Yaak, Apidog or Swagger? **Import the collection, or just paste a cURL command.**
 
 📖 **[Every feature in detail →](./docs/FEATURES.md)**
 

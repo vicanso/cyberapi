@@ -28,7 +28,7 @@ A version in italics is in nightly builds until that release.
 - Copy or move an API or a folder to another project — the project, then the folder. The whole request and a folder's settings go along. The response history does not. Variables the other project lacks are named afterwards (*0.4.1*).
 - Undo a delete from its notice within 10 seconds. It comes back where it was, with what it held and its pins. Its APIs' response history does not (*0.4.1*).
 - ⌘/Ctrl-Enter sends, ⌘/Ctrl-N adds an API, ⌘/Ctrl-F finds one, ⌘/Ctrl-L goes to the address. Arrow keys walk the tree. Delete and ⌘/Ctrl-D delete and duplicate. A list shows every shortcut.
-- ⌘/Ctrl-K opens the command palette on any page: find an API in any project (name, path, folder, method, pinyin), open a project, switch the environment, or run a command (new API, import, run, recent responses, settings).
+- ⌘/Ctrl-K opens the command palette on any page: find an API in any project (name, path, folder, method, pinyin), open a project, switch the environment, or run a command (new API, import, run, load test, recent responses, settings).
 
 ## Requests
 
@@ -111,7 +111,7 @@ Saved from each response and sent with the requests they match, across every pro
 
 Paste a cURL command to make an API, or copy any request as cURL, HTTPie, JavaScript `fetch`, Node axios, Python `requests`, PHP Guzzle, Go `net/http`, Rust reqwest, Java or C# `HttpClient`, or Swift `URLSession`.
 
-Import Postman, Insomnia, Hoppscotch, Thunder Client, Yaak, Apidog, Bruno, Swagger 2 / OpenAPI 3, HAR, `.http` files and cURL. Common Postman, Bruno, Insomnia and Apidog test / post-response scripts convert statically to native assertions and extractions (unconverted statements are appended to the API description). Importing again updates matching APIs by default and keeps the values you typed, and an import report lists any unconverted scripts, unrecognized templates, or unsupported auth and bodies that could not be imported as-is. Export projects or folders as CyberAPI JSON, Postman Collection v2.1, OpenAPI 3 YAML, HAR 1.2, `.http`, or standalone HTML documentation. A project or folder can remember the address it came from and sync later.
+Import Postman, Insomnia, Hoppscotch, Thunder Client, Yaak, Apidog, Bruno, Swagger 2 / OpenAPI 3, HAR, `.http` files and cURL. Common Postman, Bruno, Insomnia and Apidog test / post-response scripts convert statically to native assertions and extractions (unconverted statements are appended to the API description). Importing again updates matching APIs by default and keeps the values you typed, and an import report lists any unconverted scripts, unrecognized templates, or unsupported auth and bodies that could not be imported as-is. Export projects or folders as CyberAPI JSON, Postman Collection v2.1, OpenAPI 3 YAML, HAR 1.2, `.http`, or standalone HTML / Markdown documentation. A project or folder can remember the address it came from and sync later.
 
 [Import and export](./IMPORT.md) — formats, what an update keeps, export. [Sync from a source](./SOURCE.md) — a bound document, including a scheduled sync that follows the document and leaves your values and secrets.
 

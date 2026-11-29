@@ -37,9 +37,9 @@ https://github.com/user-attachments/assets/297d1175-ae28-4d9b-a581-5bfd0e90b917
 **Cyber API** 是原生的 API 客户端，支持 HTTP、GraphQL、gRPC 和服务器推送事件。界面由 Zed 编辑器背后的 [GPUI](https://www.gpui.rs/) 在 GPU 上绘制，几千个接口的项目也是立即打开。
 
 - ⚡ **原生、即开** —— macOS、Windows、Linux；不是 Electron，也不套网页。
-- 🧩 **各种接口都能调** —— REST；GraphQL 按 Schema 补全；gRPC 从服务器反射或 `.proto` 文件取方法；WebSocket；事件流边收边显示。
-- 🔍 **看清每一次请求** —— DNS、TCP、TLS、服务器各花多久；实际发出的请求原样可查；JSON 默认美化缩进，可看树形或用 JSONPath 过滤；有历史，应用里和 CI 的 `cyberapi-cli` 做同样的检查。
-- 🔗 **少复制粘贴** —— 在项目名旁切换环境，认证由目录往下继承，用 `{{g(接口, data.token)}}` 把上一个响应接进下一个请求；OpenAPI 来源跟文档走，你填的参数值和密钥留下。
+- 🧩 **各种接口都能调** —— REST；GraphQL 按 Schema 补全；gRPC 从服务器反射或 `.proto` 文件取方法；WebSocket；SSE 事件流边收边显示，并自动聚合 OpenAI / Anthropic / Gemini / Ollama 大模型流式输出（实时 Markdown、思考过程、工具调用、TTFT 与速率）。
+- 🔍 **看清、检查与压测** —— DNS、TCP、TLS、服务器各段耗时；实际发出报文原样可查；JSON 默认美化，支持树形与 JSONPath 过滤；历史对比、`cyberapi-cli` CI 断言，以及内置压测（实时耗时/吞吐图表与 HTML / JSON 报告）。
+- 🔗 **文档、Mock 与少复制粘贴** —— 项目名旁切换环境、目录级鉴权继承、`{{g(接口, data.token)}}` 响应串联、OpenAPI 源文档保值同步，并内置 Schema/Faker 动态 Mock 与单文件 HTML / Markdown 文档导出。
 - 👥 **团队协作** —— 同一份代码的网页版可自行部署；桌面版登录后离线编辑，想同步时再同步。
 - 🤖 **接入 AI 助手** —— Claude Code、Cursor 等 MCP 客户端可以读取你的接口（敏感值打码），经你允许还能发送。
 
@@ -49,7 +49,7 @@ https://github.com/user-attachments/assets/297d1175-ae28-4d9b-a581-5bfd0e90b917
 
 发送一次请求、事件流边到边显示，以及把一份 OpenAPI 文档同步进项目树。GraphQL、JSON 树，以及 DNS / TCP / TLS 各段耗时见[图集](./docs/GALLERY_zh.md)。
 
-从 Postman、Insomnia、Hoppscotch、Bruno 或 Swagger 过来？**导入集合，或者直接粘贴 cURL 命令。**
+从 Postman、Insomnia、Hoppscotch、Bruno、Yaak、Apidog 或 Swagger 过来？**导入集合，或者直接粘贴 cURL 命令。**
 
 📖 **[完整功能说明 →](./docs/FEATURES_zh.md)**
 
