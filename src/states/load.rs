@@ -5,7 +5,8 @@
 
 use super::WorkspaceState;
 use super::api::remember_typed;
-use cyberapi_core::load::{Plan, Sample, Summary, summary};
+use cyberapi_core::load::{LatencyBucket, Plan, Sample, Summary, TimelinePoint, latency_histogram, summary, timeline};
+use cyberapi_core::load_report::{LoadReportMeta, html_report, json_report};
 use cyberapi_core::model::HttpRequest;
 use cyberapi_core::send;
 use cyberapi_core::template::{Answers, Prompt};
@@ -27,6 +28,9 @@ pub struct LoadState {
     api: ItemId,
     samples: Vec<Sample>,
     summary: Summary,
+    histogram: Vec<LatencyBucket>,
+    timeline: Vec<TimelinePoint>,
+    tested_target: Option<(String, String)>,
     plan: Option<Plan>,
     running: Option<Task<()>>,
     started: Option<Instant>,
@@ -48,6 +52,9 @@ impl LoadState {
             api,
             samples: Vec::new(),
             summary: Summary::default(),
+            histogram: Vec::new(),
+            timeline: Vec::new(),
+            tested_target: None,
             plan: None,
             running: None,
             started: None,
@@ -93,6 +100,48 @@ impl LoadState {
         &self.summary
     }
 
+    pub fn histogram(&self) -> &[LatencyBucket] {
+        &self.histogram
+    }
+
+    pub fn timeline(&self) -> &[TimelinePoint] {
+        &self.timeline
+    }
+
+    fn report_meta<'a>(&'a self, name: &'a str, generated_at: Option<&'a str>) -> Option<LoadReportMeta<'a>> {
+        if self.samples.is_empty() {
+            return None;
+        }
+        let plan = self.plan?;
+        let elapsed = self.took.unwrap_or(self.sent_for);
+        let (method, uri) = match &self.tested_target {
+            Some((method, uri)) => (method.as_str(), uri.as_str()),
+            None => ("", ""),
+        };
+        Some(LoadReportMeta {
+            name,
+            method,
+            uri,
+            plan,
+            elapsed,
+            generated_at,
+        })
+    }
+
+    /// Exports the latest load test result as formatted JSON.
+    pub fn export_json(&self, name: &str) -> Option<String> {
+        let generated = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
+        let meta = self.report_meta(name, Some(&generated))?;
+        Some(json_report(&meta, &self.summary, &self.samples))
+    }
+
+    /// Exports the latest load test result as a self-contained HTML report with SVG charts.
+    pub fn export_html(&self, name: &str) -> Option<String> {
+        let generated = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
+        let meta = self.report_meta(name, Some(&generated))?;
+        Some(html_report(&meta, &self.summary, &self.samples))
+    }
+
     /// The plan of the test under way, or the last one.
     pub fn plan(&self) -> Option<Plan> {
         self.plan
@@ -120,18 +169,26 @@ impl LoadState {
         let api = self.api.clone();
         if !workspace.read(cx).bodies_present(std::slice::from_ref(&api)) && workspace.read(cx).kept_api(&api).is_none()
         {
-            let load = cx.entity();
+            let load = cx.entity().downgrade();
             workspace.update(cx, |workspace, cx| {
                 workspace.with_bodies(
                     vec![api],
                     Box::new(move |_, cx| {
-                        load.update(cx, |load, cx| load.start(plan, prompts, cx));
+                        // Defer so `WorkspaceState::update` releases its borrow before
+                        // `LoadState` reads the loaded request body.
+                        cx.defer(move |cx| {
+                            let _ = load.update(cx, |load, cx| load.start_now(plan, prompts, cx));
+                        });
                     }),
                     cx,
                 );
             });
             return;
         }
+        self.start_now(plan, prompts, cx);
+    }
+
+    fn start_now(&mut self, plan: Plan, prompts: HashMap<String, String>, cx: &mut Context<Self>) {
         let (Some(workspace), Some(request)) = (self.workspace.upgrade(), self.request(cx)) else {
             return;
         };
@@ -144,8 +201,11 @@ impl LoadState {
         remember_typed(&self.collection, &prompts, cx);
         let plan = plan.bounded();
         self.plan = Some(plan);
+        self.tested_target = Some((request.method.as_str().to_string(), request.uri.clone()));
         self.samples.clear();
         self.summary = Summary::default();
+        self.histogram.clear();
+        self.timeline.clear();
         self.failure = None;
         self.took = None;
         self.sent_for = Duration::ZERO;
@@ -182,13 +242,14 @@ impl LoadState {
                 this.running = None;
                 // Over when the last send ended: the frames' waits after it
                 // are not the test's.
-                this.took = Some(if this.samples.is_empty() {
+                let elapsed = if this.samples.is_empty() {
                     started.elapsed()
                 } else {
                     this.sent_for
-                });
+                };
+                this.took = Some(elapsed);
                 this.failure = failure.err();
-                this.summary = summary(&this.samples, this.sent_for);
+                this.recompute(this.sent_for);
                 cx.notify();
             });
         }));
@@ -201,7 +262,8 @@ impl LoadState {
             if let Some(started) = self.started {
                 self.took = Some(started.elapsed());
             }
-            self.summary = summary(&self.samples, self.took.unwrap_or_default());
+            let elapsed = self.took.unwrap_or_default();
+            self.recompute(elapsed);
             cx.notify();
         }
     }
@@ -211,8 +273,14 @@ impl LoadState {
             self.sent_for = self.sent_for.max(last);
         }
         self.samples.extend(told);
-        self.summary = summary(&self.samples, self.sent_for);
+        self.recompute(self.sent_for);
         cx.notify();
+    }
+
+    fn recompute(&mut self, elapsed: Duration) {
+        self.summary = summary(&self.samples, elapsed);
+        self.histogram = latency_histogram(&self.samples, 10);
+        self.timeline = timeline(&self.samples, elapsed, 20);
     }
 }
 

@@ -56,6 +56,7 @@ enum Command {
     Import,
     SyncSource,
     Run,
+    LoadTest,
     Recent,
     Variables,
     Projects,
@@ -73,6 +74,7 @@ impl Command {
             Self::Import => t!("import.title"),
             Self::SyncSource => t!("source.open"),
             Self::Run => t!("run.project"),
+            Self::LoadTest => t!("load.menu"),
             Self::Recent => t!("recent.open"),
             Self::Variables => t!("palette.variables"),
             Self::Projects => t!("palette.projects"),
@@ -91,6 +93,7 @@ impl Command {
             Self::Import => Icons::Import,
             Self::SyncSource => Icons::RefreshCw,
             Self::Run => Icons::Play,
+            Self::LoadTest => Icons::Gauge,
             Self::Recent => Icons::Clock,
             Self::Variables => Icons::Globe,
             Self::Projects => Icons::FolderOpen,
@@ -200,6 +203,9 @@ impl PaletteView {
             // B7: an editor's, as importing is.
             if workspace.read(cx).editable() {
                 commands.push(Command::SyncSource);
+            }
+            if crate::this_build::load_tests() && workspace.read(cx).opened().is_some() {
+                commands.push(Command::LoadTest);
             }
             commands.extend([Command::Run, Command::Recent, Command::Variables, Command::Projects]);
         }
@@ -312,6 +318,29 @@ impl PaletteView {
                 (Command::Import, Some(weak), _) => open_import_dialog(weak, None, window, cx),
                 (Command::SyncSource, _, Some(state)) => super::source_dialog::open_source_dialog(state, window, cx),
                 (Command::Run, _, Some(state)) => open_run_dialog(state, None, window, cx),
+                (Command::LoadTest, _, Some(state)) => {
+                    let target = {
+                        let workspace = state.read(cx);
+                        workspace.opened().cloned().map(|id| {
+                            let name = workspace
+                                .tree()
+                                .get(&id)
+                                .map(|node| node.name().to_string())
+                                .or_else(|| {
+                                    workspace
+                                        .tabs()
+                                        .into_iter()
+                                        .find(|tab| tab.id == id)
+                                        .map(|tab| tab.name)
+                                })
+                                .unwrap_or_default();
+                            (id, name)
+                        })
+                    };
+                    if let Some((id, name)) = target {
+                        super::load_dialog::open_load_dialog(state, id, name, window, cx);
+                    }
+                }
                 (Command::Recent, _, Some(state)) => open_recent_dialog(state, window, cx),
                 (Command::Variables, _, Some(state)) => {
                     open_variables_dialog(&state, VariableCategory::Environment, window, cx)

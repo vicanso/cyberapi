@@ -4,6 +4,7 @@
 //! percentiles), and how they ended. It is only shown: nothing goes into
 //! the history.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// The most senders at once.
@@ -182,6 +183,244 @@ pub fn summary(samples: &[Sample], elapsed: Duration) -> Summary {
     }
 }
 
+/// One bucket of a load test's latency distribution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatencyBucket {
+    pub from_ms: u64,
+    pub to_ms: u64,
+    pub label: String,
+    pub count: usize,
+}
+
+/// One time slice along a load test's duration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelinePoint {
+    pub second: f64,
+    pub label: String,
+    pub rps: f64,
+    pub mean_ms: f64,
+    pub p95_ms: f64,
+    pub count: usize,
+    pub failed: usize,
+}
+
+fn format_single_us(us: u64) -> String {
+    if us < 1_000 {
+        format!("{us}µs")
+    } else if us < 1_000_000 {
+        let ms = us as f64 / 1_000.0;
+        if us.is_multiple_of(1_000) {
+            format!("{}ms", us / 1_000)
+        } else {
+            format!("{ms:.1}ms")
+        }
+    } else {
+        format!("{:.2}s", us as f64 / 1_000_000.0)
+    }
+}
+
+fn format_bucket_pair(low_us: u64, high_us: u64, max_us: u64, step_us: u64, exact_us: bool) -> String {
+    if exact_us || max_us < 1_000 {
+        return format!("{low_us}–{high_us}µs");
+    }
+    if step_us < 1_000 || max_us < 10_000 {
+        return format!("{:.1}–{:.1}ms", low_us as f64 / 1_000.0, high_us as f64 / 1_000.0);
+    }
+    if max_us < 10_000_000 {
+        return format!("{}–{}ms", low_us / 1_000, high_us.div_ceil(1_000));
+    }
+    format!(
+        "{:.2}–{:.2}s",
+        low_us as f64 / 1_000_000.0,
+        high_us as f64 / 1_000_000.0
+    )
+}
+
+fn all_unique(labels: &[String]) -> bool {
+    let seen: HashSet<&str> = labels.iter().map(String::as_str).collect();
+    seen.len() == labels.len()
+}
+
+/// Splits `samples`'s durations into up to `bucket_count` non-overlapping buckets
+/// with strictly unique labels (`ScaleBand`-safe).
+pub fn latency_histogram(samples: &[Sample], bucket_count: usize) -> Vec<LatencyBucket> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let durations_us: Vec<u64> = samples
+        .iter()
+        .map(|s| s.took.as_micros().min(u128::from(u64::MAX)) as u64)
+        .collect();
+    let Some(&min_us) = durations_us.iter().min() else {
+        return Vec::new();
+    };
+    let Some(&max_us) = durations_us.iter().max() else {
+        return Vec::new();
+    };
+    if min_us == max_us {
+        return vec![LatencyBucket {
+            from_ms: min_us / 1_000,
+            to_ms: max_us.div_ceil(1_000),
+            label: format_single_us(min_us),
+            count: samples.len(),
+        }];
+    }
+    let span_us = max_us - min_us;
+    let buckets = bucket_count
+        .clamp(1, 24)
+        .min(samples.len())
+        .min((span_us as usize).max(1))
+        .max(1);
+    let step = span_us.div_ceil(buckets as u64).max(1);
+    let mut counts = vec![0usize; buckets];
+    for us in durations_us {
+        let index = ((us - min_us) / step).min(buckets as u64 - 1) as usize;
+        counts[index] += 1;
+    }
+    let ranges: Vec<(u64, u64)> = (0..buckets)
+        .map(|i| {
+            let low = min_us + i as u64 * step;
+            let high = if i + 1 == buckets {
+                max_us
+            } else {
+                (min_us + (i as u64 + 1) * step).min(max_us)
+            };
+            (low, high)
+        })
+        .collect();
+
+    let mut labels: Vec<String> = ranges
+        .iter()
+        .map(|&(low, high)| format_bucket_pair(low, high, max_us, step, false))
+        .collect();
+    if !all_unique(&labels) {
+        labels = ranges
+            .iter()
+            .map(|&(low, high)| format_bucket_pair(low, high, max_us, step, true))
+            .collect();
+    }
+
+    ranges
+        .into_iter()
+        .zip(labels)
+        .zip(counts)
+        .map(|(((low, high), label), count)| LatencyBucket {
+            from_ms: low / 1_000,
+            to_ms: high.div_ceil(1_000),
+            label,
+            count,
+        })
+        .collect()
+}
+
+fn format_slice_label(end_secs: f64, slice_secs: f64, precise: bool) -> String {
+    if precise {
+        return if slice_secs < 1.0 {
+            format!("{:.2}ms", end_secs * 1_000.0)
+        } else {
+            format!("{end_secs:.3}s")
+        };
+    }
+    if slice_secs < 0.01 {
+        format!("{:.1}ms", end_secs * 1_000.0)
+    } else if slice_secs < 0.1 {
+        format!("{:.0}ms", end_secs * 1_000.0)
+    } else if slice_secs < 1.0 {
+        format!("{end_secs:.2}s")
+    } else if slice_secs < 10.0 {
+        format!("{end_secs:.1}s")
+    } else {
+        format!("{end_secs:.0}s")
+    }
+}
+
+/// Aggregates `samples` across evenly spaced time slices for trend charts
+/// with strictly unique x labels (`ScalePoint`-safe).
+pub fn timeline(samples: &[Sample], elapsed: Duration, max_points: usize) -> Vec<TimelinePoint> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let span = elapsed.max(samples.iter().map(|s| s.at).max().unwrap_or(Duration::ZERO));
+    let total_secs = span.as_secs_f64();
+    if total_secs <= 0.0 {
+        let mut took: Vec<Duration> = samples.iter().map(|s| s.took).collect();
+        took.sort_unstable();
+        let total: Duration = took.iter().sum();
+        let mean_ms = (total / took.len() as u32).as_secs_f64() * 1_000.0;
+        let p95_ms = percentile(&took, 95).as_secs_f64() * 1_000.0;
+        let failed = samples.iter().filter(|s| s.failed()).count();
+        return vec![TimelinePoint {
+            second: 0.0,
+            label: "0s".into(),
+            rps: 0.0,
+            mean_ms,
+            p95_ms,
+            count: samples.len(),
+            failed,
+        }];
+    }
+
+    let cap = max_points.clamp(2, 60);
+    let points = if total_secs >= 2.0 {
+        (total_secs.ceil() as usize).clamp(2, cap)
+    } else {
+        samples.len().min(cap).clamp(2, 12)
+    };
+    let slice_secs = total_secs / points as f64;
+    let mut slices: Vec<Vec<&Sample>> = vec![Vec::new(); points];
+    for sample in samples {
+        let idx = ((sample.at.as_secs_f64() / slice_secs).floor() as usize).min(points - 1);
+        slices[idx].push(sample);
+    }
+
+    let ends: Vec<f64> = (0..points).map(|i| (i + 1) as f64 * slice_secs).collect();
+    let mut labels: Vec<String> = ends
+        .iter()
+        .map(|&end| format_slice_label(end, slice_secs, false))
+        .collect();
+    if !all_unique(&labels) {
+        labels = ends
+            .iter()
+            .map(|&end| format_slice_label(end, slice_secs, true))
+            .collect();
+    }
+
+    slices
+        .into_iter()
+        .zip(ends)
+        .zip(labels)
+        .map(|((slice, second), label)| {
+            let count = slice.len();
+            if count == 0 {
+                return TimelinePoint {
+                    second,
+                    label,
+                    rps: 0.0,
+                    mean_ms: 0.0,
+                    p95_ms: 0.0,
+                    count: 0,
+                    failed: 0,
+                };
+            }
+            let failed = slice.iter().filter(|s| s.failed()).count();
+            let mut took: Vec<Duration> = slice.iter().map(|s| s.took).collect();
+            took.sort_unstable();
+            let total: Duration = took.iter().sum();
+            let mean_ms = (total / count as u32).as_secs_f64() * 1_000.0;
+            let p95_ms = percentile(&took, 95).as_secs_f64() * 1_000.0;
+            TimelinePoint {
+                second,
+                label,
+                rps: count as f64 / slice_secs,
+                mean_ms,
+                p95_ms,
+                count,
+                failed,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +524,89 @@ mod tests {
         assert!(timed.goes_on(MAX_SENDS - 1, ms(1_999)) && !timed.goes_on(0, ms(2_000)));
         assert!(!timed.goes_on(MAX_SENDS, ms(0)));
         assert_eq!(timed.senders_needed(), 4);
+    }
+
+    #[test]
+    fn latency_histogram_splits_ranges_and_keeps_unique_labels() {
+        assert!(latency_histogram(&[], 10).is_empty());
+
+        let flat = vec![sample(12, Some(200)), sample(12, Some(200))];
+        let flat_hist = latency_histogram(&flat, 8);
+        assert_eq!(flat_hist.len(), 1);
+        assert_eq!(flat_hist[0].count, 2);
+        assert_eq!(flat_hist[0].label, "12ms");
+
+        let sub_ms: Vec<Sample> = [100_u64, 250, 420, 780]
+            .into_iter()
+            .map(|us| Sample {
+                at: Duration::from_micros(us),
+                took: Duration::from_micros(us),
+                status: Some(200),
+                grpc: None,
+                error: None,
+                size: 16,
+            })
+            .collect();
+        let sub_hist = latency_histogram(&sub_ms, 4);
+        assert_eq!(sub_hist.iter().map(|b| b.count).sum::<usize>(), 4);
+        assert!(all_unique(
+            &sub_hist.iter().map(|b| b.label.clone()).collect::<Vec<_>>()
+        ));
+
+        let spread: Vec<Sample> = (1..=40).map(|i| sample(i * 3, Some(200))).collect();
+        let hist = latency_histogram(&spread, 10);
+        assert_eq!(hist.len(), 10);
+        assert_eq!(hist.iter().map(|b| b.count).sum::<usize>(), 40);
+        assert!(all_unique(&hist.iter().map(|b| b.label.clone()).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn timeline_handles_subsecond_bursts_and_multisecond_runs() {
+        assert!(timeline(&[], ms(100), 20).is_empty());
+
+        let zero = vec![sample(5, Some(200)), sample(8, Some(500))];
+        let zero = zero
+            .into_iter()
+            .map(|mut s| {
+                s.at = Duration::ZERO;
+                s
+            })
+            .collect::<Vec<_>>();
+        let zero_pts = timeline(&zero, Duration::ZERO, 20);
+        assert_eq!(zero_pts.len(), 1);
+        assert_eq!(zero_pts[0].failed, 1);
+
+        let burst: Vec<Sample> = (1..=8)
+            .map(|i| Sample {
+                at: ms(i * 50),
+                took: ms(i * 4),
+                status: Some(200),
+                grpc: None,
+                error: None,
+                size: 10,
+            })
+            .collect();
+        let burst_pts = timeline(&burst, ms(400), 20);
+        assert!(burst_pts.len() >= 2);
+        assert!(all_unique(
+            &burst_pts.iter().map(|p| p.label.clone()).collect::<Vec<_>>()
+        ));
+        assert_eq!(burst_pts.iter().map(|p| p.count).sum::<usize>(), 8);
+
+        let run: Vec<Sample> = (0..10)
+            .map(|i| Sample {
+                at: ms(i * 500 + 100),
+                took: ms(10 + i * 5),
+                status: Some(if i == 3 || i == 7 { 500 } else { 200 }),
+                grpc: None,
+                error: None,
+                size: 20,
+            })
+            .collect();
+        let pts = timeline(&run, Duration::from_secs(5), 20);
+        assert_eq!(pts.len(), 5);
+        assert!(pts.iter().all(|p| (p.rps - 2.0).abs() < 1e-6));
+        assert_eq!(pts.iter().map(|p| p.failed).sum::<usize>(), 2);
+        assert!(pts.last().expect("last").p95_ms >= 50.0);
     }
 }

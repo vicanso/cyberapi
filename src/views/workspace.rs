@@ -13,6 +13,7 @@ mod event_stream;
 mod find_replace_dialog;
 mod import_dialog;
 mod import_report_dialog;
+mod load_charts;
 mod load_dialog;
 mod mock_dialog;
 mod move_dialog;

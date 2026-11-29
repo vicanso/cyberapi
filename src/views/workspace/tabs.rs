@@ -12,6 +12,7 @@
 use super::{method_color, method_label};
 use crate::states::WorkspaceState;
 use cyberapi_core::ItemId;
+use gpui_kit::assets::IconName as Icons;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -417,7 +418,31 @@ impl Render for TabsBar {
                                     let _ = apart.update(cx, |state, cx| state.part(&apart_id, cx));
                                 }),
                             )
-                            .separator()
+                        } else {
+                            menu
+                        };
+                        let menu = if crate::this_build::load_tests() {
+                            let (load, load_id, load_name) = (menu_state.clone(), id.clone(), name.clone());
+                            menu.item(
+                                PopupMenuItem::new(t!("load.menu").to_string())
+                                    .icon(Icons::Gauge)
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(workspace) = load.upgrade() {
+                                            super::load_dialog::open_load_dialog(
+                                                workspace,
+                                                load_id.clone(),
+                                                load_name.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                        } else {
+                            menu
+                        };
+                        let menu = if crate::this_build::opens_windows() || crate::this_build::load_tests() {
+                            menu.separator()
                         } else {
                             menu
                         };

@@ -2128,13 +2128,52 @@ impl RequestEditor {
                     }
                     .mr_1(),
                 );
+        let can_load = this_build::load_tests()
+            && method != HttpMethod::WebSocket
+            && !client_streams
+            && !(content_type == ContentType::GraphQl && cyberapi_core::graphql_ws::written_as_socket(&uri));
         h_flex()
             .h(px(44.))
             .px_3()
+            .gap_1p5()
             .items_center()
             .border_b_1()
             .border_color(border)
             .child(address)
+            .when(can_load, |bar| {
+                bar.child(
+                    Button::new("request-load-test")
+                        .ghost()
+                        .small()
+                        .flex_none()
+                        .icon(gpui_kit::assets::IconName::Gauge)
+                        .tooltip(t!("load.menu").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_load_test(window, cx))),
+                )
+            })
+    }
+
+    /// A7 / R6: opens the load test dialog for the active tab after flushing
+    /// unsaved editor changes so the test reflects the current request.
+    fn open_load_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush(cx);
+        let id = self.api.read(cx).api().clone();
+        let name = {
+            let workspace = self.workspace.read(cx);
+            workspace
+                .tree()
+                .get(&id)
+                .map(|node| node.name().to_string())
+                .or_else(|| {
+                    workspace
+                        .tabs()
+                        .into_iter()
+                        .find(|tab| tab.id == id)
+                        .map(|tab| tab.name)
+                })
+                .unwrap_or_default()
+        };
+        super::load_dialog::open_load_dialog(self.workspace.clone(), id, name, window, cx);
     }
 
     /// Returns the tabs shown in the tab bar for the current request and

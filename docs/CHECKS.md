@@ -70,10 +70,11 @@ cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 
 ## Load test
 
-On the desktop, **Load test…** in an API's menu (*0.4.1*) sends that one API over and over.
+On the desktop, open **Load test…** from the address bar gauge icon next to **Send**, an API's context menu, an open tab's menu, or the command palette (`⌘/Ctrl-K`) to send that one API over and over (*0.4.1*).
 
 - 1 to 50 senders at once. A number of times, up to 100,000, or a duration, up to 10 minutes.
-- As it goes: sends per second, the error rate, the mean, the fastest and the slowest, P50 / P90 / P95 / P99, and how many of each status and error. No answer, or an error status, is a failure. Assertions are not checked.
+- As it goes: sends per second, the error rate, the mean, the fastest and the slowest, P50 / P90 / P95 / P99, a live latency distribution histogram and RPS / P95 trend chart, and how many of each status and error. No answer, or an error status, is a failure. Assertions are not checked.
+- Export results as a JSON report or a self-contained HTML report with SVG charts.
 - Variables, cookies and the token are read once at the start. `{{uuid()}}`, `{{random(…)}}`, `{{randomString(…)}}`, `{{cnName()}}`, `{{cnPhone()}}`, `{{cnIdCard()}}`, `{{now(…)}}`, `{{timestamp()}}` and `{{$random*}}` draw a new value on every send.
 - Redirects are not followed. A Digest challenge is not answered. Nothing is written to the history, and cookies the answers set are not kept.
 - In an environment marked as production, it asks first.

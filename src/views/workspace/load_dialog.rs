@@ -5,21 +5,24 @@
 //! answered in the dialog (one over it is not drawn in a page). Closing the
 //! dialog stops it; nothing goes into the history.
 
+use super::load_charts::{TimelineMetric, render_latency_histogram, render_timeline_chart};
 use crate::states::{LoadState, WorkspaceState};
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::ItemId;
 use cyberapi_core::load::{Limit, MAX_COUNT, MAX_SECONDS, MAX_SENDERS, Outcome, Plan, Summary};
 use cyberapi_core::response::{format_duration, format_size};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
 };
 use rust_i18n::t;
 
@@ -34,14 +37,14 @@ pub fn open_load_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = t!("load.title", name = name).to_string();
-    let view = cx.new(|cx| LoadView::new(workspace, api, window, cx));
+    let title = t!("load.title", name = name.clone()).to_string();
+    let view = cx.new(|cx| LoadView::new(workspace, api, name, window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title(title.clone())
-            .w(px(640.))
+            .w(px(760.))
             .on_ok(|_, _, _| false)
-            .child(view.clone())
+            .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new().child(
                     Button::new("load-close")
@@ -55,11 +58,14 @@ pub fn open_load_dialog(
 struct LoadView {
     workspace: Entity<WorkspaceState>,
     load: Entity<LoadState>,
+    name: String,
     senders: Entity<InputState>,
     count: Entity<InputState>,
     seconds: Entity<InputState>,
     /// Whether it ends after a while rather than after so many.
     timed: bool,
+    /// Which series the right-hand trend chart displays.
+    metric: TimelineMetric,
     /// D1: a field for each label its request asks for.
     prompts: Vec<(String, Entity<InputState>)>,
     /// What does not read in the plan.
@@ -70,7 +76,13 @@ struct LoadView {
 }
 
 impl LoadView {
-    fn new(workspace: Entity<WorkspaceState>, api: ItemId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        workspace: Entity<WorkspaceState>,
+        api: ItemId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let load = cx.new(|cx| LoadState::new(workspace.clone(), api, cx));
         let typed = crate::states::typed_prompts(&workspace.read(cx).collection().id, cx);
         let prompts = load
@@ -89,16 +101,56 @@ impl LoadView {
         let observe = cx.observe(&load, |_, _, cx| cx.notify());
         Self {
             workspace,
+            name,
             senders: number("10", window, cx),
             count: number("100", window, cx),
             seconds: number("30", window, cx),
             load,
             timed: false,
+            metric: TimelineMetric::Rps,
             prompts,
             error: None,
             confirming: false,
             _observe: observe,
         }
+    }
+
+    fn export_report(&self, html: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let content = {
+            let load = self.load.read(cx);
+            if html {
+                load.export_html(&self.name)
+            } else {
+                load.export_json(&self.name)
+            }
+        };
+        let Some(text) = content else {
+            return;
+        };
+        let stem = if self.name.trim().is_empty() {
+            "load-report".to_string()
+        } else {
+            self.name.trim().to_string()
+        };
+        let file_name = if html {
+            format!("{stem}-load-report.html")
+        } else {
+            format!("{stem}-load-report.json")
+        };
+        let saving =
+            cx.background_spawn(async move { crate::this_build::save_to_downloads(&file_name, text.as_bytes()) });
+        window
+            .spawn(cx, async move |cx| {
+                let saved = saving.await;
+                let _ = cx.update(|window, cx| {
+                    let note = match saved {
+                        Ok(path) => Notification::success(t!("export.saved", path = path).to_string()),
+                        Err(message) => Notification::error(message),
+                    };
+                    window.push_notification(note, cx);
+                });
+            })
+            .detach();
     }
 
     /// The plan as written, or why it does not read.
@@ -249,9 +301,9 @@ impl LoadView {
 
     fn outcomes(summary: &Summary, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let (muted, border, danger, success) = (theme.muted_foreground, theme.border, theme.danger, theme.success);
         v_flex()
-            .gap_0p5()
+            .gap_1()
             .children(summary.outcomes.iter().take(OUTCOMES_SHOWN).map(|(outcome, count)| {
                 let (label, bad) = match outcome {
                     Outcome::Status(status) => (status.to_string(), *status >= 400),
@@ -267,9 +319,17 @@ impl LoadView {
                     ),
                     Outcome::Error(why) => (why.clone(), true),
                 };
+                let pct = if summary.sent > 0 {
+                    (*count as f32 / summary.sent as f32) * 100.0
+                } else {
+                    0.0
+                };
+                let share = (pct / 100.0).clamp(0.0, 1.0);
+                let fill = if bad { danger } else { success };
                 h_flex()
                     .gap_2()
                     .text_xs()
+                    .items_center()
                     .child(
                         div()
                             .flex_1()
@@ -278,7 +338,23 @@ impl LoadView {
                             .when(bad, |this| this.text_color(danger))
                             .child(label),
                     )
-                    .child(div().flex_none().text_color(muted).child(format!("× {count}")))
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .h(px(4.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(border)
+                            .child(div().h_full().rounded_full().bg(fill).w(relative(share))),
+                    )
+                    .child(
+                        div()
+                            .w(px(88.))
+                            .flex_none()
+                            .text_right()
+                            .text_color(muted)
+                            .child(format!("× {count} ({pct:.1}%)")),
+                    )
             }))
             .into_any_element()
     }
@@ -293,6 +369,8 @@ impl Render for LoadView {
         let tested = load.plan().is_some();
         let failure = load.failure().map(str::to_string);
         let summary = load.summary().clone();
+        let histogram = load.histogram().to_vec();
+        let timeline = load.timeline().to_vec();
         let status = self.status(cx);
         let progress = self.progress(cx);
         let prompts: Vec<AnyElement> = self
@@ -315,11 +393,13 @@ impl Render for LoadView {
         } else {
             Button::new("load-start")
                 .primary()
-                .icon(gpui_kit::assets::IconName::Play)
+                .icon(IconName::Play)
                 .label(t!("run.start").to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
         let amount = if self.timed { &self.seconds } else { &self.count };
+        let view = cx.entity().downgrade();
+        let metric = self.metric;
         v_flex()
             .gap_3()
             .child(div().text_xs().text_color(muted).child(t!("load.hint").to_string()))
@@ -377,10 +457,40 @@ impl Render for LoadView {
                 if !self.confirming {
                     return this.child(
                         h_flex()
-                            .gap_3()
+                            .gap_2()
                             .items_center()
                             .child(action)
-                            .child(div().text_sm().text_color(muted).child(status)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(status),
+                            )
+                            .when(!running && summary.sent > 0, |row| {
+                                row.child(
+                                    Button::new("load-export-json")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(IconName::Download)
+                                        .label(t!("load.export_json").to_string())
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| this.export_report(false, window, cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("load-export-html")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(IconName::Download)
+                                        .label(t!("load.export_html").to_string())
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| this.export_report(true, window, cx)),
+                                        ),
+                                )
+                            }),
                     );
                 }
                 // D6: asked in the dialog — one over it is not drawn in a page.
@@ -427,8 +537,147 @@ impl Render for LoadView {
                 )
             })
             .when(summary.sent > 0, |this| {
-                this.child(Self::figures(&summary, cx))
-                    .child(Self::outcomes(&summary, cx))
+                this.child(
+                    div().id("load-results").max_h(px(430.)).overflow_y_scroll().child(
+                        v_flex()
+                            .gap_2p5()
+                            .child(Self::figures(&summary, cx))
+                            .child(h_flex().gap_3().child(render_latency_histogram(&histogram, cx)).child(
+                                render_timeline_chart(
+                                    &timeline,
+                                    metric,
+                                    move |next, _, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.metric = next;
+                                            cx.notify();
+                                        });
+                                    },
+                                    cx,
+                                ),
+                            ))
+                            .child(Self::outcomes(&summary, cx)),
+                    ),
+                )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Extras;
+    use crate::states::AppStore;
+    use cyberapi_core::prefs::AppPrefs;
+    use cyberapi_http::{Exchange, HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct SlowOkEngine;
+
+    impl HttpEngine for SlowOkEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(async {
+                Ok(Exchange {
+                    status: 200,
+                    body: br#"{"ok":true}"#.to_vec(),
+                    body_size: 11,
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn load_view_renders_charts_toggles_metric_and_exports_reports(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let storage = MemoryStore::new().storage();
+        cx.update(|cx| {
+            AppStore::init(
+                storage.clone(),
+                Arc::new(SlowOkEngine),
+                AppPrefs::default(),
+                Extras::default(),
+                cx,
+            );
+        });
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "LoadDemo".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create");
+        let workspace = cx.new(|cx| {
+            let sender = AppStore::global(cx).sender(cx);
+            WorkspaceState::new(sender, collection, cx)
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |ws, cx| ws.create_api(None, "Get Orders".into(), cx));
+        cx.run_until_parked();
+        let api_id = workspace.read_with(cx, |ws, _| ws.tabs()[0].id.clone());
+        let api = workspace.read_with(cx, |ws, _| ws.kept_api(&api_id).cloned().expect("kept"));
+        api.update(cx, |api, cx| api.set_uri("http://load.test/orders".into(), cx));
+        cx.run_until_parked();
+
+        let mut view_holder = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(800.), px(640.)), |window, cx| {
+                let lv = cx.new(|cx| LoadView::new(workspace.clone(), api_id.clone(), "Get Orders".into(), window, cx));
+                view_holder = Some(lv.clone());
+                Root::new(lv, window, cx)
+            })
+            .into();
+        let view = view_holder.expect("load view");
+        cx.run_until_parked();
+
+        let load = view.read_with(cx, |v, _| v.load.clone());
+        load.update(cx, |load, cx| {
+            load.start(
+                Plan {
+                    senders: 2,
+                    limit: Limit::Count(20),
+                },
+                HashMap::new(),
+                cx,
+            );
+        });
+        for _ in 0..50 {
+            cx.run_until_parked();
+            if !load.read_with(cx, |l, _| l.running()) {
+                break;
+            }
+            cx.executor().advance_clock(Duration::from_millis(300));
+        }
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let load_ref = load.read(cx);
+            assert_eq!(load_ref.summary().sent, 20);
+            assert!(!load_ref.histogram().is_empty());
+            assert!(!load_ref.timeline().is_empty());
+
+            let json = load_ref.export_json("Get Orders").expect("json report");
+            let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+            assert_eq!(parsed["summary"]["sent"], 20);
+            assert!(!parsed["histogram"].as_array().expect("histogram").is_empty());
+            assert!(!parsed["timeline"].as_array().expect("timeline").is_empty());
+
+            let html = load_ref.export_html("Get Orders").expect("html report");
+            assert!(html.contains("<svg "));
+            assert!(html.contains("Get Orders"));
+
+            view.update(cx, |v, cx| {
+                v.metric = TimelineMetric::Latency;
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .expect("render load view");
     }
 }
