@@ -117,9 +117,9 @@
 
 ## Mock 服务
 
-- 桌面版的**Mock 服务…**在本机按接口的示例应答（默认端口 4010，可改）。
+- 桌面版的**Mock 服务…**在本机按接口的示例或响应 JSON Schema 应答（默认端口 4010，可改，并支持设置模拟延迟）。
 - 服务器项目同时在 bridge 的 `/v1/mock/<project-id>/…` 提供地址，显示在同一个弹窗里。用登录会话或 MCP 令牌调用（`Authorization: Bearer cat_…`、`X-CyberAPI-Token` 或 `?token=cat_…`）。
-- 按方法和路径找接口。路径是地址去掉变量、协议和主机后的部分。`{{id}}`、`:id`、`{id}` 匹配任意一段，固定的段越多越优先。回这个接口的第一个示例，或请求头 `x-mock-example` 点名的那个。没有示例或找不到接口时回 404，并说明原因。
+- 按方法和路径找接口。路径是地址去掉变量、协议和主机后的部分。`{{id}}`、`:id`、`{id}` 匹配任意一段，固定的段越多越优先。示例名可带 `[key=value]`、`[header:k=v]` 或 `[body:a.b=v]` 条件，也可用 `x-mock-example`（或 `_mock_example`）指定。接口没有示例时（或传入 `x-mock-dynamic: true` / `x-mock-example: @schema`）自动按响应 JSON Schema 结合内置 Faker 生成逼真 JSON 数据；`x-mock-status`（`_mock_status`）可覆盖状态码，`x-mock-delay`（`_mock_delay`）可模拟延迟（本机上限 10 秒，bridge 上限 5 秒）。既没有示例也没有响应 Schema 时回 404 并说明原因。
 - 任何来源的页面都能调用。项目改了它随之更新。桌面版弹窗列出本机服务收到的请求。
 
 ## 数据

@@ -600,7 +600,7 @@ fn params_error(name: &str, value: &Value, expected: &'static str) -> TemplateEr
 }
 
 /// A version 4 UUID.
-fn uuid(draws: &Draws) -> String {
+pub(crate) fn uuid(draws: &Draws) -> String {
     let mut bytes = [0u8; 16];
     bytes[..8].copy_from_slice(&draws.next().to_be_bytes());
     bytes[8..].copy_from_slice(&draws.next().to_be_bytes());

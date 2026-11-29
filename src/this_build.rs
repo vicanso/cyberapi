@@ -398,6 +398,10 @@ impl crate::states::MockHandle for cyberapi_http::MockServer {
     fn set_routes(&self, routes: cyberapi_core::mock::Routes) {
         cyberapi_http::MockServer::set_routes(self, routes);
     }
+
+    fn set_delay_ms(&self, delay_ms: u64) {
+        cyberapi_http::MockServer::set_delay_ms(self, delay_ms);
+    }
 }
 
 /// Whether requests may go through a proxy (#60): the desktop's do; a

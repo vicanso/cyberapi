@@ -16,12 +16,16 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use cyberapi_core::CollectionId;
-use cyberapi_core::mock::{Answer, EXAMPLE_HEADER, Routes};
+use cyberapi_core::mock::{Answer, MockRequest, Routes};
 use cyberapi_store::StoreError;
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const MAX_CACHED_PROJECTS: usize = 64;
+const BRIDGE_MAX_MOCK_DELAY_MS: u64 = 5_000;
+static SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 pub struct RouteCache {
@@ -127,8 +131,35 @@ async fn handle(bridge: Bridge, project: String, subpath: String, request: Reque
         }
     };
 
-    let wanted = header_str(EXAMPLE_HEADER);
-    let answered = routes.answer(&method, &subpath, wanted, preflight);
+    let req_headers: Vec<(String, String)> = request
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
+        .collect();
+    let query_owned = request.uri().query().map(str::to_string);
+    let body = axum::body::to_bytes(request.into_body(), 64 * 1024)
+        .await
+        .unwrap_or_default();
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        ^ SEED_COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let answered = routes.respond(&MockRequest {
+        method: &method,
+        path: &subpath,
+        query: query_owned.as_deref(),
+        headers: &req_headers,
+        body: &body,
+        seed,
+        default_delay_ms: 0,
+    });
+    let delay = answered.delay_ms.min(BRIDGE_MAX_MOCK_DELAY_MS);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
     into_response(answered)
 }
 
@@ -197,9 +228,12 @@ mod tests {
                 ("Content-Type".into(), "text/html".into()),
                 ("Set-Cookie".into(), "cyberapi_session=forged; Path=/".into()),
                 ("Content-Security-Policy".into(), "default-src *".into()),
+                ("X-CyberAPI-Mock".into(), "schema".into()),
                 ("X-Custom".into(), "ok".into()),
             ],
             body: b"<script>alert(1)</script>".to_vec(),
+            delay_ms: 150,
+            source: Some("schema"),
         };
         let response = into_response(answer);
         let headers = response.headers();
@@ -219,6 +253,10 @@ mod tests {
         assert_eq!(
             headers.get(header::X_FRAME_OPTIONS).and_then(|v| v.to_str().ok()),
             Some("DENY")
+        );
+        assert_eq!(
+            headers.get("x-cyberapi-mock").and_then(|v| v.to_str().ok()),
+            Some("schema")
         );
         assert_eq!(headers.get("x-custom").and_then(|v| v.to_str().ok()), Some("ok"));
     }

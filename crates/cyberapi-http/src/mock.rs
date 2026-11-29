@@ -5,14 +5,15 @@
 
 use crate::native::AbortOnDrop;
 use bytes::Bytes;
-use cyberapi_core::mock::{EXAMPLE_HEADER, Heard, Routes};
+use cyberapi_core::mock::{Heard, MAX_MOCK_DELAY_MS, MockRequest, Routes};
 use futures::channel::mpsc::UnboundedSender;
-use http_body_util::Full;
+use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -21,6 +22,7 @@ use tokio::runtime::Handle;
 pub struct MockServer {
     address: SocketAddr,
     routes: Arc<RwLock<Routes>>,
+    delay_ms: Arc<AtomicU64>,
     _accepting: AbortOnDrop,
 }
 
@@ -42,14 +44,19 @@ impl MockServer {
             .map_err(|error| format!("{address}: {error}"))?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let routes = Arc::new(RwLock::new(routes));
+        let delay_ms = Arc::new(AtomicU64::new(0));
+        let counter = Arc::new(AtomicU64::new(1));
         let shared = routes.clone();
+        let delay_shared = delay_ms.clone();
         let accepting = runtime.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (routes, heard) = (shared.clone(), heard.clone());
+                let (routes, delay_ms, counter, heard) =
+                    (shared.clone(), delay_shared.clone(), counter.clone(), heard.clone());
                 tokio::spawn(async move {
                     let service = service_fn(move |request| {
-                        let answered = answer(&routes, &request, &heard);
-                        async move { Ok::<_, Infallible>(answered) }
+                        let (routes, delay_ms, counter, heard) =
+                            (routes.clone(), delay_ms.clone(), counter.clone(), heard.clone());
+                        async move { Ok::<_, Infallible>(answer(&routes, &delay_ms, &counter, request, &heard).await) }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -60,6 +67,7 @@ impl MockServer {
         Ok(Self {
             address,
             routes,
+            delay_ms,
             _accepting: AbortOnDrop(accepting.abort_handle()),
         })
     }
@@ -74,32 +82,69 @@ impl MockServer {
             *current = routes;
         }
     }
+
+    /// Simulated default latency in milliseconds (clamped to `MAX_MOCK_DELAY_MS`).
+    pub fn set_delay_ms(&self, delay_ms: u64) {
+        self.delay_ms.store(delay_ms.min(MAX_MOCK_DELAY_MS), Ordering::Relaxed);
+    }
 }
 
-fn answer(
+async fn answer(
     routes: &RwLock<Routes>,
-    request: &hyper::Request<Incoming>,
+    delay_ms: &AtomicU64,
+    counter: &AtomicU64,
+    request: hyper::Request<Incoming>,
     heard: &UnboundedSender<Heard>,
 ) -> hyper::Response<Full<Bytes>> {
-    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok());
     let method = request.method().as_str().to_string();
     let path = request
         .uri()
         .path_and_query()
         .map(|path| path.as_str().to_string())
         .unwrap_or_else(|| "/".into());
-    let preflight = header("access-control-request-method")
-        .is_some()
-        .then(|| header("access-control-request-headers").unwrap_or_default());
+    let query = request.uri().query().map(str::to_string);
+    let req_headers: Vec<(String, String)> = request
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
+        .collect();
+    let body = Limited::new(request.into_body(), 64 * 1024)
+        .collect()
+        .await
+        .map(|collected| collected.to_bytes().to_vec())
+        .unwrap_or_default();
+    let default_delay_ms = delay_ms.load(Ordering::Relaxed);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        ^ counter
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let answered = routes
         .read()
-        .map(|routes| routes.answer(&method, &path, header(EXAMPLE_HEADER), preflight))
+        .map(|routes| {
+            routes.respond(&MockRequest {
+                method: &method,
+                path: &path,
+                query: query.as_deref(),
+                headers: &req_headers,
+                body: &body,
+                seed,
+                default_delay_ms,
+            })
+        })
         .unwrap_or_else(|_| cyberapi_core::mock::Answer {
             status: 500,
             headers: Vec::new(),
             body: Vec::new(),
             api: None,
+            delay_ms: 0,
+            source: None,
         });
+    if answered.delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(answered.delay_ms)).await;
+    }
     let _ = heard.unbounded_send(Heard {
         at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -109,6 +154,8 @@ fn answer(
         path,
         status: answered.status,
         api: answered.api.clone(),
+        delay_ms: answered.delay_ms,
+        source: answered.source.map(str::to_string),
     });
     let mut response = hyper::Response::builder().status(answered.status);
     for (name, value) in &answered.headers {

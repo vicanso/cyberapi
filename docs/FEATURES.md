@@ -117,9 +117,9 @@ Import Postman, Insomnia, Hoppscotch, Thunder Client, Yaak, Apidog, Bruno, Swagg
 
 ## Mock server
 
-- On the desktop, **Mock server…** answers on this machine from the project's examples (port 4010 unless you choose another).
+- On the desktop, **Mock server…** answers on this machine from the project's examples or response JSON Schemas (port 4010 unless you choose another, with configurable simulated latency).
 - A server project also has `/v1/mock/<project-id>/…` on the bridge, shown in that dialog. Call it with a session or an MCP token (`Authorization: Bearer cat_…`, `X-CyberAPI-Token`, or `?token=cat_…`).
-- The method and the path pick the API. The path is the address without its variable, scheme and host. `{{id}}`, `:id` and `{id}` match any one segment, and more fixed segments win. The answer is the first example, or the one named by `x-mock-example`. No example, or no API, is a 404 that says why.
+- The method and the path pick the API. The path is the address without its variable, scheme and host. `{{id}}`, `:id` and `{id}` match any one segment, and more fixed segments win. Examples can include `[key=value]`, `[header:k=v]` or `[body:a.b=v]` conditions in their name, or be picked via `x-mock-example` (`_mock_example`). When an API has no example — or with `x-mock-dynamic: true` / `x-mock-example: @schema` — CyberAPI generates realistic JSON from its response JSON Schema with built-in Faker data. `x-mock-status` (`_mock_status`) overrides the HTTP status, and `x-mock-delay` (`_mock_delay`) simulates latency (up to 10 s locally, 5 s on the bridge). Neither an example nor a response schema returns a 404 explaining why.
 - Any origin may call it. It follows the project as you edit. The desktop dialog lists what the local server answered.
 
 ## Your data

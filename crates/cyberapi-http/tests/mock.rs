@@ -81,6 +81,100 @@ async fn a_mock_server_answers_from_examples() {
 }
 
 #[tokio::test]
+async fn a_mock_server_supports_schema_conditions_status_and_delay() {
+    use cyberapi_core::assertions::{Assertion, Subject};
+
+    let tree = TreeData {
+        apis: vec![
+            ApiSetting {
+                id: ItemId::new("schema_api"),
+                name: "schema_api".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "/profiles".into(),
+                    assertions: vec![Assertion {
+                        enabled: true,
+                        subject: Subject::Schema,
+                        expected:
+                            r#"{"type":"object","properties":{"email":{"type":"string"},"id":{"type":"string"}}}"#
+                                .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: ItemId::new("cond_api"),
+                name: "cond_api".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "/orders".into(),
+                    examples: vec![
+                        Example {
+                            name: "default".into(),
+                            status: 200,
+                            headers: Vec::new(),
+                            body: r#"{"mode":"default"}"#.into(),
+                        },
+                        Example {
+                            name: "vip [body:tier=vip]".into(),
+                            status: 200,
+                            headers: Vec::new(),
+                            body: r#"{"mode":"vip"}"#.into(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let (heard, mut told) = futures::channel::mpsc::unbounded();
+    let server = MockServer::start(tokio::runtime::Handle::current(), 0, Routes::of(&tree), heard)
+        .await
+        .expect("started");
+    let address = server.address();
+    let engine = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere);
+
+    let schema_res = engine
+        .send(PreparedRequest {
+            method: HttpMethod::Get,
+            url: format!("http://{address}/profiles"),
+            timeouts: Timeouts::default().effective(),
+            ..Default::default()
+        })
+        .await
+        .expect("schema answer");
+    assert_eq!(schema_res.status, 200);
+    assert!(String::from_utf8_lossy(&schema_res.body).contains('@'));
+    let log1 = told.next().await.expect("heard 1");
+    assert_eq!(log1.source.as_deref(), Some("schema"));
+
+    server.set_delay_ms(40);
+    let start = std::time::Instant::now();
+    let cond_res = engine
+        .send(PreparedRequest {
+            method: HttpMethod::Post,
+            url: format!("http://{address}/orders"),
+            headers: vec![("x-mock-status".into(), "201".into())],
+            body: br#"{"tier":"vip"}"#.to_vec(),
+            timeouts: Timeouts::default().effective(),
+            ..Default::default()
+        })
+        .await
+        .expect("cond answer");
+    assert!(start.elapsed() >= std::time::Duration::from_millis(35));
+    assert_eq!(cond_res.status, 201);
+    assert_eq!(cond_res.body, br#"{"mode":"vip"}"#);
+    let log2 = told.next().await.expect("heard 2");
+    assert_eq!(log2.delay_ms, 40);
+    assert_eq!(log2.source.as_deref(), Some("example"));
+}
+
+#[tokio::test]
 async fn a_port_taken_is_said() {
     let (heard, _told) = futures::channel::mpsc::unbounded();
     let first = MockServer::start(tokio::runtime::Handle::current(), 0, Routes::default(), heard.clone())

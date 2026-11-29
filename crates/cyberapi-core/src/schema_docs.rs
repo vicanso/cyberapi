@@ -6,6 +6,8 @@
 //! [`infer_schema`] goes the other way: a JSON body or response becomes a
 //! starter JSON Schema with empty `description` fields ready to fill in.
 
+use crate::faker;
+use crate::template::{self, Draws, Inputs};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -181,6 +183,234 @@ pub fn sample_of_schema(schema_json: &str) -> Result<Value, String> {
             Ok(sample_node(&root, &root, &mut visited, 0))
         }
         _ => Err("a JSON Schema is a JSON object".into()),
+    }
+}
+
+/// R8: generates a realistic fake JSON value conforming to `schema_json`,
+/// deterministic for a given `seed` and honoring explicit schema values/ranges
+/// plus field-name Faker inference.
+pub fn mock_of_schema(schema_json: &str, seed: u64) -> Result<Value, String> {
+    if schema_json.trim().is_empty() {
+        return Err("the schema is empty".into());
+    }
+    let root: Value = serde_json::from_str(schema_json).map_err(|err| err.to_string())?;
+    let Value::Object(_) = &root else {
+        return Err("a JSON Schema is a JSON object".into());
+    };
+    let inputs = Inputs {
+        now: 1_760_000_000_i64.saturating_add((seed % 86_400_000) as i64),
+        draws: Draws::new(seed),
+        ..Default::default()
+    };
+    let mut visited = Vec::new();
+    Ok(mock_node(&root, &root, None, &inputs, &mut visited, 0))
+}
+
+fn mock_node(
+    root: &Value,
+    node: &Value,
+    field_name: Option<&str>,
+    inputs: &Inputs,
+    visited: &mut Vec<String>,
+    depth: usize,
+) -> Value {
+    if depth > MAX_DEPTH {
+        return Value::Null;
+    }
+    let (resolved, pushed) = deref(root, node, visited);
+    let (unwrapped, _) = unwrap_nullable(root, resolved);
+    let (inner, inner_pushed) = if std::ptr::eq(unwrapped, resolved) {
+        (resolved, 0)
+    } else {
+        deref(root, unwrapped, visited)
+    };
+
+    for key in ["example", "default", "const"] {
+        if let Some(value) = node
+            .get(key)
+            .or_else(|| inner.get(key))
+            .filter(|value| !value.is_null())
+        {
+            pop_visited(visited, inner_pushed + pushed);
+            return value.clone();
+        }
+    }
+    if let Some(values) = node.get("enum").or_else(|| inner.get("enum")).and_then(Value::as_array)
+        && !values.is_empty()
+    {
+        let non_null: Vec<&Value> = values.iter().filter(|v| !v.is_null()).collect();
+        let pool = if non_null.is_empty() {
+            values.iter().collect::<Vec<_>>()
+        } else {
+            non_null
+        };
+        let idx = (inputs.draws.next() as usize) % pool.len();
+        let chosen = pool[idx].clone();
+        pop_visited(visited, inner_pushed + pushed);
+        return chosen;
+    }
+
+    let mut properties = Vec::new();
+    let mut required = HashSet::new();
+    collect_object(root, inner, visited, &mut properties, &mut required);
+    if !properties.is_empty() {
+        let mut map = Map::new();
+        for (name, prop) in properties {
+            let value = mock_node(root, prop, Some(&name), inputs, visited, depth + 1);
+            map.insert(name, value);
+        }
+        pop_visited(visited, inner_pushed + pushed);
+        return Value::Object(map);
+    }
+
+    if let Some(branches) = union_branches(root, inner) {
+        let non_null: Vec<&Value> = branches.iter().filter(|b| !is_null_branch(root, b)).collect();
+        let pool = if non_null.is_empty() {
+            branches.iter().collect::<Vec<_>>()
+        } else {
+            non_null
+        };
+        if !pool.is_empty() {
+            let idx = (inputs.draws.next() as usize) % pool.len();
+            let out = mock_node(root, pool[idx], field_name, inputs, visited, depth + 1);
+            pop_visited(visited, inner_pushed + pushed);
+            return out;
+        }
+    }
+
+    let out = match primary_type(inner) {
+        Some("array") => mock_array(root, node, inner, field_name, inputs, visited, depth),
+        Some("string") => Value::String(mock_string(
+            inner
+                .get("format")
+                .or_else(|| node.get("format"))
+                .and_then(Value::as_str),
+            field_name,
+            inputs,
+        )),
+        Some("integer") => mock_integer(node, inner, inputs),
+        Some("number") => mock_number(node, inner, inputs),
+        Some("boolean") => json!(inputs.draws.next().is_multiple_of(2)),
+        Some("null") => Value::Null,
+        _ if inner.get("items").is_some() => mock_array(root, node, inner, field_name, inputs, visited, depth),
+        _ => json!({}),
+    };
+    pop_visited(visited, inner_pushed + pushed);
+    out
+}
+
+fn mock_array(
+    root: &Value,
+    node: &Value,
+    inner: &Value,
+    field_name: Option<&str>,
+    inputs: &Inputs,
+    visited: &mut Vec<String>,
+    depth: usize,
+) -> Value {
+    let Some(items) = inner.get("items") else {
+        return json!([]);
+    };
+    let min_items = inner
+        .get("minItems")
+        .or_else(|| node.get("minItems"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 5);
+    let max_items = inner
+        .get("maxItems")
+        .or_else(|| node.get("maxItems"))
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .min(5)
+        .max(min_items);
+    let count = inputs.draws.between(min_items as i64, max_items as i64) as usize;
+    let list = (0..count)
+        .map(|_| mock_node(root, items, field_name, inputs, visited, depth + 1))
+        .collect();
+    Value::Array(list)
+}
+
+fn mock_integer(node: &Value, inner: &Value, inputs: &Inputs) -> Value {
+    let min = inner
+        .get("minimum")
+        .or_else(|| node.get("minimum"))
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.ceil() as i64)))
+        .unwrap_or(1);
+    let max = inner
+        .get("maximum")
+        .or_else(|| node.get("maximum"))
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.floor() as i64)))
+        .unwrap_or_else(|| min.saturating_add(999))
+        .max(min);
+    json!(inputs.draws.between(min, max))
+}
+
+fn mock_number(node: &Value, inner: &Value, inputs: &Inputs) -> Value {
+    let min = inner
+        .get("minimum")
+        .or_else(|| node.get("minimum"))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0);
+    let max = inner
+        .get("maximum")
+        .or_else(|| node.get("maximum"))
+        .and_then(Value::as_f64)
+        .unwrap_or(min + 999.0)
+        .max(min);
+    let frac = (inputs.draws.next() % 10_000) as f64 / 10_000.0;
+    let rounded = ((min + (max - min) * frac) * 100.0).round() / 100.0;
+    json!(rounded)
+}
+
+fn mock_string(format: Option<&str>, field_name: Option<&str>, inputs: &Inputs) -> String {
+    let eval = |var: &str| faker::eval(var, inputs).unwrap_or_default();
+    match format {
+        Some("uuid") => return template::uuid(&inputs.draws),
+        Some("email") => return eval("$randomEmail"),
+        Some("uri" | "url") => return eval("$randomUrl"),
+        Some("date-time") => return eval("$randomDateRecent"),
+        Some("date") => {
+            let ts = eval("$randomDateRecent");
+            return ts.get(..10).unwrap_or("2026-01-01").to_string();
+        }
+        Some("ipv4") => return eval("$randomIP"),
+        Some("ipv6") => return eval("$randomIPV6"),
+        Some("hostname") => return eval("$randomDomainName"),
+        _ => {}
+    }
+
+    let normalized = field_name
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+
+    match normalized.as_str() {
+        "email" => eval("$randomEmail"),
+        "phone" | "mobile" | "tel" => eval("$randomPhoneNumber"),
+        "avatar" | "photo" | "image" | "icon" => eval("$randomAvatarImage"),
+        "url" | "link" | "website" | "href" => eval("$randomUrl"),
+        name if name == "id" || name == "uuid" || name.ends_with("id") => template::uuid(&inputs.draws),
+        "firstname" => eval("$randomFirstName"),
+        "lastname" => eval("$randomLastName"),
+        "username" | "login" => eval("$randomUserName"),
+        "name" | "author" | "owner" => eval("$randomFullName"),
+        "city" => eval("$randomCity"),
+        "country" => eval("$randomCountry"),
+        "address" | "street" => eval("$randomStreetAddress"),
+        "company" | "org" => eval("$randomCompanyName"),
+        "title" | "subject" => eval("$randomCatchPhrase"),
+        "desc" | "bio" | "summary" | "note" | "content" | "message" | "body" => eval("$randomLoremSentence"),
+        "currency" => eval("$randomCurrencyCode"),
+        "color" => eval("$randomHexColor"),
+        "ip" => eval("$randomIP"),
+        "status" | "state" => {
+            const STATES: [&str; 3] = ["active", "pending", "completed"];
+            STATES[(inputs.draws.next() as usize) % STATES.len()].to_string()
+        }
+        _ => eval("$randomWord"),
     }
 }
 
@@ -1054,5 +1284,57 @@ mod tests {
             breaking_changes_of_schema(&nested_old.to_string(), &nested_new.to_string()),
             vec![SchemaBreakingChange::RemovedField { path: "user".into() }]
         );
+    }
+
+    #[test]
+    fn mock_of_schema_infers_faker_respects_constraints_and_is_deterministic() {
+        let schema = json!({
+            "type": "object",
+            "$defs": {
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "next": { "$ref": "#/$defs/Node" }
+                    }
+                }
+            },
+            "properties": {
+                "id": { "type": "string" },
+                "email": { "type": "string" },
+                "phone": { "type": "string" },
+                "city": { "type": "string" },
+                "company": { "type": "string" },
+                "homepage": { "type": "string", "format": "uri" },
+                "role": { "type": "string", "enum": ["admin", "member"] },
+                "version": { "type": "string", "const": "v2" },
+                "age": { "type": "integer", "minimum": 21, "maximum": 30 },
+                "tags": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 3,
+                    "items": { "type": "string" }
+                },
+                "tree": { "$ref": "#/$defs/Node" }
+            }
+        })
+        .to_string();
+
+        let first = mock_of_schema(&schema, 123).expect("mock 123");
+        let again = mock_of_schema(&schema, 123).expect("same seed");
+        let other = mock_of_schema(&schema, 456).expect("mock 456");
+        assert_eq!(first, again);
+        assert_ne!(first, other);
+
+        let id = first["id"].as_str().expect("id");
+        assert_eq!(id.split('-').count(), 5, "uuid id: {id}");
+        assert!(first["email"].as_str().expect("email").contains('@'));
+        assert!(first["homepage"].as_str().expect("url").starts_with("https://"));
+        assert!(matches!(first["role"].as_str(), Some("admin" | "member")));
+        assert_eq!(first["version"], json!("v2"));
+        let age = first["age"].as_i64().expect("age");
+        assert!((21..=30).contains(&age));
+        let tags = first["tags"].as_array().expect("tags");
+        assert!((2..=3).contains(&tags.len()));
     }
 }
