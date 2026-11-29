@@ -2,6 +2,7 @@
 //! its response side by side in resizable columns (F14.5), and the pins and
 //! the selected request the title bar shows.
 
+mod ai_stream_view;
 #[cfg(not(target_family = "wasm"))]
 mod apart_window;
 mod assertions_editor;

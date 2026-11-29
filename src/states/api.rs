@@ -237,6 +237,14 @@ impl LiveStream {
         }
     }
 
+    pub fn is_sse(&self) -> bool {
+        matches!(self.reader, Reader::Events(_))
+    }
+
+    pub fn head(&self) -> Instant {
+        self.head
+    }
+
     fn take(&mut self, piece: &[u8]) {
         self.body.extend_from_slice(piece);
         let at = Some(self.head.elapsed().as_millis() as u64);

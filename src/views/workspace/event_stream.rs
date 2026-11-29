@@ -6,7 +6,9 @@
 //! the rows are the API state's live ones, and the list follows the newest
 //! — unless the reader has scrolled back from it.
 
+use super::ai_stream_view;
 use crate::states::ApiState;
+use cyberapi_core::ai_stream::AiStreamAggregator;
 use cyberapi_core::format;
 use cyberapi_core::response::HttpResponse;
 use cyberapi_core::sse::Event;
@@ -40,6 +42,11 @@ pub struct EventStream {
     ids: (usize, bool),
     /// The event picked, and its data in an editor.
     picked: Option<Picked>,
+    ai: AiStreamAggregator,
+    is_sse: bool,
+    head_wait_ms: Option<u64>,
+    prefer_events: bool,
+    reasoning_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,6 +67,11 @@ impl EventStream {
             scroll: UniformListScrollHandle::new(),
             ids: (0, false),
             picked: None,
+            ai: AiStreamAggregator::new(),
+            is_sse: false,
+            head_wait_ms: None,
+            prefer_events: false,
+            reasoning_open: true,
             _subscriptions: vec![watching],
         }
     }
@@ -71,8 +83,16 @@ impl EventStream {
             return;
         }
         let events = response.stream_events();
-        self.kept = Some((response.id.clone(), Arc::new(events)));
+        let is_sse = cyberapi_core::sse::is_event_stream(&response.headers);
+        let head_wait_ms = (!response.stats.server_processing.is_zero())
+            .then_some(response.stats.server_processing.as_millis() as u64);
         self.reset(cx);
+        self.is_sse = is_sse;
+        self.head_wait_ms = head_wait_ms;
+        if is_sse {
+            self.ai.extend(&events);
+        }
+        self.kept = Some((response.id.clone(), Arc::new(events)));
     }
 
     /// Shows the stream coming now.
@@ -86,6 +106,38 @@ impl EventStream {
         self.ids = (0, false);
         self.picked = None;
         self.scroll = UniformListScrollHandle::new();
+        self.ai = AiStreamAggregator::new();
+        self.is_sse = false;
+        self.head_wait_ms = None;
+        self.prefer_events = false;
+        self.reasoning_open = true;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn ai_detected(&self) -> bool {
+        self.ai.summary().detected
+    }
+
+    #[cfg(test)]
+    pub(super) fn prefers_events(&self) -> bool {
+        self.prefer_events
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_reasoning_open(&self) -> bool {
+        self.reasoning_open
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_reasoning_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.reasoning_open = open;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_prefer_events(&mut self, prefer: bool, cx: &mut Context<Self>) {
+        self.prefer_events = prefer;
         cx.notify();
     }
 
@@ -206,6 +258,56 @@ fn at(at: Option<u64>) -> String {
 
 impl Render for EventStream {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let live = self.kept.is_none();
+        if live {
+            let api = self.api.read(cx);
+            if let Some(live_stream) = api.live() {
+                self.is_sse = live_stream.is_sse();
+                self.head_wait_ms = api
+                    .sending_since()
+                    .map(|since| live_stream.head().saturating_duration_since(since).as_millis() as u64);
+                if self.is_sse {
+                    self.ai.extend(&live_stream.events);
+                }
+            } else {
+                self.is_sse = false;
+                self.head_wait_ms = None;
+                self.ai.extend(&[]);
+            }
+        }
+        let ai_summary = self.ai.summary().clone();
+        let show_ai_toolbar = self.is_sse && ai_summary.detected;
+        let toolbar = show_ai_toolbar.then(|| {
+            let metrics = ai_stream_view::format_metrics(&ai_summary, self.head_wait_ms);
+            let full_text = ai_summary.full_text();
+            ai_stream_view::render_toolbar(
+                self.prefer_events,
+                metrics,
+                full_text,
+                cx.listener(|this, picks: &Vec<usize>, _, cx| {
+                    this.prefer_events = picks.first() == Some(&1);
+                    cx.notify();
+                }),
+                cx,
+            )
+        });
+        if show_ai_toolbar && !self.prefer_events {
+            let body = ai_stream_view::render_body(
+                &ai_summary,
+                live,
+                self.reasoning_open,
+                cx.listener(|this, _, _, cx| {
+                    this.reasoning_open = !this.reasoning_open;
+                    cx.notify();
+                }),
+                cx,
+            );
+            return v_flex()
+                .size_full()
+                .children(toolbar)
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element();
+        }
         // The id column, for a stream that gives ids.
         let (count, ids) = {
             let events = self.events(cx);
@@ -217,7 +319,6 @@ impl Render for EventStream {
             (events.len(), had)
         };
         self.ids = (count, ids);
-        let live = self.kept.is_none();
         // Following the newest while the reader is at it.
         if live && self.scroll.is_scrolled_to_end() != Some(false) {
             self.scroll.scroll_to_bottom();
@@ -232,10 +333,15 @@ impl Render for EventStream {
             };
             return v_flex()
                 .size_full()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child(text.to_string())
+                .children(toolbar)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .p_3()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(text.to_string()),
+                )
                 .into_any_element();
         }
         let list = uniform_list(
@@ -284,6 +390,7 @@ impl Render for EventStream {
             .child(div().flex_1().child(t!("response.event_data").to_string()));
         v_flex()
             .size_full()
+            .children(toolbar)
             .child(header)
             .child(
                 div().flex_1().min_h_0().relative().child(list).child(

@@ -73,7 +73,7 @@ A version in italics is in nightly builds until that release.
 
 ## Server-sent events
 
-An event stream (`text/event-stream`) shows as it arrives: time, type, id and data. Pick one to read it whole, including the retry it asked for. Stop when you want, or when the server ends it. What arrived is kept, as events or as the raw body. A language model's streamed reply is the usual case.
+An event stream (`text/event-stream`) shows as it arrives: time, type, id and data. Pick one to read it whole, including the retry it asked for. Stop when you want, or when the server ends it. What arrived is kept, as events or as the raw body. Streams from OpenAI (Chat Completions & Responses API), Anthropic, Gemini and Ollama are automatically aggregated into an AI view with live Markdown, collapsible thinking, tool calls, TTFT, tok/s, token usage and one-click copy, with an instant toggle back to the raw Events list.
 
 ## Variables and functions
 
