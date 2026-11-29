@@ -963,6 +963,7 @@ fn export_menu(
                     ExportFormat::Har => t!("export.as_har"),
                     ExportFormat::Http => t!("export.as_http"),
                     ExportFormat::Html => t!("export.as_html"),
+                    ExportFormat::Markdown => t!("export.as_markdown"),
                 };
                 menu.item(
                     PopupMenuItem::new(label.to_string())

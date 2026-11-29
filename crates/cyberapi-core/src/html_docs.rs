@@ -813,7 +813,7 @@ tr.folded {{ display: none; }}
 
 /// Names of a leading `{{variable}}` on any API in `top`, in the order the page
 /// walks the tree. One name is shown as `BASE_URL`; two names each keep their own.
-fn leading_prefixes_in(data: &TreeData, tree: &Tree, top: &[crate::ItemId]) -> Vec<String> {
+pub(crate) fn leading_prefixes_in(data: &TreeData, tree: &Tree, top: &[crate::ItemId]) -> Vec<String> {
     let mut names = Vec::new();
     fn walk(data: &TreeData, tree: &Tree, ids: &[crate::ItemId], names: &mut Vec<String>) {
         for id in ids {
@@ -857,7 +857,7 @@ fn display_uri_parts(uri: &str, prefixes: &[String]) -> (Option<String>, String)
     }
 }
 
-fn display_uri(uri: &str, prefixes: &[String]) -> String {
+pub(crate) fn display_uri(uri: &str, prefixes: &[String]) -> String {
     let (prefix, rest) = display_uri_parts(uri, prefixes);
     match prefix {
         Some(prefix) => format!("{prefix}{rest}"),
@@ -866,7 +866,7 @@ fn display_uri(uri: &str, prefixes: &[String]) -> String {
 }
 
 /// First non-empty line is the title. Further lines belong with the description.
-fn displayed_name(name: &str) -> (String, String) {
+pub(crate) fn displayed_name(name: &str) -> (String, String) {
     let mut lines = name.split('\n').map(str::trim).filter(|line| !line.is_empty());
     let title = lines.next().unwrap_or("").to_string();
     (title, lines.collect::<Vec<_>>().join("\n"))
@@ -881,7 +881,7 @@ fn search_blob(parts: &[&str]) -> String {
         .to_lowercase()
 }
 
-fn joined_description(extra: &str, description: &str) -> String {
+pub(crate) fn joined_description(extra: &str, description: &str) -> String {
     let description = description.trim();
     let extra = extra.trim();
     if extra.is_empty() || description.contains(extra) {
@@ -1217,7 +1217,7 @@ fn render_api(
     let _ = writeln!(main, "</article>");
 }
 
-fn auth_label(auth: &crate::auth::Auth) -> Option<String> {
+pub(crate) fn auth_label(auth: &crate::auth::Auth) -> Option<String> {
     use crate::auth::{Auth, KeyPlace};
     match auth {
         Auth::Inherit | Auth::None => None,
@@ -1311,15 +1311,15 @@ fn masked_auth_signed(auth: &crate::auth::Auth, query: bool) -> Option<crate::au
     }
 }
 
-struct DocParam {
-    name: String,
-    place: &'static str,
-    value: String,
-    description: String,
-    schema_type: String,
-    required: Option<bool>,
-    format: String,
-    enums: String,
+pub(crate) struct DocParam {
+    pub(crate) name: String,
+    pub(crate) place: &'static str,
+    pub(crate) value: String,
+    pub(crate) description: String,
+    pub(crate) schema_type: String,
+    pub(crate) required: Option<bool>,
+    pub(crate) format: String,
+    pub(crate) enums: String,
 }
 
 impl DocParam {
@@ -1360,7 +1360,7 @@ fn required_cell(required: Option<bool>) -> &'static str {
     }
 }
 
-fn render_params_table(data: &TreeData, api: &ApiSetting, out: &mut String) {
+pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting) -> Vec<DocParam> {
     let req = &api.request;
     let inh = inherited(data, &api.id);
     let auth = inh.auth(&req.auth);
@@ -1438,6 +1438,11 @@ fn render_params_table(data: &TreeData, api: &ApiSetting, out: &mut String) {
             ));
         }
     }
+    rows
+}
+
+fn render_params_table(data: &TreeData, api: &ApiSetting, out: &mut String) {
+    let rows = collect_doc_params(data, api);
 
     if rows.is_empty() {
         return;
@@ -1593,7 +1598,7 @@ fn render_code_snippets(
     );
 }
 
-fn sample_prepared(
+pub(crate) fn sample_prepared(
     data: &TreeData,
     api: &ApiSetting,
     variables: &[Variable],

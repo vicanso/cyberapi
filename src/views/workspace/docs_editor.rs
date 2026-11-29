@@ -237,6 +237,26 @@ impl DocsEditor {
             .is_none_or(|workspace| workspace.read(cx).editable())
     }
 
+    /// R3: copies standalone Markdown documentation for this API to the clipboard.
+    fn copy_markdown(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let md = {
+            let api = self.api.read(cx);
+            if let Some(workspace) = api.workspace().upgrade() {
+                workspace.read(cx).export_api_markdown(api.api(), api.request())
+            } else {
+                let setting = cyberapi_core::model::ApiSetting {
+                    id: api.api().clone(),
+                    name: String::new(),
+                    request: api.request().clone(),
+                    ..Default::default()
+                };
+                cyberapi_core::markdown_docs::render_api(&cyberapi_core::tree::TreeData::default(), &setting, &[])
+            }
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(md));
+        window.push_notification(Notification::success(t!("docs.markdown_copied").to_string()), cx);
+    }
+
     /// F11: opens a JSON editor dialog for either the request body schema
     /// (`is_request = true`) or the response body schema (`Subject::Schema`).
     fn edit_schema(&mut self, is_request: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1075,23 +1095,36 @@ impl Render for DocsEditor {
                             .font_semibold()
                             .child(t!("docs.description").to_string()),
                     )
-                    .when(editable && has_desc, |this| {
-                        let label = if show_markdown {
-                            t!("common.edit").to_string()
-                        } else {
-                            t!("docs.preview").to_string()
-                        };
-                        this.child(
-                            Button::new("docs-toggle-markdown")
-                                .ghost()
-                                .xsmall()
-                                .label(label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.editing_description = !this.editing_description;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                Button::new("docs-copy-markdown")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Copy)
+                                    .label(t!("docs.copy_markdown").to_string())
+                                    .on_click(cx.listener(|this, _, window, cx| this.copy_markdown(window, cx))),
+                            )
+                            .when(editable && has_desc, |this| {
+                                let label = if show_markdown {
+                                    t!("common.edit").to_string()
+                                } else {
+                                    t!("docs.preview").to_string()
+                                };
+                                this.child(
+                                    Button::new("docs-toggle-markdown")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(label)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.editing_description = !this.editing_description;
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
             )
             .child(if show_markdown {
                 div()
@@ -1163,7 +1196,12 @@ mod tests {
     fn setup_docs_editor(
         request: HttpRequest,
         cx: &mut TestAppContext,
-    ) -> (Entity<ApiState>, Entity<DocsEditor>, AnyWindowHandle) {
+    ) -> (
+        Entity<WorkspaceState>,
+        Entity<ApiState>,
+        Entity<DocsEditor>,
+        AnyWindowHandle,
+    ) {
         cx.update(gpui_kit::init);
         let store = MemoryStore::new();
         let storage = store.storage();
@@ -1218,7 +1256,7 @@ mod tests {
             })
             .into();
         cx.run_until_parked();
-        (api, docs.expect("docs editor"), window)
+        (workspace, api, docs.expect("docs editor"), window)
     }
 
     #[test]
@@ -1280,7 +1318,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (api, docs, window) = setup_docs_editor(request, cx);
+        let (_workspace, api, docs, window) = setup_docs_editor(request, cx);
 
         cx.update_window(window, |_, window, cx| {
             docs.update(cx, |docs, cx| docs.toggle_example(0, window, cx));
@@ -1328,5 +1366,40 @@ mod tests {
             assert!(docs.read(cx).open.is_none());
         })
         .expect("sync clears removed example");
+    }
+
+    #[gpui_kit::test]
+    async fn docs_editor_builds_and_copies_markdown(cx: &mut TestAppContext) {
+        let request = HttpRequest {
+            method: HttpMethod::Get,
+            uri: "https://api.example.com/orders/:order_id".into(),
+            description: "Fetches order details.".into(),
+            auth: cyberapi_core::auth::Auth::Bearer {
+                token: "super-secret-token-value".into(),
+            },
+            query: vec![KvParam {
+                key: "include".into(),
+                value: "items".into(),
+                description: "Related fields".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (_workspace, _api, docs, window) = setup_docs_editor(request, cx);
+        cx.update_window(window, |_, window, cx| {
+            docs.update(cx, |docs, cx| docs.copy_markdown(window, cx));
+            let copied = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .expect("copied markdown");
+            assert!(copied.contains("## orders"));
+            assert!(copied.contains("`GET` `https://api.example.com/orders/:order_id`"));
+            assert!(copied.contains("### Parameters"));
+            assert!(copied.contains("`order_id`"));
+            assert!(copied.contains("`include`"));
+            assert!(!copied.contains("super-secret-token-value"));
+        })
+        .expect("copy markdown");
     }
 }

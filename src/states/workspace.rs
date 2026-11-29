@@ -4677,19 +4677,7 @@ impl WorkspaceState {
             }
             ExportFormat::Html => {
                 // F17: standalone single-file HTML docs; secrets stay empty/masked.
-                let variables: Vec<Variable> = self
-                    .environment
-                    .iter()
-                    .chain(self.custom.iter())
-                    .chain(self.global_headers.iter())
-                    .cloned()
-                    .map(|mut variable| {
-                        if self.is_secret(&variable.id) {
-                            variable.value.clear();
-                        }
-                        variable
-                    })
-                    .collect();
+                let variables = self.doc_variables();
                 let html = match folder {
                     Some(id) => cyberapi_core::html_docs::render_folder(
                         &self.collection,
@@ -4702,7 +4690,56 @@ impl WorkspaceState {
                 };
                 (format!("{name}.html"), html)
             }
+            ExportFormat::Markdown => {
+                // R3 / F17: standalone Markdown docs; secrets stay masked.
+                let variables = self.doc_variables();
+                let md = match folder {
+                    Some(id) => cyberapi_core::markdown_docs::render_folder(
+                        &self.collection,
+                        &self.data,
+                        id,
+                        &self.named,
+                        &variables,
+                    ),
+                    None => cyberapi_core::markdown_docs::render(&self.collection, &self.data, &self.named, &variables),
+                };
+                (format!("{name}.md"), md)
+            }
         }
+    }
+
+    fn doc_variables(&self) -> Vec<Variable> {
+        self.environment
+            .iter()
+            .chain(self.custom.iter())
+            .chain(self.global_headers.iter())
+            .cloned()
+            .map(|mut variable| {
+                if self.is_secret(&variable.id) {
+                    variable.value.clear();
+                }
+                variable
+            })
+            .collect()
+    }
+
+    /// R3: renders one API (using the editor's live request) as standalone Markdown
+    /// with inherited headers/auth and secrets masked.
+    pub fn export_api_markdown(&self, id: &ItemId, request: &HttpRequest) -> String {
+        let name = self
+            .tree
+            .get(id)
+            .map(|node| node.name().to_string())
+            .or_else(|| self.tabs().into_iter().find(|tab| &tab.id == id).map(|tab| tab.name))
+            .unwrap_or_default();
+        let api = cyberapi_core::model::ApiSetting {
+            id: id.clone(),
+            name,
+            request: request.clone(),
+            ..Default::default()
+        };
+        let variables = self.doc_variables();
+        cyberapi_core::markdown_docs::render_api(&self.data, &api, &variables)
     }
 
     /// F3.6. The view asks first. What was removed leaves the reader's state
@@ -8799,10 +8836,11 @@ mod tests {
         cx.executor().advance_clock(SAVE_DELAY);
         cx.run_until_parked();
 
-        let ((har_name, har_text), (http_name, http_text)) = state.read_with(cx, |state, _| {
+        let ((har_name, har_text), (http_name, http_text), (md_name, md_text)) = state.read_with(cx, |state, _| {
             (
                 state.export(None, ExportFormat::Har),
                 state.export(None, ExportFormat::Http),
+                state.export(None, ExportFormat::Markdown),
             )
         });
 
@@ -8818,6 +8856,11 @@ mod tests {
         assert!(!http_text.contains("top-secret-value"));
         assert!(http_text.contains("GET {{HOST}}/health"));
         assert!(http_text.contains("X-Client: cyber"));
+
+        assert_eq!(md_name, format!("{}.md", collection.name));
+        assert!(md_text.contains(&format!("# {}", collection.name)));
+        assert!(md_text.contains("### health"));
+        assert!(!md_text.contains("top-secret-value"));
     }
 
     #[gpui_kit::test]

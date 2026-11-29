@@ -37,16 +37,19 @@ pub enum ExportFormat {
     Http,
     /// F17: standalone single-file HTML documentation.
     Html,
+    /// R3 / F17: standalone Markdown documentation (.md).
+    Markdown,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CyberApi,
         Self::Postman,
         Self::OpenApi,
         Self::Har,
         Self::Http,
         Self::Html,
+        Self::Markdown,
     ];
 }
 

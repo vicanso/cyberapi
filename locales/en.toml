@@ -799,6 +799,7 @@ as_openapi = "OpenAPI 3 (YAML)"
 as_har = "HAR 1.2 (.har)"
 as_http = "HTTP File (.http)"
 as_html = "HTML Documentation (.html)"
+as_markdown = "Markdown Documentation (.md)"
 
 [backup]
 back_up = "Back up data"
@@ -1295,6 +1296,8 @@ public_switch = "Anyone with the link can view"
 public_hint = "When this is on, anyone with the address can read the online documentation without signing in. Secret values stay masked. Turning it off requires a sign-in again."
 public_after_sync = "Saved with the project's other changes. The page follows this switch after the next sync."
 public_loading = "Reading whether this page is public."
+copy_markdown = "Copy Markdown"
+markdown_copied = "API Markdown copied to clipboard."
 
 [versions]
 open = "Versions…"

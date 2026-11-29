@@ -69,11 +69,12 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 和 Apidog `customScri
 
 接口、目录或项目可以导出为本应用自己的文件。
 
-目录和项目还可以导出为 Postman 集合（v2.1）、OpenAPI 3（YAML）、HAR 1.2（`.har`）、HTTP 文件（`.http`）或单文件离线 HTML 文档（`.html`）：
+目录和项目还可以导出为 Postman 集合（v2.1）、OpenAPI 3（YAML）、HAR 1.2（`.har`）、HTTP 文件（`.http`）、单文件离线 HTML 文档（`.html`）或独立 Markdown 文档（`.md`）：
 
 - OpenAPI：地址前面的变量成为 `servers`；请求体写成示例并带上从示例推断出的 schema；认证只写种类不写值（OAuth 2.0 写授权方式、令牌地址和范围，授权码另写授权地址和本机回调，*0.3.1*）；gRPC 和 WebSocket 调用不写进 OpenAPI 文档。
 - HAR 1.2（`.har`）：尝试用当前环境的非秘密变量展开地址前缀，合并全局请求头、目录请求头和静态认证（Basic、Bearer、API Key），有示例时附带第一条响应，不导出秘密变量值，跳过 gRPC 和 WebSocket 调用。
 - HTTP 文件（`.http`）：将共用的非秘密变量写为顶部的 `@name = value`，合并全局请求头、目录请求头和静态认证，保留接口说明、`# @no-redirect`、HTTP/2、GraphQL 和 WebSocket 请求，跳过 gRPC 调用；绝不写出秘密变量的值。
+- Markdown 文档（`.md`）：生成包含目录导航、Base URL 对照表、继承参数与鉴权、请求/响应 Schema、响应示例和 cURL / grpcurl 代码示例的 GitHub Flavored Markdown，所有密钥值均保持脱敏（单接口也可直接在“说明”标签页点击**复制 Markdown**）。
 
 ## 复制为代码
 

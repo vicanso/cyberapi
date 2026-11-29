@@ -37,6 +37,7 @@ pub mod jwt_bearer;
 pub mod load;
 pub mod load_report;
 pub mod local_only;
+pub mod markdown_docs;
 pub mod mcp;
 pub mod media;
 pub mod mock;
