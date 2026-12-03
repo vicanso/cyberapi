@@ -50,7 +50,15 @@ fn words(text: &str) -> Vec<String> {
                 }
             }
             '\\' => match chars.next() {
-                Some('\n') | Some('\r') => {}
+                Some('\n') => {}
+                Some('\r') => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                }
+                // A single-line input (such as the web URL field) strips `\n`,
+                // leaving `\  ` between options; keep `\ ` inside a word intact.
+                Some(' ') if !in_word => {}
                 Some(next) => {
                     in_word = true;
                     word.push(next);
@@ -190,7 +198,7 @@ pub(super) fn parse(text: &str) -> Result<ImportBundle, ImportError> {
             }
             // Flags with a value this does not use.
             "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" | "-x" | "--proxy" | "-w" | "--write-out"
-            | "--cacert" | "--cert" | "--key" | "-c" | "--cookie-jar" => {
+            | "--cacert" | "--cert" | "--key" | "--cert-type" | "--aws-sigv4" | "-c" | "--cookie-jar" => {
                 let _ = value();
             }
             other if !other.starts_with('-') && url.is_none() => url = Some(other.to_string()),
@@ -402,5 +410,33 @@ mod tests {
         // `--data-raw` takes `@` literally, not as a file reference.
         let raw = super::super::parse("curl --data-raw '@literal' https://a.test/raw").expect("parsed");
         assert!(raw.lost.is_empty());
+    }
+
+    #[test]
+    fn multiline_continuations_survive_stripped_newlines_and_extra_flags() {
+        assert_eq!(
+            words("curl -X POST \\  -H 'a: b' \\  https://a.test/my\\ path"),
+            ["curl", "-X", "POST", "-H", "a: b", "https://a.test/my path"]
+        );
+
+        let multi = "curl --request POST \\\n  --url http://ai.example/ner/single \\\n  --header 'Content-Type: application/json' \\\n  --header 'app-token: t-1' \\\n  --data '{\n    \"docid\": \"test_001\"\n}'";
+        let single_line = multi.replace(['\n', '\r'], "");
+        let pasted = super::super::request_from_curl(&single_line).expect("parsed after newline strip");
+        assert_eq!(
+            (pasted.method, pasted.uri.as_str()),
+            (HttpMethod::Post, "http://ai.example/ner/single")
+        );
+        assert_eq!(pasted.headers, [kv("app-token", "t-1", true)]);
+        let body: serde_json::Value = serde_json::from_str(&pasted.body).expect("valid JSON body");
+        assert_eq!(body["docid"], "test_001");
+
+        assert_eq!(
+            request("curl --aws-sigv4 'aws:amz:us-east-1:s3' --user 'ak:sk' https://s3.amazonaws.com/bucket").uri,
+            "https://s3.amazonaws.com/bucket"
+        );
+        assert_eq!(
+            request("curl --cert-type P12 --cert '/certs/me.p12:pw' https://a.test/mtls").uri,
+            "https://a.test/mtls"
+        );
     }
 }
