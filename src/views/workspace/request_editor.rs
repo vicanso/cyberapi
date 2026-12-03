@@ -168,7 +168,7 @@ fn commentable_editor(state: &Entity<EditorState>) -> gpui_kit::Div {
 }
 
 /// The body editor for a content type: JSON and XML (in HTML's grammar)
-/// are highlighted where the grammars are compiled in (the desktop). Long
+/// are highlighted (tree-sitter on desktop, syntect on the web). Long
 /// lines wrap as the settings say (F14.7).
 fn body_state(
     request: &HttpRequest,
@@ -253,9 +253,9 @@ struct GraphQlFields {
 }
 
 /// A GraphQL body's fields, filled from `request` when it is one. The
-/// query is highlighted as GraphQL and the variables as JSON where the
-/// grammars are compiled in; both offer the template hints, and the query
-/// the fields of `api`'s endpoint's schema.
+/// query is highlighted as GraphQL and the variables as JSON; both offer
+/// the template hints, and the query the fields of `api`'s endpoint's
+/// schema.
 fn graphql_fields(
     request: &HttpRequest,
     api: &Entity<ApiState>,
