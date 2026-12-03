@@ -119,6 +119,18 @@ pub fn streams_bodies() -> bool {
     false
 }
 
+/// Whether the highlighter handles a line past `WRAP_LINE_LIMIT` without
+/// holding the UI thread: the desktop's tree-sitter runs on a worker thread;
+/// a page's regex-based syntect runs on the page's single thread.
+#[cfg(not(target_family = "wasm"))]
+pub fn highlights_long_lines() -> bool {
+    true
+}
+#[cfg(target_family = "wasm")]
+pub fn highlights_long_lines() -> bool {
+    false
+}
+
 /// G2: a project's mock server on this machine's loopback address: the
 /// desktop starts one on the runtime its requests go out on; a page
 /// cannot listen.

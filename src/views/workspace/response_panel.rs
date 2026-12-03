@@ -615,6 +615,8 @@ impl ResponsePanel {
         self.hex = hex;
         self.long_line = unwrappable_line(&text);
         let wrap = self.wrap && self.long_line.is_none() && !hex;
+        let language =
+            effective_response_language(language, self.long_line, crate::this_build::highlights_long_lines());
         self.body = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -2316,14 +2318,28 @@ fn copy(text: String, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::success(t!("common.copied").to_string()), cx);
 }
 
-/// The grammar a text body is highlighted with, where it is compiled in
-/// (the desktop): HTML's takes XML too.
+/// The grammar a text body is highlighted with (tree-sitter on desktop,
+/// syntect on the web): HTML's takes XML too.
 fn language_of(response: &HttpResponse) -> &'static str {
     let content_type = response.content_type().to_ascii_lowercase();
     match response.body_kind() {
         BodyKind::Json => "json",
         _ if content_type.contains("html") || content_type.contains("xml") => "html",
         _ => "text",
+    }
+}
+
+/// Plain `"text"` when a line exceeds `WRAP_LINE_LIMIT` on a build whose
+/// highlighter runs line regexes on the single UI thread.
+fn effective_response_language(
+    language: &'static str,
+    long_line: Option<usize>,
+    highlights_long_lines: bool,
+) -> &'static str {
+    if long_line.is_some() && !highlights_long_lines {
+        "text"
+    } else {
+        language
     }
 }
 
@@ -2620,7 +2636,7 @@ impl Render for ResponsePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::editor_text;
+    use super::{editor_text, effective_response_language};
     use crate::json_view_local::JsonView;
     use cyberapi_core::response::{HttpResponse, TREE_LIMIT, WRAP_LINE_LIMIT, unwrappable_line};
 
@@ -2719,5 +2735,18 @@ mod tests {
         assert!(!hex);
         assert_eq!(clipped, None);
         assert_eq!(shown, "{\"unclosed\": 123");
+    }
+
+    #[test]
+    fn long_lines_skip_highlighting_only_when_single_threaded() {
+        assert_eq!(effective_response_language("json", None, false), "json");
+        assert_eq!(
+            effective_response_language("json", Some(WRAP_LINE_LIMIT + 1), false),
+            "text"
+        );
+        assert_eq!(
+            effective_response_language("json", Some(WRAP_LINE_LIMIT + 1), true),
+            "json"
+        );
     }
 }
