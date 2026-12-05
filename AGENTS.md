@@ -9,7 +9,7 @@ CyberAPI 的 GPUI 重写版：跨平台 HTTP API 客户端（类似 Postman / In
 > 说明：因 `AGENTS.md` 正文超过规则单文件 `24 KB` 截断上限，高频工程红线、UI/UX 准则与巡检规范已提炼至 `.agents/rules/`（`trigger: always_on`，自动全量加载）；本文其余章节作为完整架构与功能细节备忘按需查阅。
 
 - **项目作用域规则（`.agents/rules/`，自动加载）**：
-  - `.agents/rules/ui-ux.md`：GPUI / gpui-kit 0.11 约束、视觉对齐与分层、UX 核心原则、文案与配套 HTML 规范
+  - `.agents/rules/ui-ux.md`：GPUI / gpui-kit 0.12 约束、视觉对齐与分层、UX 核心原则、文案与配套 HTML 规范
   - `.agents/rules/ui-inspection.md`：UI 与用户体验巡检规范（环境隔离、真窗口截图覆盖矩阵、五维核查清单、问题分级闭环）
   - `.agents/rules/architecture-and-storage.md`：五层依赖边界、文件/函数复杂度门禁、并发/同步/发送不变量、数据库兼容与安全边界
   - `.agents/rules/web-wasm-and-gates.md`：Desktop / Web-Wasm 双端边界、Bridge 协议同步、锁文件/补丁纪律与强制验证门禁

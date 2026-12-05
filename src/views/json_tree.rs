@@ -461,7 +461,7 @@ fn row_menu(
     entry: &TreeEntry,
     menu: PopupMenu,
     _window: &mut Window,
-    cx: &mut Context<TreeState>,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let id = entry.item().id.clone();
     let (has_value, is_response, is_scratch) = tree
