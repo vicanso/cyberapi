@@ -428,7 +428,7 @@ Query、路径参数和请求头的类型、必填、format 和枚举。已完�
 
 | 批次 | 编号 | 功能 | 规模 | 数据模型 | 依赖 | 状态 |
 |---|---|---|---|---|---|---|
-| 0 | PERF-17 | 网页版体积预算与 CI 检查 | S | 不变 | — | 待做 |
+| 0 | PERF-17 | 网页版体积预算与 CI 检查 | S | 不变 | — | 已完成 |
 | 0 | A5-spike | Boa 原型验证（不合并依赖） | S | 不变 | — | 待做 |
 | 0 | DIST-1 | 安装渠道：Homebrew tap、winget、Scoop | S | 不变 | — | 待做 |
 | 0 | R4 | 环境颜色 | S | +1 | — | 待做 |
@@ -452,9 +452,9 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 #### PERF-17 网页版体积预算
 
-- 默认：先用 `make web-release`（需要 `wasm-opt`）构建一次，把 `cyberapi-web/www/wasm/cyberapi_web_bg.wasm` 的原始大小和 `.wasm.zst` 的大小写进这一条。
-- 默认：预算＝实测的 `.wasm.zst` 大小加 10%，写成检查脚本（如 `scripts/wasm-size.sh`）里的常量；超出就失败，并打印实际值和预算。
-- 默认：在 `.github/workflows/package.yml` 构建 release 页面的步骤之后调用它；改了工作流跑 `actionlint`。
+- 已定（2026-12-06 基线实测，`make web-release`）：`cyberapi-web/www/wasm/cyberapi_web_bg.wasm` 原始大小为 `26,423,819` bytes（25.20 MiB），`.wasm.zst` 大小为 `7,841,059` bytes（7.48 MiB）。
+- 默认：预算＝实测的 `.wasm.zst` 大小加 10%，即 `8,625,164` bytes（8.23 MiB，余量 `784,105` bytes），写入 [`scripts/wasm-size.sh`](../scripts/wasm-size.sh) 的 `BUDGET_ZST_BYTES` 常量；超出就失败，并打印实际值和预算。
+- 默认：在 `.github/workflows/package.yml` 构建 release 页面的步骤之后调用它（并确保 Ubuntu 打包与 `Dockerfile` 安装 `zstd`）；已通过 `actionlint`。
 - 默认：此后每个给网页版加依赖的提交（A5、A13、H3 等），都在提交说明和本节记下体积变化（写法同上文 R6）；需要提高预算时先问维护者。
 
 #### A5-spike Boa 原型验证

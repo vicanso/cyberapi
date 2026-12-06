@@ -26,7 +26,7 @@ ARG BINARYEN_VERSION=version_132
 # clang/libclang: the C the page compiles to wasm, and build scripts that run
 # bindgen. python3: scripts/web-bundle.sh. curl: binaryen.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates \
+    && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates zstd \
     && rm -rf /var/lib/apt/lists/*
 
 RUN arch="$(uname -m)" \

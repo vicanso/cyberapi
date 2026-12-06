@@ -129,7 +129,7 @@ jobs:
       - name: system libraries and wasm-opt
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev
+          sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev zstd
           # From GitHub, not apt: Ubuntu's binaryen (108) is older than the
           # wasm a current rustc / wasm-bindgen emits.
           BINARYEN_VERSION=version_132
@@ -148,6 +148,8 @@ jobs:
         run: cargo install --locked wasm-pack
       - name: package
         run: scripts/web-dist.sh
+      - name: wasm size budget
+        run: scripts/wasm-size.sh
       - uses: actions/upload-artifact@v7
         with:
           name: package-web-linux
