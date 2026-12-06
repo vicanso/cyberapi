@@ -5,7 +5,7 @@
 //! ```
 
 use clap::Parser;
-use cyberapi_bridge::Bridge;
+use cyberapi_bridge::{Bridge, GitMirrorOptions};
 use cyberapi_http::{NativeEngine, TargetPolicy};
 use cyberapi_store_sql::SqlStore;
 use ipnet::IpNet;
@@ -77,6 +77,39 @@ struct Args {
     /// not guess it from the request. `{base}/v1/oidc/callback` otherwise.
     #[arg(long, env = "CYBERAPI_BRIDGE_OIDC_REDIRECT")]
     oidc_redirect: Option<String>,
+    /// G9 (*0.7.1*): remote Git repository URL for one-way project mirroring.
+    /// Blank is unset. Allowed to point at private/intranet hosts.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_URL")]
+    git_mirror_url: Option<String>,
+    /// Branch to push mirrored projects to.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_BRANCH", default_value = "main")]
+    git_mirror_branch: String,
+    /// HTTPS personal access token or password for the Git mirror remote.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_TOKEN", hide_env_values = true)]
+    git_mirror_token: Option<String>,
+    /// Path to an SSH private key file for SSH Git mirror remotes.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KEY")]
+    git_mirror_ssh_key: Option<PathBuf>,
+    /// Path to an OpenSSH known_hosts file to verify SSH host keys against.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KNOWN_HOSTS")]
+    git_mirror_ssh_known_hosts: Option<PathBuf>,
+    /// Git committer name used when committing mirrored revisions.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_NAME", default_value = "CyberAPI")]
+    git_mirror_committer_name: String,
+    /// Git committer email used when committing mirrored revisions.
+    #[arg(
+        long,
+        env = "CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_EMAIL",
+        default_value = "cyberapi@localhost"
+    )]
+    git_mirror_committer_email: String,
+    /// Optional comma-separated list of project IDs, team IDs, team names, or
+    /// `personal-<username>` spaces to mirror. Empty mirrors every project.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_ALLOW", value_delimiter = ',')]
+    git_mirror_allow: Vec<String>,
+    /// Writable local directory holding bare cache repositories for git mirror.
+    #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR")]
+    git_mirror_cache_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -114,6 +147,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         base_path.clone(),
         args.max_sends.get(),
     )
+    .with_git_mirror(GitMirrorOptions {
+        url: args.git_mirror_url,
+        branch: args.git_mirror_branch,
+        token: args.git_mirror_token,
+        ssh_key: args.git_mirror_ssh_key,
+        ssh_known_hosts: args.git_mirror_ssh_known_hosts,
+        committer_name: args.git_mirror_committer_name,
+        committer_email: args.git_mirror_committer_email,
+        allow: args.git_mirror_allow,
+        cache_dir: args.git_mirror_cache_dir,
+    })?
     .with_single_sign_on(
         args.oidc_issuer,
         args.oidc_client_id,

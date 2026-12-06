@@ -138,8 +138,8 @@ helm install cyberapi deploy/helm/cyberapi \
 
 - **数据库**：`store.existingSecret`（及 `store.existingSecretKey`，默认 `store-url`）指向你自己的 Secret；或者用 `store.url`，由 chart 写进它生成的 Secret。两者都没有时拒绝安装。
 - **第一个管理员**：`setupToken.value` 或 `setupToken.existingSecret`；都没有时初始化 token 在日志里（`kubectl logs deploy/cyberapi | grep -i "setup token"`）。
-- **上面的选项**都有对应的 value：`bridge.basePath`（Ingress 的路径要和它一致）、`bridge.allowTargets`（列表）、`bridge.publicOnly`（默认开启；请求只发往公网地址）、`bridge.maxSends`（*0.4.1*；留空即 bridge 的默认值）、`bridge.insecureCookie`、`bridge.oidc`（*0.4.1*；issuer、client id、client secret，以及可选的回调地址），其余用 `bridge.extraArgs` / `bridge.extraEnv`。
-- **一个副本**（`replicaCount: 1`）：登录限流、MCP 调用限制和同时发送的请求数都是在各自进程里计数的。Pod 以非 root 用户、只读根文件系统运行，连上数据库后才算就绪。
+- **上面的选项**都有对应的 value：`bridge.basePath`（Ingress 的路径要和它一致）、`bridge.allowTargets`（列表）、`bridge.publicOnly`（默认开启；请求只发往公网地址）、`bridge.maxSends`（*0.4.1*；留空即 bridge 的默认值）、`bridge.insecureCookie`、`bridge.oidc`（*0.4.1*；issuer、client id、client secret，以及可选的回调地址）、`bridge.gitMirror`（*0.7.1*；单向 Git 镜像选项，启用时自动挂载 `/tmp` 并支持 `sshKeySecret` / `sshKnownHostsConfigMap`），其余用 `bridge.extraArgs` / `bridge.extraEnv`。
+- **一个副本**（`replicaCount: 1`）：登录限流、MCP 调用限制和同时发送的请求数都是在各自进程里计数的；开启 `bridge.gitMirror.url` 且部署多个副本时，会通过数据库顾问锁只让其中一个实例推送。Pod 以非 root 用户、只读根文件系统运行，连上数据库后才算就绪。
 - **TLS** 交给 Ingress（`ingress.tls`），这样登录 Cookie 保持 `Secure`。要用 chart 之外的版本就设 `image.tag`（`nightly` 跟随 `main`）。
 
 ## 选项
@@ -159,6 +159,15 @@ helm install cyberapi deploy/helm/cyberapi \
 | `--oidc-client-id <id>` | `CYBERAPI_BRIDGE_OIDC_CLIENT_ID` | *0.4.1*。身份提供方发给这个 bridge 的 client id。 |
 | `--oidc-client-secret <secret>` | `CYBERAPI_BRIDGE_OIDC_CLIENT_SECRET` | *0.4.1*。client secret。建议用环境变量。 |
 | `--oidc-redirect <url>` | `CYBERAPI_BRIDGE_OIDC_REDIRECT` | *0.4.1*。完整的回调地址。放在反向代理后面时要设置；否则 bridge 按它自己看到的请求拼出 `{base}/v1/oidc/callback`。 |
+| `--git-mirror-url <url>` | `CYBERAPI_BRIDGE_GIT_MIRROR_URL` | *0.7.1*。单向 Git 镜像的远程仓库地址（见[Git 镜像](#git-镜像)）。空白视为未设置。允许内网仓库，不受 `--allow-target` 限制。 |
+| `--git-mirror-branch <分支>` | `CYBERAPI_BRIDGE_GIT_MIRROR_BRANCH` | *0.7.1*。镜像推送的目标分支，默认 `main`。 |
+| `--git-mirror-token <token>` | `CYBERAPI_BRIDGE_GIT_MIRROR_TOKEN` | *0.7.1*。HTTPS 仓库使用的令牌或密码（需要自定义用户名时可写在仓库地址里，否则使用 `x-access-token`）。建议用环境变量。 |
+| `--git-mirror-ssh-key <路径>` | `CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KEY` | *0.7.1*。SSH 协议仓库使用的私钥文件路径（与 `--git-mirror-token` 互斥）。 |
+| `--git-mirror-ssh-known-hosts <路径>` | `CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KNOWN_HOSTS` | *0.7.1*。用于校验 SSH 服务器主机公钥的 OpenSSH `known_hosts` 文件路径。 |
+| `--git-mirror-committer-name <名字>` | `CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_NAME` | *0.7.1*。镜像提交使用的提交者名字，默认 `CyberAPI`。 |
+| `--git-mirror-committer-email <邮箱>` | `CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_EMAIL` | *0.7.1*。镜像提交使用的提交者邮箱，默认 `cyberapi@localhost`。 |
+| `--git-mirror-allow <列表>` | `CYBERAPI_BRIDGE_GIT_MIRROR_ALLOW` | *0.7.1*。可选白名单，逗号分隔的项目 ID、团队 ID、团队名或 `personal-<用户名>`；不填则镜像全部项目。 |
+| `--git-mirror-cache-dir <目录>` | `CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR` | *0.7.1*。存放本地 bare 缓存仓库的可写目录，默认使用系统临时目录。 |
 | `--insecure-cookie` | | 登录 Cookie 不带 `Secure`，用于在自己机器上走纯 HTTP。 |
 | `--www <dir>` | | 用这个目录作为页面，代替内置的页面（开发用）。 |
 | | `RUST_LOG` | 日志详细程度：默认 `info`，`debug` 更详细。日志写到标准输出。 |
@@ -279,3 +288,11 @@ claude mcp add --transport http cyberapi https://cyberapi.example.com/v1/mcp \
 - **桌面版的服务器项目副本**和它自己的项目在桌面版的数据目录里，由桌面版自己的备份负责。
 
 *0.3.1*。除了备份，服务器还为每个项目保留最近 50 个版本：每次被整份替换（同步、上传、恢复版本）之前的样子（`project_versions` 表）。编辑者可以在项目菜单的“历史版本…”里恢复，恢复时现在的样子也会存成一个版本。
+
+## Git 镜像
+
+*0.7.1*。配置 `--git-mirror-url` 后，bridge 会将服务器项目**单向镜像**到指定的 Git 仓库（不影响纯本地项目）。秘密变量与目录导出一样保持脱敏，响应历史、Cookie、用户个人设置和 OAuth 令牌不会进入 Git 仓库。
+
+- **目录布局与提交。** 每个被镜像的项目存放在 `<团队名，或 personal-用户名>/<项目名 slug>-<项目 ID 前 8 位>/` 子目录下，内容采用确定性的 CyberAPI YAML 目录格式。项目改名或跨团队转移时会同步移动目录，删除项目时会删掉对应目录并提交。每次修订（`r1`、`r2`…）对应一条提交，信息为 `<项目名>: r<修订号> by <用户名>`；提交作者为做出该次修改的账号，提交者身份取 `--git-mirror-committer-name` 和 `--git-mirror-committer-email`。
+- **单向且绝不强制覆盖。** bridge 不从 Git 仓库反向读取改动，也绝不使用 `force push`。如果远端分支期间已有别人的提交，bridge 会先拉取远端最新提交，只在其上重放本项目子目录的改动再正常推送（若在 Git 里手工修改了 YAML 想导回 CyberAPI，请将该项目目录导回带差异预览）。
+- **失败不影响同步。** 仓库地址由运维配置，可直接连接内网 Git 服务，无需额外加入 `--allow-target`。若推送失败，同步与编辑照常成功，错误记入 bridge 日志，**历史版本…**中对应修订会标为**镜像未推送**；bridge 会在后台退避重试，并在下次推送成功时把落下的修订一并按顺序补推上去（每个项目队列最多保留最近 100 次待补推送的修订）。通过 PostgreSQL 或 MySQL 的数据库顾问锁，多副本部署时同一时间只会有一个实例执行推送。

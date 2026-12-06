@@ -435,7 +435,7 @@ Query、路径参数和请求头的类型、必填、format 和枚举。已完�
 | 0 | R19 | Cookie 可按项目隔离 | S–M | 不变（Cookie 表加列） | — | 已完成 |
 | 0 | — | 更正上文 R8 的状态（已完成） | — | — | — | 已改 |
 | 1 | B12 | 目录格式：导出、按 id 导回、命令行直接运行 | M | 不变 | — | 已完成 |
-| 1 | G9 | bridge 端 git 镜像（单向） | M | 不变（服务器加表或列） | B12 | 待做 |
+| 1 | G9 | bridge 端 git 镜像（单向） | M | 不变（服务器加表或列） | B12 | 已完成 |
 | 2 | G7 | 定时监控（含监控凭据、通知渠道） | M–L | 不变（服务器加表） | — | 待做 |
 | 2 | A12 | 运行记录（手动运行与监控共用） | M | 不变（加表） | 与 G7 一起做 | 待做 |
 | 2 | R16a | 项目变更通知 | S | 不变 | G7 的通知渠道 | 待做 |
@@ -514,17 +514,22 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 #### G9 bridge 端 git 镜像
 
+- 已完成（2026-12-06）：
+  - 核心与协议：`crates/cyberapi-core/src/dir_format` 新增 `mirror_dir`（`<团队名，或 personal-用户名>/<项目名 slug>-<项目 ID 前 8 位>`）；`ProjectVersion` 新增 `mirror_unpushed` 字段；`VersionStore` 与 `cyberapi-store-bridge` 新增 `mirror_unpushed` / `VersionsMirrorUnpushed`。
+  - 存储与多副本顾问锁：`crates/cyberapi-store-sql` 追加 PostgreSQL / MySQL 迁移 `0014_git_mirror.sql`（`git_mirror_projects` 与 `git_mirror_queue`，无级联外键以保留删项目推送）；新增共享多副本顾问锁模块 `leader.rs`（`LeaderKey::GIT_MIRROR` 与供 G7 复用的 `LeaderKey::SCHEDULER`，使用池外独立连接）；在 `touch`、`update`、`replace`、`transfer`、`rename_team`、`delete` 事务内落库队列并在提交后唤醒后台队列（每项目队列上限 100）。
+  - Bridge 与 git 引擎：`cyberapi-bridge` 引入仅用于服务端的 `git2 0.21`（`vendored-libgit2`、`vendored-openssl`、`https`、`ssh`）+ `libz-sys/static`；实现 bare 缓存仓库子目录写入 / 清理 / 重命名 / 删除、HTTPS 令牌与 SSH 私钥 + `known_hosts` 验证、不强制覆盖（non-fast-forward 时重拉远端提交再重放子目录）以及 CLI / 环境变量选项；同步更新 `Dockerfile`、`deploy/helm/cyberapi` 与双语部署/特性文档。
+  - 界面反馈：`WorkspaceState` 与 `VersionsView`（历史版本弹窗）为推送失败的修订及当前最新未推修订显示“镜像未推送”标记，待下次推送成功后自动消除；已通过 `make lint`、`cargo test --all`、`make check-web`、`make test-sql`（PostgreSQL + MySQL）与深浅色桌面真实窗口截图核对（本机未装 `helm`，已校验 `values.yaml` 语法与模板结构）。
 - 已定：
   - 只对服务器项目。部署级：由运维在 bridge 的启动选项里配置（命令行参数、环境变量、Helm values），不在界面里配。
   - 单向：只往仓库写，不读仓库，也不接收 webhook。git 里的改动要回到 CyberAPI，由人用 B12 导入（G9b 之后可以省掉 clone 这一步）。
   - 仓库地址是运维配的，允许内网地址，不受 `TargetPolicy::PublicOnly` 和 `--allow-target` 的限制。
   - 推送失败不影响同步：同步照常成功，失败写进 bridge 的日志，并在该项目的历史版本里标“镜像未推送”；下次推送成功时把落下的一并补上。
+  - 已定（2026-12-06 维护者确认）：仅在 `cyberapi-bridge` 运行时引入静态链接的 `git2 0.21` + `libz-sys/static`，不进入桌面端或 Wasm 端依赖，保持 distroless 运行镜像不变。
 - 默认：
   - 内容是 B12 的目录格式。仓库里每个项目一个子目录：`<团队名，或 personal-用户名>/<项目名 slug>-<项目 id 前 8 位>/`。项目改名时子目录跟着改名，项目删除时删掉子目录并提交。
   - 时机：项目的修订号每次递增并落库之后（同步、改项目名、改项目设置等），排进按项目串行的后台队列。一次修订对应一个提交，提交信息为 `<项目名>: r<修订号> by <用户名>`；作者是做那次写入的账号，提交者是选项里配置的身份。
   - 选项（名字实施时照现有选项的风格定）：仓库地址、分支（默认 `main`）、凭据（HTTPS 令牌或 SSH 私钥文件）、提交者的名字和邮箱、可选的团队 / 项目白名单（不填＝全部）。
   - 不用 force push。远端有别人的提交时，先拉取，在它上面只改本项目的子目录再提交；仍然失败，就按“镜像未推送”处理。
-  - 待定：用哪个 git 库实现。运行镜像是 distroless，里面没有 `git` 可执行文件，只能用库。先调研 `gix` 的推送能力，不够再考虑 `git2`（静态链接 libgit2），把结论报给维护者后再动手。
   - 已定：Helm 的 `replicaCount` 可以大于 1。多个 bridge 实例时只能有一个在推送，使用数据库顾问锁选出（PostgreSQL advisory lock / MySQL `GET_LOCK`），与 G7 的调度共用这套机制。
   - “镜像未推送”的标记存在服务器上（历史版本表加列，或新建一张表）。迁移只追加，跑 `make test-sql`。
 - 文档：`docs/DEPLOY*.md` 两种语言、`deploy/helm/cyberapi` 的 values 和模板，跑 `make helm-lint`。

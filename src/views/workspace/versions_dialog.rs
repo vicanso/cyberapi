@@ -229,100 +229,135 @@ impl Render for VersionsView {
         let body = match workspace.versions() {
             None => note(t!("versions.loading").to_string()),
             Some(Err(error)) => note(i18n::store_error(error)),
-            Some(Ok(versions)) if versions.is_empty() => note(t!("versions.none").to_string()),
             Some(Ok(versions)) => {
-                let border = cx.theme().border;
-                let rows: Vec<AnyElement> = versions
+                let unpushed = workspace.versions_mirror_unpushed();
+                let hidden_unpushed = unpushed
                     .iter()
-                    .enumerate()
-                    .map(|(at, version)| {
-                        let when = version
-                            .saved_at
-                            .in_zone(&jiff::tz::TimeZone::system())
-                            .strftime("%Y-%m-%d %H:%M")
-                            .to_string();
-                        let held = t!("versions.held", apis = version.apis, folders = version.folders).to_string();
-                        let id = version.id.clone();
-                        let confirming = self.confirming.as_deref() == Some(version.id.as_str());
-                        let row = h_flex()
-                            .id(("version", at))
-                            .gap_3()
-                            .py_1p5()
-                            .items_center()
-                            .text_sm()
-                            .child(div().w(px(130.)).flex_none().child(when))
-                            .child(div().flex_1().min_w_0().truncate().child(version.by.clone()))
-                            .child(div().text_xs().text_color(muted).child(held))
-                            // G8: anyone compares.
-                            .child(
-                                Button::new(("version-compare", at))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(t!("versions.compare").to_string())
-                                    .on_click({
-                                        let id = id.clone();
-                                        cx.listener(move |this, _, _, cx| this.compare(id.clone(), false, cx))
-                                    }),
-                            )
-                            .when(can_restore, |row| {
-                                let id = id.clone();
-                                row.child(
-                                    Button::new(("version-restore", at))
+                    .copied()
+                    .find(|rev| !versions.iter().any(|version| version.revision == *rev));
+                let border = cx.theme().border;
+                let banner = hidden_unpushed.map(|revision| {
+                    h_flex()
+                        .gap_2()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(border)
+                        .items_center()
+                        .child(crate::views::unsynced_tag().child(t!("versions.mirror_unpushed").to_string()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(t!("versions.mirror_unpushed_current", revision = revision).to_string()),
+                        )
+                        .into_any_element()
+                });
+                let list_el = if versions.is_empty() {
+                    note(t!("versions.none").to_string())
+                } else {
+                    let rows: Vec<AnyElement> = versions
+                        .iter()
+                        .enumerate()
+                        .map(|(at, version)| {
+                            let when = version
+                                .saved_at
+                                .in_zone(&jiff::tz::TimeZone::system())
+                                .strftime("%Y-%m-%d %H:%M")
+                                .to_string();
+                            let held = t!("versions.held", apis = version.apis, folders = version.folders).to_string();
+                            let id = version.id.clone();
+                            let confirming = self.confirming.as_deref() == Some(version.id.as_str());
+                            let is_unpushed = version.mirror_unpushed || unpushed.contains(&version.revision);
+                            let row = h_flex()
+                                .id(("version", at))
+                                .gap_3()
+                                .py_1p5()
+                                .items_center()
+                                .text_sm()
+                                .child(div().w(px(130.)).flex_none().child(when))
+                                .child(div().flex_1().min_w_0().truncate().child(version.by.clone()))
+                                .when(is_unpushed, |row| {
+                                    row.child(
+                                        crate::views::unsynced_tag().child(t!("versions.mirror_unpushed").to_string()),
+                                    )
+                                })
+                                .child(div().text_xs().text_color(muted).child(held))
+                                // G8: anyone compares.
+                                .child(
+                                    Button::new(("version-compare", at))
                                         .ghost()
                                         .xsmall()
-                                        .label(t!("versions.restore").to_string())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.confirming = Some(id.clone());
+                                        .label(t!("versions.compare").to_string())
+                                        .on_click({
+                                            let id = id.clone();
+                                            cx.listener(move |this, _, _, cx| this.compare(id.clone(), false, cx))
+                                        }),
+                                )
+                                .when(can_restore, |row| {
+                                    let id = id.clone();
+                                    row.child(
+                                        Button::new(("version-restore", at))
+                                            .ghost()
+                                            .xsmall()
+                                            .label(t!("versions.restore").to_string())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.confirming = Some(id.clone());
+                                                cx.notify();
+                                            })),
+                                    )
+                                });
+                            let confirm = confirming.then(|| {
+                                let (workspace, id) = (self.workspace.clone(), version.id.clone());
+                                let view = cx.entity().downgrade();
+                                let back = view.clone();
+                                inline_confirm(
+                                    t!("versions.confirm_title").to_string(),
+                                    t!("versions.confirm").to_string(),
+                                    None,
+                                    t!("versions.restore").to_string(),
+                                    move |_, cx| {
+                                        let _ = back.update(cx, |this, cx| {
+                                            this.confirming = None;
                                             cx.notify();
-                                        })),
+                                        });
+                                    },
+                                    move |_, cx| {
+                                        workspace.update(cx, |workspace, cx| workspace.restore_version(id.clone(), cx));
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.confirming = None;
+                                            cx.notify();
+                                        });
+                                    },
+                                    cx,
                                 )
                             });
-                        let confirm = confirming.then(|| {
-                            let (workspace, id) = (self.workspace.clone(), version.id.clone());
-                            let view = cx.entity().downgrade();
-                            let back = view.clone();
-                            inline_confirm(
-                                t!("versions.confirm_title").to_string(),
-                                t!("versions.confirm").to_string(),
-                                None,
-                                t!("versions.restore").to_string(),
-                                move |_, cx| {
-                                    let _ = back.update(cx, |this, cx| {
-                                        this.confirming = None;
-                                        cx.notify();
-                                    });
-                                },
-                                move |_, cx| {
-                                    workspace.update(cx, |workspace, cx| workspace.restore_version(id.clone(), cx));
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.confirming = None;
-                                        cx.notify();
-                                    });
-                                },
-                                cx,
-                            )
-                        });
-                        v_flex()
-                            .border_t_1()
-                            .border_color(border)
-                            .child(row)
-                            .children(confirm)
-                            .into_any_element()
-                    })
-                    .collect();
-                v_flex().children(rows).into_any_element()
+                            v_flex()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(row)
+                                .children(confirm)
+                                .into_any_element()
+                        })
+                        .collect();
+                    v_flex().children(rows).into_any_element()
+                };
+                v_flex().children(banner).child(list_el).into_any_element()
             }
         };
-        v_flex()
-            .gap_2()
-            .child(div().text_xs().text_color(muted).child(hint.to_string()))
-            .child(
-                div()
-                    .id("versions-list")
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .into_any_element()
+        crate::views::dialog_body(
+            v_flex()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child(hint.to_string()))
+                .child(
+                    div()
+                        .id("versions-list")
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .child(body),
+                ),
+        )
+        .into_any_element()
     }
 }

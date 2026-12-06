@@ -37,12 +37,16 @@
 
 mod auth;
 mod docs;
+mod git_mirror;
+mod git_repo;
 mod in_flight;
 mod mcp;
 mod mock;
 mod oidc;
 pub mod static_files;
 mod throttle;
+
+pub use git_mirror::GitMirrorOptions;
 
 use auth::{hash_password, hash_token, new_token, session_cookie, signed_in, verify_password};
 use axum::Router;
@@ -116,6 +120,8 @@ struct Inner {
     docs_html: Arc<docs::HtmlCache>,
     /// OpenID Connect, when the process was given an issuer and a client.
     oidc: Option<oidc::Service>,
+    /// G9: one-way server project git mirror worker state, when configured.
+    git_mirror: Option<(git_mirror::GitMirrorService, Arc<tokio::sync::Notify>)>,
 }
 
 impl Bridge {
@@ -144,8 +150,36 @@ impl Bridge {
                 mock_routes: mock::RouteCache::default(),
                 docs_html: Arc::new(docs::HtmlCache::default()),
                 oidc: None,
+                git_mirror: None,
             }),
         }
+    }
+
+    /// G9: turns on one-way git mirroring of server projects onto a remote
+    /// repository. Call this before the bridge is shared.
+    pub fn with_git_mirror(mut self, options: GitMirrorOptions) -> Result<Self, String> {
+        let Some(service) = git_mirror::GitMirrorService::configure(options)? else {
+            return Ok(self);
+        };
+        tracing::info!(
+            url = service.url(),
+            branch = service.branch(),
+            "one-way git mirror is on"
+        );
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| "the bridge is already shared".to_string())?;
+        let notify = inner.store.enable_git_mirror(service.allow().to_vec());
+        inner.git_mirror = Some((service, notify));
+        Ok(self)
+    }
+
+    /// G9: pushes one pending batch directly (used by tests to verify
+    /// deterministic catch-up and failure handling).
+    #[doc(hidden)]
+    pub async fn flush_git_mirror(&self) -> Result<bool, String> {
+        let Some((service, _)) = &self.inner.git_mirror else {
+            return Ok(false);
+        };
+        git_mirror::process_once(&self.inner.store, service.repo()).await
     }
 
     /// Turns single sign-on on. The three of issuer, client id and client
@@ -169,8 +203,16 @@ impl Bridge {
     }
 
     /// Forgets the logins that ran out, now and every hour after, for as
-    /// long as the runtime runs.
+    /// long as the runtime runs, and runs the G9 git mirror worker when enabled.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
+        if let Some((service, notify)) = &self.inner.git_mirror {
+            let store = self.inner.store.clone();
+            let service = service.clone();
+            let notify = notify.clone();
+            tokio::spawn(async move {
+                git_mirror::run_worker(store, service, notify).await;
+            });
+        }
         let bridge = self.clone();
         tokio::spawn(async move {
             let mut every = tokio::time::interval(HOUSEKEEPING);

@@ -314,6 +314,10 @@ pub enum Call {
         collection: CollectionId,
         id: String,
     },
+    /// G9.
+    VersionsMirrorUnpushed {
+        collection: CollectionId,
+    },
     CookiesList,
     CookiesListProject {
         collection: CollectionId,
@@ -450,6 +454,7 @@ impl Call {
             | Self::HistoryClearAll
             | Self::VersionsList { .. }
             | Self::VersionsGet { .. }
+            | Self::VersionsMirrorUnpushed { .. }
             | Self::CookiesList
             | Self::CookiesListProject { .. }
             | Self::CookiesPut { .. }
@@ -611,6 +616,7 @@ pub async fn dispatch(
         Call::CookiesClearProject { collection } => reply(cookies.clear(CookieScope::Project(collection)).await),
         Call::VersionsList { collection } => reply(versions.versions(collection).await),
         Call::VersionsGet { collection, id } => reply(versions.version(collection, id).await),
+        Call::VersionsMirrorUnpushed { collection } => reply(versions.mirror_unpushed(collection).await),
         Call::DirectoryMe => reply(directory.me().await),
         Call::DirectoryAccounts => reply(directory.accounts().await),
         Call::DirectoryCreateTeam { name } => reply(directory.create_team(name).await),
@@ -1037,6 +1043,9 @@ impl VersionStore for BridgeStore {
     fn version(&self, collection: CollectionId, id: String) -> StoreFuture<ProjectConfig> {
         self.call(Call::VersionsGet { collection, id })
     }
+    fn mirror_unpushed(&self, collection: CollectionId) -> StoreFuture<Vec<u64>> {
+        self.call(Call::VersionsMirrorUnpushed { collection })
+    }
 }
 
 impl CookieStore for BridgeStore {
@@ -1313,6 +1322,16 @@ mod tests {
         assert!(!scoped_list.changes_project());
         let json = serde_json::to_string(&scoped_list).expect("json");
         assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), scoped_list);
+
+        let mirror_unpushed = Call::VersionsMirrorUnpushed {
+            collection: "01JPROJ".into(),
+        };
+        assert!(!mirror_unpushed.changes_project());
+        let json = serde_json::to_string(&mirror_unpushed).expect("json");
+        assert_eq!(
+            serde_json::from_str::<Call>(&json).expect("round-trip"),
+            mirror_unpushed
+        );
     }
 
     /// A bridge answering a watched send with these lines, then — when

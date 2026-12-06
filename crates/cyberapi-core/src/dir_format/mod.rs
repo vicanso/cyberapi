@@ -8,7 +8,7 @@ mod slug;
 mod tests;
 mod yaml;
 
-pub use slug::slug;
+pub use slug::{mirror_dir, short_id, slug};
 
 use crate::environments::EnvironmentColor;
 use crate::model::{ApiSetting, Environment, Folder, ProjectSettings, Variable, VariableCategory};

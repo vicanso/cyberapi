@@ -61,6 +61,10 @@ pub struct ProjectVersion {
     pub by: String,
     pub folders: u32,
     pub apis: u32,
+    /// G9: true when the bridge's git mirror failed to push this revision
+    /// and has not yet caught up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_unpushed: bool,
 }
 
 impl ProjectConfig {

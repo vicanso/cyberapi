@@ -423,6 +423,58 @@ pub const COOKIE_DELETE: &str = "DELETE FROM cookies WHERE account = $1 AND coll
 pub const COOKIES_CLEAR: &str = "DELETE FROM cookies WHERE account = $1 AND collection = $2";
 pub const COOKIES_DELETE_COLLECTION: &str = "DELETE FROM cookies WHERE collection = $1";
 
+// ---- G9: git mirror & leader advisory lock -------------------------------------
+
+pub const LEADER_TRY_LOCK: Pair = Pair {
+    pg: "SELECT CASE WHEN pg_try_advisory_lock($1) THEN CAST(1 AS BIGINT) ELSE CAST(0 AS BIGINT) END",
+    my: "SELECT CAST(COALESCE(GET_LOCK(?, 0), 0) AS SIGNED)",
+};
+pub const LEADER_UNLOCK: Pair = Pair {
+    pg: "SELECT CASE WHEN pg_advisory_unlock($1) THEN CAST(1 AS BIGINT) ELSE CAST(0 AS BIGINT) END",
+    my: "SELECT CAST(COALESCE(RELEASE_LOCK(?), 0) AS SIGNED)",
+};
+
+pub const COLLECTION_MIRROR_INFO: &str = "\
+    SELECT c.id, c.name, c.description, c.revision, t.id, t.name, t.personal_of, a.name \
+    FROM collections c \
+    JOIN teams t ON t.id = c.owner_team \
+    LEFT JOIN accounts a ON a.id = t.personal_of \
+    WHERE c.id = $1";
+pub const TEAM_COLLECTIONS: &str = "\
+    SELECT c.id, c.name, c.description, c.revision, t.id, t.name, t.personal_of, a.name \
+    FROM collections c \
+    JOIN teams t ON t.id = c.owner_team \
+    LEFT JOIN accounts a ON a.id = t.personal_of \
+    WHERE c.owner_team = $1 ORDER BY c.seq";
+pub const GIT_MIRROR_TRACKED: &str = "\
+    SELECT (SELECT COUNT(*) FROM git_mirror_projects WHERE collection = $1) \
+    + (SELECT COUNT(*) FROM git_mirror_queue WHERE collection = $2)";
+pub const GIT_MIRROR_QUEUE_INSERT: &str = "INSERT INTO git_mirror_queue \
+    (collection, revision, project_name, target_dir, actor_name, actor_display, deleted, doc, failed, last_error, created_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, '', $9)";
+pub const GIT_MIRROR_QUEUE_OLDEST_KEPT: &str =
+    "SELECT seq FROM git_mirror_queue WHERE collection = $1 ORDER BY seq DESC LIMIT 1 OFFSET $2";
+pub const GIT_MIRROR_QUEUE_TRIM: &str = "DELETE FROM git_mirror_queue WHERE collection = $1 AND seq < $2";
+pub const GIT_MIRROR_UNPUSHED_HAS_FAILED: &str =
+    "SELECT COUNT(*) FROM git_mirror_queue WHERE collection = $1 AND failed = 1";
+pub const GIT_MIRROR_UNPUSHED_REVISIONS: &str =
+    "SELECT revision FROM git_mirror_queue WHERE collection = $1 GROUP BY revision ORDER BY revision DESC";
+pub const GIT_MIRROR_PENDING_BATCH: &str = "\
+    SELECT q.seq, q.collection, q.revision, q.project_name, q.target_dir, q.actor_name, q.actor_display, \
+    q.deleted, q.doc, q.created_at, p.last_dir \
+    FROM git_mirror_queue q \
+    LEFT JOIN git_mirror_projects p ON p.collection = q.collection \
+    ORDER BY q.seq ASC LIMIT $1";
+pub const GIT_MIRROR_QUEUE_DELETE: &str = "DELETE FROM git_mirror_queue WHERE seq = $1";
+pub const GIT_MIRROR_QUEUE_MARK_FAILED: &str = "UPDATE git_mirror_queue SET failed = 1, last_error = $1 WHERE seq = $2";
+pub const GIT_MIRROR_PROJECT_UPSERT: Pair = Pair {
+    pg: "INSERT INTO git_mirror_projects (collection, last_dir, pushed_revision) VALUES ($1, $2, $3) \
+         ON CONFLICT (collection) DO UPDATE SET last_dir = EXCLUDED.last_dir, pushed_revision = EXCLUDED.pushed_revision",
+    my: "INSERT INTO git_mirror_projects (collection, last_dir, pushed_revision) VALUES (?, ?, ?) AS new \
+         ON DUPLICATE KEY UPDATE last_dir = new.last_dir, pushed_revision = new.pushed_revision",
+};
+pub const GIT_MIRROR_PROJECT_DELETE: &str = "DELETE FROM git_mirror_projects WHERE collection = $1";
+
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
@@ -568,6 +620,18 @@ mod tests {
         COOKIE_DELETE,
         COOKIES_CLEAR,
         COOKIES_DELETE_COLLECTION,
+        COLLECTION_MIRROR_INFO,
+        TEAM_COLLECTIONS,
+        GIT_MIRROR_TRACKED,
+        GIT_MIRROR_QUEUE_INSERT,
+        GIT_MIRROR_QUEUE_OLDEST_KEPT,
+        GIT_MIRROR_QUEUE_TRIM,
+        GIT_MIRROR_UNPUSHED_HAS_FAILED,
+        GIT_MIRROR_UNPUSHED_REVISIONS,
+        GIT_MIRROR_PENDING_BATCH,
+        GIT_MIRROR_QUEUE_DELETE,
+        GIT_MIRROR_QUEUE_MARK_FAILED,
+        GIT_MIRROR_PROJECT_DELETE,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {
@@ -604,6 +668,9 @@ mod tests {
             PROJECT_SETTINGS_UPSERT,
             API_HEADS,
             COOKIE_UPSERT,
+            LEADER_TRY_LOCK,
+            LEADER_UNLOCK,
+            GIT_MIRROR_PROJECT_UPSERT,
         ] {
             assert_eq!(placeholders(pair.pg).len(), pair.my.matches('?').count(), "{}", pair.pg);
         }

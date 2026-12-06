@@ -25,7 +25,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
 # Hashing a password is slow on purpose: it runs on a blocking thread.
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 ulid = { workspace = true }
 
@@ -35,7 +35,7 @@ cyberapi-store-sql = { workspace = true, features = ["conformance"] }
 sha2 = { workspace = true }
 # Ages an invitation past its end, which no store call does.
 sqlx = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 ulid = { workspace = true }
 
 [lints.clippy]

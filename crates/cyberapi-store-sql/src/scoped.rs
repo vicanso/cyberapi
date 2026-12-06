@@ -37,6 +37,7 @@ use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, AnyPool, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
 
 /// Variables as read from their table, each with its environment (#61).
 fn in_environments(variables: Vec<Option<Variable>>, environments: &HashMap<String, EnvironmentId>) -> Vec<Variable> {
@@ -149,6 +150,7 @@ pub(crate) struct Scoped {
     pub(crate) pool: AnyPool,
     pub(crate) dialect: Dialect,
     pub(crate) account: AccountId,
+    pub(crate) queued_mirror: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The ways an account reaches a project, as `(kind, role)` rows of
@@ -173,6 +175,7 @@ impl Scoped {
             dialect: store.dialect,
             store,
             account,
+            queued_mirror: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -181,7 +184,18 @@ impl Scoped {
         F: Future<Output = Result<T, StoreError>> + Send + 'static,
         T: Send + 'static,
     {
-        Box::pin(work(self.clone()))
+        let mut this = self.clone();
+        this.queued_mirror = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let queued = this.queued_mirror.clone();
+        let store = this.store.clone();
+        let future = work(this);
+        Box::pin(async move {
+            let result = future.await;
+            if result.is_ok() && queued.load(std::sync::atomic::Ordering::Acquire) {
+                store.wake_git_mirror();
+            }
+            result
+        })
     }
 
     pub(crate) fn account(&self) -> String {
@@ -243,6 +257,7 @@ impl Scoped {
             .execute(&mut *conn)
             .await
             .map_err(db)?;
+        crate::git_mirror::enqueue_from_db(self, conn, collection).await?;
         Ok(())
     }
 
@@ -264,7 +279,7 @@ impl Scoped {
     }
 
     /// The project's whole configuration, as a sync reads it.
-    async fn config_of(
+    pub(crate) async fn config_of(
         &self,
         conn: &mut AnyConnection,
         collection: &CollectionId,
@@ -824,6 +839,7 @@ impl CollectionStore for Scoped {
                 .await
                 .map_err(db)?;
             let collection = this.get_collection(&mut tx, &id, role).await?;
+            crate::git_mirror::enqueue_from_db(&this, &mut tx, &id).await?;
             tx.commit().await.map_err(db)?;
             Ok(collection)
         })
@@ -835,6 +851,7 @@ impl CollectionStore for Scoped {
         self.run(|this| async move {
             let mut tx = this.pool.begin().await.map_err(db)?;
             this.require(&mut tx, &id, CollectionRole::Manager).await?;
+            crate::git_mirror::enqueue_delete(&this, &mut tx, &id).await?;
             for scope in [workspace_scope(&id), secrets_scope(&id)] {
                 sqlx::query(this.dialect.sql(sql::PREFS_DELETE_SCOPE))
                     .bind(scope)
@@ -1379,15 +1396,17 @@ impl TreeStore for Scoped {
             };
             this.write_change(&mut tx, &collection, &top).await?;
             sqlx::query(this.dialect.sql(sql::COLLECTION_UPDATE))
-                .bind(config.name)
-                .bind(config.description)
+                .bind(config.name.clone())
+                .bind(config.description.clone())
                 .bind(now().to_rfc3339())
                 .bind(id)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+            let next_revision = current.revision + 1;
+            crate::git_mirror::enqueue_with_config(&this, &mut tx, &collection, next_revision, &config).await?;
             tx.commit().await.map_err(db)?;
-            Ok(current.revision + 1)
+            Ok(next_revision)
         })
     }
 }
@@ -1903,6 +1922,10 @@ impl VersionStore for Scoped {
         self.run(|this| async move {
             let mut conn = this.pool.acquire().await.map_err(db)?;
             this.require(&mut conn, &collection, CollectionRole::Viewer).await?;
+            let unpushed: HashSet<u64> = crate::git_mirror::unpushed_revisions(&mut conn, this.dialect, &collection)
+                .await?
+                .into_iter()
+                .collect();
             sqlx::query(this.dialect.sql(sql::VERSIONS_OF))
                 .bind(collection.as_str().to_string())
                 .fetch_all(&mut *conn)
@@ -1910,13 +1933,15 @@ impl VersionStore for Scoped {
                 .map_err(db)?
                 .iter()
                 .map(|row| {
+                    let revision = row.try_get::<i64, _>(1).map_err(db)?.max(0) as u64;
                     Ok(ProjectVersion {
                         id: rows::text(row, 0)?,
-                        revision: row.try_get::<i64, _>(1).map_err(db)?.max(0) as u64,
+                        revision,
                         saved_at: Timestamp::parse_lenient(&rows::text(row, 2)?),
                         by: rows::text(row, 3)?,
                         folders: row.try_get::<i32, _>(4).map_err(db)?.max(0) as u32,
                         apis: row.try_get::<i32, _>(5).map_err(db)?.max(0) as u32,
+                        mirror_unpushed: unpushed.contains(&revision),
                     })
                 })
                 .collect()
@@ -1935,6 +1960,14 @@ impl VersionStore for Scoped {
                 .map_err(db)?
                 .ok_or_else(|| StoreError::not_found(Entity::Collection, &id))?;
             serde_json::from_str(&rows::text(&row, 0)?).map_err(db)
+        })
+    }
+
+    fn mirror_unpushed(&self, collection: CollectionId) -> StoreFuture<Vec<u64>> {
+        self.run(|this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            this.require(&mut conn, &collection, CollectionRole::Viewer).await?;
+            crate::git_mirror::unpushed_revisions(&mut conn, this.dialect, &collection).await
         })
     }
 }

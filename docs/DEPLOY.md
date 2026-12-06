@@ -138,8 +138,8 @@ helm install cyberapi deploy/helm/cyberapi \
 
 - **The database**: `store.existingSecret` (and `store.existingSecretKey`, `store-url` by default) names a Secret of yours; or `store.url` puts the URL in a Secret the chart writes. Without either it refuses to install.
 - **The first administrator**: `setupToken.value` or `setupToken.existingSecret`; without one the token is in the log (`kubectl logs deploy/cyberapi | grep -i "setup token"`).
-- **The options** above, as values: `bridge.basePath` (the ingress path should match it), `bridge.allowTargets` (a list), `bridge.publicOnly` (on by default; requests go to public addresses only), `bridge.maxSends` (*0.4.1*; empty: the bridge's default), `bridge.insecureCookie`, `bridge.oidc` (*0.4.1*; issuer, client id, client secret and an optional redirect URL), and `bridge.extraArgs` / `bridge.extraEnv` for the rest.
-- **One replica** (`replicaCount: 1`): the login throttle, the MCP limit and the requests under way at once are counted in each process. The pod runs as non-root with a read-only root filesystem; it is ready once it reaches its database.
+- **The options** above, as values: `bridge.basePath` (the ingress path should match it), `bridge.allowTargets` (a list), `bridge.publicOnly` (on by default; requests go to public addresses only), `bridge.maxSends` (*0.4.1*; empty: the bridge's default), `bridge.insecureCookie`, `bridge.oidc` (*0.4.1*; issuer, client id, client secret and an optional redirect URL), `bridge.gitMirror` (*0.7.1*; one-way Git mirror options, mounting `/tmp` automatically and accepting `sshKeySecret` / `sshKnownHostsConfigMap`), and `bridge.extraArgs` / `bridge.extraEnv` for the rest.
+- **One replica** (`replicaCount: 1`): the login throttle, the MCP limit and the requests under way at once are counted in each process. When `bridge.gitMirror.url` is enabled across multiple replicas, a database advisory lock elects one pusher at a time. The pod runs as non-root with a read-only root filesystem; it is ready once it reaches its database.
 - **TLS** is the Ingress's (`ingress.tls`): behind it the login cookie stays `Secure`. A version other than the chart's is `image.tag` (`nightly` follows `main`).
 
 ## Options
@@ -159,6 +159,15 @@ Each is a flag and, where given, an environment variable.
 | `--oidc-client-id <id>` | `CYBERAPI_BRIDGE_OIDC_CLIENT_ID` | *0.4.1.* The client id the provider gave this bridge. |
 | `--oidc-client-secret <secret>` | `CYBERAPI_BRIDGE_OIDC_CLIENT_SECRET` | *0.4.1.* The client secret. Prefer the variable. |
 | `--oidc-redirect <url>` | `CYBERAPI_BRIDGE_OIDC_REDIRECT` | *0.4.1.* The full callback URL. Set it behind a reverse proxy; otherwise the bridge builds `{base}/v1/oidc/callback` from the request. |
+| `--git-mirror-url <url>` | `CYBERAPI_BRIDGE_GIT_MIRROR_URL` | *0.7.1.* Remote Git repository URL for one-way project mirroring ([Git mirror](#git-mirror)). Blank is unset. Exempt from `--allow-target` (private/intranet Git servers allowed). |
+| `--git-mirror-branch <name>` | `CYBERAPI_BRIDGE_GIT_MIRROR_BRANCH` | *0.7.1.* Target branch in the mirror repository, `main` by default. |
+| `--git-mirror-token <token>` | `CYBERAPI_BRIDGE_GIT_MIRROR_TOKEN` | *0.7.1.* HTTPS token or password for the mirror remote (put any username in the URL if needed; otherwise `x-access-token` is used). Prefer the variable. |
+| `--git-mirror-ssh-key <path>` | `CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KEY` | *0.7.1.* SSH private key file for `ssh://` or `git@…` mirror URLs (mutually exclusive with `--git-mirror-token`). |
+| `--git-mirror-ssh-known-hosts <path>` | `CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KNOWN_HOSTS` | *0.7.1.* OpenSSH `known_hosts` file used to verify SSH server host keys. |
+| `--git-mirror-committer-name <name>` | `CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_NAME` | *0.7.1.* Git committer name for mirror commits, `CyberAPI` by default. |
+| `--git-mirror-committer-email <email>` | `CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_EMAIL` | *0.7.1.* Git committer email for mirror commits, `cyberapi@localhost` by default. |
+| `--git-mirror-allow <list>` | `CYBERAPI_BRIDGE_GIT_MIRROR_ALLOW` | *0.7.1.* Optional comma-separated list of project IDs, team IDs, team names or `personal-<username>` spaces to mirror. Empty mirrors every project. |
+| `--git-mirror-cache-dir <dir>` | `CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR` | *0.7.1.* Local scratch directory holding bare cache repositories (defaults to a temporary directory). |
 | `--insecure-cookie` | | Leave `Secure` off the login cookie, for plain HTTP on your own machine. |
 | `--www <dir>` | | Serve this directory as the page instead of the built-in one (development). |
 | | `RUST_LOG` | How much to log: `info` by default, `debug` for more. Logs go to standard output. |
@@ -279,3 +288,11 @@ Everything the server keeps is in its database: back it up as you back up any da
 - **The desktop's copies** of server projects, and its own projects, are in the desktop's data directory; the desktop's own backup covers them.
 
 *0.3.1.* Besides the backups, the server keeps each project's last 50 versions: what it was before each time it was replaced whole — a sync, an upload, a version put back (the `project_versions` table). An editor puts one back from the project menu, Versions…; that keeps the project as it was too.
+
+## Git mirror
+
+*0.7.1.* With `--git-mirror-url`, the bridge maintains a **one-way mirror** of server projects to a remote Git repository without touching local/desktop-only projects. Secret variables stay masked just as in directory exports, and response history, cookies, user preferences and OAuth tokens are never written to Git.
+
+- **Layout and commits.** Each mirrored project lives in `<team-name or personal-username>/<project-slug>-<first 8 chars of id>/` in CyberAPI's deterministic YAML directory format. Renaming a project or moving it between teams renames its subdirectory, and deleting a project deletes its subdirectory. Every committed revision (`r1`, `r2`, …) produces one Git commit titled `<project name>: r<revision> by <username>`, with the editing account as commit author and `--git-mirror-committer-name` / `--git-mirror-committer-email` as committer.
+- **One-way and non-destructive.** The bridge never reads changes back from the Git repository and never force-pushes. If another commit landed on the remote branch meanwhile, it fetches the tip, replays the project's subdirectory update on top of it, and pushes normally (to bring manual Git edits back into CyberAPI, export/clone that project directory and import it with diff preview).
+- **Failures never block sync.** Because the repository URL is operator-configured, private and intranet Git servers are reached without adding them to `--allow-target`. If a push fails, syncing and editing continue as normal; the failure is logged, **Versions…** flags the affected revisions as **Mirror not pushed**, and the bridge retries in the background and catches up every missed revision together on the next successful push (up to the newest 100 queued revisions per project). Across multiple replicas backed by PostgreSQL or MySQL, a database advisory lock ensures only one replica pushes at a time.

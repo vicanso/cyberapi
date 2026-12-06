@@ -66,3 +66,55 @@ pub(crate) fn alloc_stem(used_lower: &mut HashSet<String>, reserved: &[&str], na
     used_lower.insert(fallback.to_ascii_lowercase());
     fallback
 }
+
+/// Sanitizes an owner (team or personal account) name into a safe single directory
+/// segment for git mirrors without erasing spaces or non-ASCII team names.
+pub(crate) fn safe_owner_segment(name: &str, personal: bool) -> String {
+    let fallback = if personal { "user" } else { "team" };
+    let all_unsafe = name.trim().split(['/', '\\']).all(|part| {
+        let p = part.trim();
+        p.is_empty() || p == "." || p == ".." || p.eq_ignore_ascii_case(".git")
+    });
+    if all_unsafe {
+        return fallback.to_string();
+    }
+    let mut cleaned = String::with_capacity(name.len());
+    let mut prev_space = false;
+    for ch in name.trim().chars() {
+        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() {
+            cleaned.push('-');
+            prev_space = false;
+        } else if ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim_matches(['.', '-', ' ']);
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || lower == ".git" || RESERVED_WINDOWS.contains(&lower.as_str()) {
+        fallback.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(MAX_SLUG_CHARS).collect();
+        while out.ends_with(['.', ' ']) {
+            out.pop();
+        }
+        if out.is_empty() { fallback.to_string() } else { out }
+    }
+}
+
+/// G9: repository-relative project directory for the one-way git mirror:
+/// `<team_name or personal-username>/<project-slug>-<id8>`.
+pub fn mirror_dir(owner_name: &str, personal: bool, project_name: &str, project_id: &str) -> String {
+    let segment = safe_owner_segment(owner_name, personal);
+    let owner_dir = if personal {
+        format!("personal-{segment}")
+    } else {
+        segment
+    };
+    format!("{owner_dir}/{}-{}", slug(project_name), short_id(project_id))
+}

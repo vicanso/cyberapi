@@ -11,6 +11,8 @@ imagePullSecrets: []
 
 # One is the bridge's shape: the login throttle, the MCP call limit and
 # the requests an account has out at once are counted in each process.
+# When gitMirror.url is set across multiple replicas, a database advisory lock
+# elects a single pusher.
 replicaCount: 1
 
 # The database. Give `url` here, or name a Secret of your own that holds
@@ -56,6 +58,21 @@ bridge:
     existingSecret: ""
     existingSecretKey: oidc-client-secret
     redirect: ""
+  # One-way Git mirror (*0.7.1*): pushes server project revisions in YAML directory
+  # format to a remote Git repository.
+  gitMirror:
+    url: ""
+    branch: "main"
+    token: ""
+    existingSecret: ""
+    existingSecretKey: git-mirror-token
+    sshKeySecret: ""
+    sshKeySecretKey: id_ed25519
+    sshKnownHostsConfigMap: ""
+    sshKnownHostsKey: known_hosts
+    committerName: "CyberAPI"
+    committerEmail: "cyberapi@localhost"
+    allow: []
 
 service:
   type: ClusterIP

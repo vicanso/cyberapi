@@ -443,3 +443,28 @@ fn remap_ids_regenerates_all_ids_and_preserves_references() {
         .expect("remapped prod variable");
     assert_eq!(remapped_prod_var.environment, Some(remapped.environments[0].id.clone()));
 }
+
+#[test]
+fn mirror_dir_formats_team_and_personal_paths_safely() {
+    assert_eq!(
+        mirror_dir("Core API Team", false, "Billing Service", "01JAPICOLL0000000000000001"),
+        "Core API Team/billing-service-01JAPICO"
+    );
+    assert_eq!(
+        mirror_dir("研发 / Backend", false, "订单接口", "01JAPICOLL0000000000000001"),
+        "研发 - Backend/订单接口-01JAPICO"
+    );
+    assert_eq!(mirror_dir("ann", true, "My App", "c1"), "personal-ann/my-app-c1");
+    assert_eq!(
+        mirror_dir("alice.smith", true, "Auth", "01JABCDEF12345"),
+        "personal-alice.smith/auth-01JABCDE"
+    );
+    assert_eq!(
+        mirror_dir("../.git", false, "AUX", "01JAPICOLL0000000000000001"),
+        "team/item-01JAPICO"
+    );
+    assert_eq!(
+        mirror_dir(".git", true, "...", "01JAPICOLL0000000000000001"),
+        "personal-user/item-01JAPICO"
+    );
+}

@@ -208,8 +208,8 @@ impl DirectoryStore for Scoped {
     fn rename_team(&self, team_id: TeamId, name: String) -> StoreFuture<()> {
         self.run(|this| async move {
             let name = required_name(&name)?;
-            let mut conn = this.pool.acquire().await.map_err(db)?;
-            let team = this.team_of(&mut conn, &team_id).await?;
+            let mut tx = this.pool.begin().await.map_err(db)?;
+            let team = this.team_of(&mut tx, &team_id).await?;
             if team.personal {
                 return Err(refused(Refusal::PersonalSpace));
             }
@@ -221,10 +221,11 @@ impl DirectoryStore for Scoped {
             sqlx::query(this.dialect.sql(sql::TEAM_RENAME))
                 .bind(name)
                 .bind(team_id.as_str().to_string())
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db)?;
-            Ok(())
+            crate::git_mirror::enqueue_team_projects(&this, &mut tx, &team_id).await?;
+            tx.commit().await.map_err(db)
         })
     }
 
@@ -401,16 +402,17 @@ impl DirectoryStore for Scoped {
 
     fn transfer(&self, collection: CollectionId, team_id: TeamId) -> StoreFuture<()> {
         self.run(|this| async move {
-            let mut conn = this.pool.acquire().await.map_err(db)?;
-            this.require(&mut conn, &collection, CollectionRole::Manager).await?;
-            this.team_of(&mut conn, &team_id).await?;
+            let mut tx = this.pool.begin().await.map_err(db)?;
+            this.require(&mut tx, &collection, CollectionRole::Manager).await?;
+            this.team_of(&mut tx, &team_id).await?;
             sqlx::query(this.dialect.sql(sql::COLLECTION_TRANSFER))
                 .bind(team_id.as_str().to_string())
                 .bind(collection.as_str().to_string())
-                .execute(&mut *conn)
+                .execute(&mut *tx)
                 .await
                 .map_err(db)?;
-            Ok(())
+            crate::git_mirror::enqueue_after_transfer(&this, &mut tx, &collection).await?;
+            tx.commit().await.map_err(db)
         })
     }
 

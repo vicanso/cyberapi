@@ -358,6 +358,8 @@ pub struct WorkspaceState {
     recent: Option<Result<Vec<Arc<HttpResponse>>, StoreError>>,
     /// G4: the server project's versions, as last read; `None` while read.
     versions: Option<Result<Vec<ProjectVersion>, StoreError>>,
+    /// G9: revisions whose server git mirror push has failed and not yet caught up.
+    versions_mirror_unpushed: Vec<u64>,
     /// F6: the last delete, while it can be undone.
     undo: Option<Undo>,
     /// F15: the last batch find-and-replace (`(count, originals)`), while it
@@ -518,6 +520,7 @@ impl WorkspaceState {
             grpc: HashMap::new(),
             recent: None,
             versions: None,
+            versions_mirror_unpushed: Vec::new(),
             undo: None,
             replace_undo: None,
             dir_undo: None,
@@ -1211,9 +1214,27 @@ impl WorkspaceState {
         let Some(store) = cx.try_global::<AppStore>().and_then(|store| store.versions(cx)) else {
             return;
         };
+        let collection = self.collection.id.clone();
         self.versions = None;
-        run_store(cx, store.versions(self.collection.id.clone()), |this, result, cx| {
-            this.versions = Some(result);
+        self.versions_mirror_unpushed.clear();
+        let read: StoreFuture<(Vec<ProjectVersion>, Vec<u64>)> = Box::pin(async move {
+            let unpushed = store.mirror_unpushed(collection.clone());
+            let versions = store.versions(collection);
+            let (versions_res, unpushed_res) = futures::join!(versions, unpushed);
+            let versions = versions_res?;
+            Ok((versions, unpushed_res.unwrap_or_default()))
+        });
+        run_store(cx, read, |this, result, cx| {
+            match result {
+                Ok((versions, unpushed)) => {
+                    this.versions = Some(Ok(versions));
+                    this.versions_mirror_unpushed = unpushed;
+                }
+                Err(error) => {
+                    this.versions = Some(Err(error));
+                    this.versions_mirror_unpushed.clear();
+                }
+            }
             cx.notify();
         });
         cx.notify();
@@ -1223,6 +1244,12 @@ impl WorkspaceState {
     /// while they are read.
     pub fn versions(&self) -> Option<&Result<Vec<ProjectVersion>, StoreError>> {
         self.versions.as_ref()
+    }
+
+    /// G9: revisions of the project whose git mirror push has failed and
+    /// not yet caught up, newest first.
+    pub fn versions_mirror_unpushed(&self) -> &[u64] {
+        &self.versions_mirror_unpushed
     }
 
     /// G4: version `id` put back on the server — which keeps the project

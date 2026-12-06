@@ -11,6 +11,13 @@
 {{- if and $oidcAny (not $oidcReady) }}
 {{- fail "bridge.oidc needs issuer, clientId, and clientSecret or existingSecret together" }}
 {{- end }}
+{{- $gmUrl := .Values.bridge.gitMirror.url }}
+{{- $gmToken := or .Values.bridge.gitMirror.token .Values.bridge.gitMirror.existingSecret }}
+{{- $gmSsh := .Values.bridge.gitMirror.sshKeySecret }}
+{{- $gmKnownHosts := .Values.bridge.gitMirror.sshKnownHostsConfigMap }}
+{{- if and $gmToken $gmSsh }}
+{{- fail "bridge.gitMirror cannot set both an HTTP token (token/existingSecret) and sshKeySecret" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -101,6 +108,43 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- end }}
+            {{- if $gmUrl }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_URL
+              value: {{ $gmUrl | quote }}
+            {{- with .Values.bridge.gitMirror.branch }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_BRANCH
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if $gmToken }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.gitMirror.existingSecret | default (include "cyberapi.secretName" .) }}
+                  key: {{ ternary .Values.bridge.gitMirror.existingSecretKey "git-mirror-token" (not (empty .Values.bridge.gitMirror.existingSecret)) }}
+            {{- end }}
+            {{- if $gmSsh }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KEY
+              value: "/var/run/cyberapi-git/ssh-key"
+            {{- end }}
+            {{- if $gmKnownHosts }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_SSH_KNOWN_HOSTS
+              value: "/var/run/cyberapi-git/known-hosts"
+            {{- end }}
+            {{- with .Values.bridge.gitMirror.committerName }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.bridge.gitMirror.committerEmail }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_EMAIL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.bridge.gitMirror.allow }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_ALLOW
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR
+              value: "/tmp/cyberapi-git-mirror"
+            {{- end }}
             {{- with .Values.bridge.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -124,6 +168,39 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- if $gmUrl }}
+          volumeMounts:
+            - name: git-mirror-tmp
+              mountPath: /tmp
+            {{- if $gmSsh }}
+            - name: git-mirror-ssh
+              mountPath: /var/run/cyberapi-git/ssh-key
+              subPath: {{ .Values.bridge.gitMirror.sshKeySecretKey }}
+              readOnly: true
+            {{- end }}
+            {{- if $gmKnownHosts }}
+            - name: git-mirror-known-hosts
+              mountPath: /var/run/cyberapi-git/known-hosts
+              subPath: {{ .Values.bridge.gitMirror.sshKnownHostsKey }}
+              readOnly: true
+            {{- end }}
+          {{- end }}
+      {{- if $gmUrl }}
+      volumes:
+        - name: git-mirror-tmp
+          emptyDir: {}
+        {{- if $gmSsh }}
+        - name: git-mirror-ssh
+          secret:
+            secretName: {{ $gmSsh }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if $gmKnownHosts }}
+        - name: git-mirror-known-hosts
+          configMap:
+            name: {{ $gmKnownHosts }}
+        {{- end }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -24,9 +24,10 @@ ARG WASM_PACK_VERSION=0.15.0
 ARG BINARYEN_VERSION=version_132
 
 # clang/libclang: the C the page compiles to wasm, and build scripts that run
-# bindgen. python3: scripts/web-bundle.sh. curl: binaryen.
+# bindgen. perl/make/pkg-config: vendored OpenSSL and libgit2 for the bridge.
+# python3: scripts/web-bundle.sh. curl: binaryen.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates zstd \
+    && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates zstd perl make pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 RUN arch="$(uname -m)" \

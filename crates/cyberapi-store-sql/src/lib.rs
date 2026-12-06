@@ -9,11 +9,15 @@
 //! account's view of the accounts and teams themselves (§9.4).
 
 mod directory;
+mod git_mirror;
+mod leader;
 mod rows;
 mod scoped;
 mod sql;
 
 pub use directory::Passwords;
+pub use git_mirror::{CompletedMirrorJob, GitMirrorJob};
+pub use leader::{LeaderGuard, LeaderKey};
 pub use sql::Dialect;
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
@@ -152,9 +156,11 @@ fn account(row: &sqlx::any::AnyRow) -> Result<Account, StoreError> {
 
 #[derive(Clone)]
 pub struct SqlStore {
+    url: Arc<str>,
     pool: AnyPool,
     dialect: Dialect,
     passwords: Arc<dyn Passwords>,
+    git_mirror: Option<Arc<git_mirror::GitMirrorState>>,
 }
 
 impl SqlStore {
@@ -178,9 +184,11 @@ impl SqlStore {
             })?
         };
         let store = Self {
+            url: Arc::from(url),
             pool,
             dialect,
             passwords: Arc::new(NoPasswords),
+            git_mirror: None,
         };
         store.migrate().await?;
         Ok(store)

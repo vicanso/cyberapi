@@ -230,6 +230,13 @@ pub trait VersionStore: Send + Sync {
     fn versions(&self, collection: CollectionId) -> StoreFuture<Vec<ProjectVersion>>;
     /// The project as it was in version `id`.
     fn version(&self, collection: CollectionId, id: String) -> StoreFuture<ProjectConfig>;
+    /// G9: revisions of `collection` whose git mirror push has failed and
+    /// not yet caught up, newest first. Empty when everything is pushed or
+    /// git mirroring is off.
+    fn mirror_unpushed(&self, collection: CollectionId) -> StoreFuture<Vec<u64>> {
+        let _ = collection;
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// The responses each API keeps (F7.9 – F7.11): the newest, newest first,
