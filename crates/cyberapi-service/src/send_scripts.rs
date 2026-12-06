@@ -9,11 +9,11 @@ use cyberapi_core::response::{HttpResponse, status_text};
 use cyberapi_core::script::{
     RuntimeValues, ScriptError, ScriptInfo, ScriptLayer, ScriptLogEntry, ScriptPhase, ScriptPhaseInput,
     ScriptPhaseOutput, ScriptRequestDraft, ScriptResponseView, ScriptTestResult, ScriptVariableLayers,
-    mask_phase_output,
+    SharedTemplateOutcome, mask_phase_output,
 };
 use cyberapi_core::secrets;
 use cyberapi_core::send;
-use cyberapi_core::template::Answers;
+use cyberapi_core::template::{Answers, Inputs};
 use cyberapi_core::{CollectionId, ItemId};
 use cyberapi_http::Watch;
 use std::collections::BTreeMap;
@@ -289,6 +289,8 @@ pub(crate) async fn run_pre_phase(args: PrePhaseArgs<'_>) -> Result<PrePhaseAppl
     let input = ScriptPhaseInput {
         phase: ScriptPhase::PreRequest,
         layers: args.layers,
+        shared_layers: args.sender.inherited.shared_scripts.clone(),
+        template_calls: Vec::new(),
         request: draft,
         response: None,
         cookies,
@@ -352,6 +354,8 @@ pub(crate) async fn run_post_phase(args: PostPhaseArgs<'_>) -> ScriptPhaseOutput
     let input = ScriptPhaseInput {
         phase: ScriptPhase::PostResponse,
         layers: args.layers,
+        shared_layers: args.sender.inherited.shared_scripts.clone(),
+        template_calls: Vec::new(),
         request: args.draft,
         response: Some(view),
         cookies,
@@ -374,4 +378,105 @@ pub(crate) async fn run_post_phase(args: PostPhaseArgs<'_>) -> ScriptPhaseOutput
     let mut out = args.sender.scripts.0.run_phase(input).await;
     mask_phase_output(&mut out, &args.sender.secrets);
     out
+}
+
+pub(crate) struct ResolveSharedArgs<'a> {
+    pub sender: &'a Sender,
+    pub api: &'a ItemId,
+    pub meta: &'a SendMeta,
+    pub request: &'a HttpRequest,
+    pub base_vars: &'a [Variable],
+    pub variables: &'a [Variable],
+    pub runtime: RuntimeValues,
+    pub row_vars: &'a [(String, String)],
+    pub inputs: &'a Inputs,
+}
+
+/// A13: resolves all pending `{{fn(...)}}` calls targeting exported shared-script
+/// functions inside `args.request` across up to 8 dependency rounds (supports nested
+/// chains like `{{b64.sign.value(k)}}`) and records outcomes into `args.inputs.shared`.
+pub(crate) async fn resolve_shared_templates(args: ResolveSharedArgs<'_>) -> Result<Vec<ScriptLogEntry>, SendFailure> {
+    const MAX_ROUNDS: usize = 8;
+    if args.sender.inherited.shared_scripts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut logs = Vec::new();
+    let mut cached_cookies: Option<BTreeMap<String, String>> = None;
+    for _ in 0..MAX_ROUNDS {
+        let pending = send::pending_shared_calls(
+            args.request,
+            args.variables,
+            &args.sender.inherited,
+            args.inputs,
+            args.sender.files.as_ref(),
+        );
+        if pending.is_empty() {
+            break;
+        }
+        let cookies = match &cached_cookies {
+            Some(c) => c.clone(),
+            None => {
+                let c =
+                    cookies_for_pre_request(args.sender, args.base_vars, args.request, &args.runtime, args.row_vars)
+                        .await;
+                cached_cookies = Some(c.clone());
+                c
+            }
+        };
+        let draft = ScriptRequestDraft::from_request(
+            args.request,
+            inherited_draft_headers(args.base_vars, &args.sender.inherited),
+        );
+        let input = ScriptPhaseInput {
+            phase: ScriptPhase::PreRequest,
+            layers: Vec::new(),
+            shared_layers: args.sender.inherited.shared_scripts.clone(),
+            template_calls: pending.clone(),
+            request: draft,
+            response: None,
+            cookies,
+            variables: script_variable_layers(
+                args.base_vars,
+                &args.sender.inherited,
+                args.request,
+                args.sender.environment.as_ref(),
+                &args.runtime,
+                args.row_vars,
+            ),
+            info: ScriptInfo {
+                event_name: ScriptPhase::PreRequest.event_name().to_string(),
+                request_name: args.meta.api_name.clone(),
+                request_id: args.api.as_str().to_string(),
+                iteration: args.meta.iteration,
+                iteration_count: args.meta.iteration_count,
+            },
+        };
+        let mut out = args.sender.scripts.0.run_phase(input).await;
+        mask_phase_output(&mut out, &args.sender.secrets);
+        logs.extend(out.logs);
+        if let Some(error) = out.error {
+            return Err(SendFailure::PreScript {
+                failure: Box::new(PreScriptFailure { error, logs }),
+            });
+        }
+        let mut unresolved = false;
+        for (idx, call) in pending.into_iter().enumerate() {
+            let outcome = out
+                .template_results
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| SharedTemplateOutcome::Failed("missing shared script result".to_string()));
+            if matches!(
+                outcome,
+                SharedTemplateOutcome::Unknown | SharedTemplateOutcome::Failed(_)
+            ) {
+                unresolved = true;
+            }
+            args.inputs.shared.record(call, outcome);
+        }
+        if unresolved {
+            break;
+        }
+    }
+    Ok(logs)
 }

@@ -174,6 +174,16 @@ pub enum WorkspaceEvent {
     ApiConfig(String),
 }
 
+/// A13 / M6: which scope's template hints (`variables` and `shared_script`
+/// exports) should be collected.
+#[derive(Clone, Debug)]
+pub enum HintTarget<'a> {
+    Opened,
+    Project,
+    Folder(&'a ItemId),
+    Api(&'a ItemId),
+}
+
 /// F6: a delete that can be undone, and what of the reader's own state of
 /// the tree it took: the pins and the open folders among what went.
 struct Undo {
@@ -1628,10 +1638,9 @@ impl WorkspaceState {
     }
 
     /// M6 / M2: what a template's `{{` offers: the enabled custom variables,
-    /// folder/API overrides, session-extracted runtime variables, and the APIs,
-    /// the ones near the opened API first. `machine`: whether this build reads
-    /// this machine's files and environment variables.
-    pub fn hint_sources(&self, machine: bool) -> template_hints::Sources {
+    /// folder/API overrides, session-extracted runtime variables, and shared
+    /// script functions for `target`, plus the APIs (with the edited API last).
+    pub fn hint_sources_for(&self, target: HintTarget<'_>, machine: bool) -> template_hints::Sources {
         let mut custom: Vec<(String, String)> = self
             .in_environment(&self.custom)
             .into_iter()
@@ -1639,20 +1648,35 @@ impl WorkspaceState {
             .map(|variable| self.shown_secret(variable))
             .map(|variable| (variable.name, variable.value))
             .collect();
-        // D5: the opened API's folders' variables and its own, in place of
-        // the project's of the same names, plus M2 session extracted values.
         let runtime = self.runtime_values();
-        let extra = if let Some(api) = self.opened() {
-            let own = self
-                .data
-                .apis
-                .iter()
-                .find(|found| &found.id == api)
-                .map(|found| found.request.variables.clone())
-                .unwrap_or_default();
-            self.inherited(api).values(&own, &runtime)
-        } else {
-            runtime
+        let effective_api: Option<&ItemId> = match target {
+            HintTarget::Opened => self.opened(),
+            HintTarget::Api(id) => Some(id),
+            HintTarget::Project | HintTarget::Folder(_) => None,
+        };
+        let extra = match target {
+            HintTarget::Opened | HintTarget::Api(_) => {
+                if let Some(api) = effective_api {
+                    let own = self
+                        .data
+                        .apis
+                        .iter()
+                        .find(|found| &found.id == api)
+                        .map(|found| found.request.variables.clone())
+                        .unwrap_or_default();
+                    self.inherited(api).values(&own, &runtime)
+                } else {
+                    runtime
+                }
+            }
+            HintTarget::Folder(folder_id) => {
+                let mut inh = inherit::inherited(&self.data, folder_id);
+                if let Some(folder) = self.folder(folder_id) {
+                    inh.variables.extend(folder.settings.variables.iter().cloned());
+                }
+                inh.values(&[], &runtime)
+            }
+            HintTarget::Project => runtime,
         };
         for (name, value) in extra {
             custom.retain(|(given, _)| *given != name);
@@ -1665,12 +1689,36 @@ impl WorkspaceState {
                 }
             }
         }
+        let shared_functions = match target {
+            HintTarget::Api(api) => self.inherited(api).shared_exports(),
+            HintTarget::Opened => self
+                .opened()
+                .map(|api| self.inherited(api).shared_exports())
+                .unwrap_or_else(|| {
+                    cyberapi_core::shared_script::parse_exports(
+                        &self.data.settings.shared_script,
+                        &cyberapi_core::script::ScriptScope::Project,
+                    )
+                }),
+            HintTarget::Folder(folder_id) => cyberapi_core::shared_script::effective_exports(
+                &inherit::shared_layers_for_folder(&self.data, folder_id),
+            ),
+            HintTarget::Project => cyberapi_core::shared_script::parse_exports(
+                &self.data.settings.shared_script,
+                &cyberapi_core::script::ScriptScope::Project,
+            ),
+        };
         template_hints::Sources {
             custom,
-            apis: template_hints::apis(&self.tree, self.opened()),
+            apis: template_hints::apis(&self.tree, effective_api),
             machine,
             response: None,
+            shared_functions,
         }
+    }
+
+    pub fn hint_sources(&self, machine: bool) -> template_hints::Sources {
+        self.hint_sources_for(HintTarget::Opened, machine)
     }
 
     /// UI-9 / M2: resolves a `{{value(NAME)}}`, bare `{{NAME}}`, or leading
@@ -3519,6 +3567,7 @@ impl WorkspaceState {
             parent.as_ref(),
             &bundle.pre_request_script,
             &bundle.post_response_script,
+            &bundle.shared_script,
             cx,
         );
         let lost = Arc::new(bundle.lost);
@@ -3640,6 +3689,7 @@ impl WorkspaceState {
             parent.as_ref(),
             &bundle.pre_request_script,
             &bundle.post_response_script,
+            &bundle.shared_script,
             cx,
         );
         let (apis, folders) = merge.added();
@@ -4151,7 +4201,13 @@ impl WorkspaceState {
                 targets.push_back(None);
             } else if let Some(bundle) = self.cached_bundles.get(url).cloned() {
                 self.import_settings(bundle.auth, bundle.environments, None, cx);
-                self.apply_imported_scripts(None, &bundle.pre_request_script, &bundle.post_response_script, cx);
+                self.apply_imported_scripts(
+                    None,
+                    &bundle.pre_request_script,
+                    &bundle.post_response_script,
+                    &bundle.shared_script,
+                    cx,
+                );
             }
         }
         for folder in folders {
@@ -4228,6 +4284,7 @@ impl WorkspaceState {
             folder.as_ref(),
             &bundle.pre_request_script,
             &bundle.post_response_script,
+            &bundle.shared_script,
             cx,
         );
         let known: Vec<&str> = self.environment.iter().map(|variable| variable.name.as_str()).collect();
@@ -5469,6 +5526,75 @@ mod tests {
         cx.run_until_parked();
         let names = state.read_with(cx, |state, _| state.hint_sources(false).custom.len());
         assert_eq!(names, 2);
+    }
+
+    /// A13: `hint_sources_for` surfaces nearest-wins shared script exports and
+    /// folder variables for Project / Folder / API targets.
+    #[gpui_kit::test]
+    async fn hint_sources_for_tracks_project_and_folder_shared_functions(cx: &mut TestAppContext) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let state = open(&storage, collection.clone(), cx);
+        state.update(cx, |state, cx| {
+            state.set_project_settings(
+                ProjectSettings {
+                    shared_script: "export function sign(a) { return a; }\nexport function projOnly() { return 'p'; }"
+                        .into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+            state.create_folder(None, "users".into(), cx);
+        });
+        cx.run_until_parked();
+        let users = find(&state, "users", cx);
+        state.update(cx, |state, cx| {
+            state.set_folder_settings(
+                users.clone(),
+                FolderSettings {
+                    variables: vec![cyberapi_core::model::KvParam {
+                        key: "folder_var".into(),
+                        value: "fv".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    shared_script:
+                        "export function sign(a, b) { return a + b; }\nexport function fOnly(x) { return x; }".into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+            state.create_api(Some(users.clone()), "login".into(), cx);
+        });
+        cx.run_until_parked();
+        let login = find(&state, "login", cx);
+
+        state.read_with(cx, |state, _| {
+            let proj = state.hint_sources_for(HintTarget::Project, false);
+            assert_eq!(
+                proj.shared_functions.iter().map(|f| f.signature()).collect::<Vec<_>>(),
+                vec!["sign(a)", "projOnly()"]
+            );
+
+            let folder_src = state.hint_sources_for(HintTarget::Folder(&users), false);
+            assert!(
+                folder_src
+                    .custom
+                    .contains(&("folder_var".to_string(), "fv".to_string()))
+            );
+            let folder_sigs: Vec<String> = folder_src.shared_functions.iter().map(|f| f.signature()).collect();
+            assert_eq!(folder_sigs, vec!["sign(a, b)", "projOnly()", "fOnly(x)"]);
+
+            let api_src = state.hint_sources_for(HintTarget::Api(&login), false);
+            assert_eq!(
+                api_src
+                    .shared_functions
+                    .iter()
+                    .map(|f| f.signature())
+                    .collect::<Vec<_>>(),
+                vec!["sign(a, b)", "projOnly()", "fOnly(x)"]
+            );
+        });
     }
 
     /// M6: the last answer a `get` path's fields come from, read once and

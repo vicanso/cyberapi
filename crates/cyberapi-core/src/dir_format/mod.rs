@@ -80,6 +80,7 @@ pub fn export_dir(id: &CollectionId, config: &ProjectConfig) -> Vec<(String, Str
             public_docs: config.settings.public_docs,
             pre_request_script: yaml::normalize_newlines(&config.settings.pre_request_script),
             post_response_script: yaml::normalize_newlines(&config.settings.post_response_script),
+            shared_script: yaml::normalize_newlines(&config.settings.shared_script),
         },
         environments,
         variables: yaml::build_dir_vars(&config.variables, secrets, None, VariableCategory::Environment),
@@ -419,6 +420,7 @@ impl FolderDocRef {
             source: doc.source.clone(),
             pre_request_script: doc.pre_request_script.clone(),
             post_response_script: doc.post_response_script.clone(),
+            shared_script: doc.shared_script.clone(),
             order: doc.order.clone(),
         }
     }
@@ -569,6 +571,7 @@ pub fn remap_ids(config: &ProjectConfig, mut next_id: impl FnMut() -> String) ->
         public_docs: config.settings.public_docs,
         pre_request_script: config.settings.pre_request_script.clone(),
         post_response_script: config.settings.post_response_script.clone(),
+        shared_script: config.settings.shared_script.clone(),
     };
 
     ProjectConfig {

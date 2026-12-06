@@ -10,7 +10,7 @@ use cyberapi_core::script::{
     MAX_SCRIPT_TESTS_PER_PHASE, RuntimeMutation, ScriptInfo, ScriptLogEntry, ScriptLogLevel, ScriptPhase,
     ScriptRequestDraft, ScriptResponseView, ScriptScope, ScriptTestResult, ScriptVariableLayers, clip_utf8,
 };
-use cyberapi_core::template::{self, Answers, Draws, Env, Inputs, NoFiles};
+use cyberapi_core::template::{Answers, Draws, Env, Inputs};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
@@ -136,13 +136,13 @@ impl LayerState {
         pairs
     }
 
-    pub(crate) fn interpolate(&mut self, text: &str) -> Result<String, String> {
+    pub(crate) fn interpolation_inputs(&mut self) -> Inputs {
         self.replace_counter = self.replace_counter.wrapping_add(1);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
         let seed = self.variables.dynamic_vars_seed ^ self.replace_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let inputs = Inputs {
+        Inputs {
             now,
             custom: self.effective_pairs_first_wins(),
             responses: Default::default(),
@@ -150,13 +150,8 @@ impl LayerState {
             env: Env::Unread("host environment variables are unavailable inside scripts".to_string()),
             utc_offset: 0,
             draws: Draws::new(seed),
-        };
-        template::render(
-            text,
-            &inputs,
-            &NoFiles("file reading templates are unavailable inside scripts"),
-        )
-        .map_err(|err| err.to_string())
+            shared: Default::default(),
+        }
     }
 
     pub(crate) fn push_log(&mut self, level: ScriptLogLevel, raw_message: String) {

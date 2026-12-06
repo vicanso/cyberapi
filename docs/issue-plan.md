@@ -612,7 +612,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 ### 第 4 批
 
-#### A13 共享脚本
+#### A13 共享脚本（**已完成**）
 
 - 已定：不做插件系统。项目或目录上可以有一份 JS 模块，跟项目内容一起同步给全队。模块里 `export` 的函数既是模板函数（如 `{{sign(…)}}`），也是前置 / 后置脚本里可以调用的公共函数。它在同一个只做计算的沙箱里执行，不用安装，也不从外部加载。对外叫“共享脚本”，不叫“插件”。
 - 默认：
@@ -621,6 +621,8 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - 输入提示里列出共享脚本导出的函数。
   - 凡是求值模板的地方都能用：发送、复制为代码、运行器、压测、监控、MCP、命令行。
   - 数据模型 +1。同步、备份、CyberAPI 格式导出、B12 目录格式都带上；Postman 等外部格式不带。
+- 文档：`docs/FEATURES*.md`、`docs/CHECKS*.md`、`docs/IMPORT*.md`，两种语言都要改。
+- 实现摘要：数据模型 `MODEL` 升至 `29`（`ProjectSettings.shared_script` / `FolderSettings.shared_script`）；`crates/cyberapi-core` 新增 `shared_script.rs`（纯 Rust 词法 `export` 扫描、`Project → 外层目录 → 内层目录` 就近覆盖、内置模板重名检测 `shadowed_builtins`、作用域模板补全与非修改多轮探针 `pending_shared_calls`）并接入 CyberAPI JSON 与 B12 YAML（`cyberapi.yaml` / `_folder.yaml`）；`crates/cyberapi-script` 通过 Boa `Module` + `NoExternalModuleLoader`（拒绝外部 `import`）在保护内建 globals 基础上先注入共享导出供前置/后置脚本调用，并在一次沙箱调用内批量求值模板函数（字符串参数、非字符串结果 `JSON.stringify`）；接入 `cyberapi-service`（发送、复制为代码、运行器、压测、MCP）、`cyberapi-cli` 与 `cyberapi-bridge --script-worker`（监控与服务端 MCP）；新增 `SharedScriptEditor`（实时导出函数列表、外层覆盖标注、内置重名琥珀色告警条）并接入项目设置/目录设置弹窗、接口脚本页可用函数横幅及项目/目录级 `{{` 输入提示。
 
 ### 第 5 批
 

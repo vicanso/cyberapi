@@ -26,14 +26,15 @@
 //! the caller's [`EnvReader`] for each [`Needs::env`] names: the desktop's;
 //! a page has none, and the bridge never gives its own.
 
+use crate::script::{SharedTemplateCall, SharedTemplateOutcome};
 use base64::Engine as _;
 use hmac::{KeyInit as _, Mac as _};
 use md5::Digest as _;
 use serde_json::Value as Json;
 use snafu::Snafu;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// One `{{…}}` with a parameter list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +89,9 @@ pub enum TemplateError {
     /// D2: `env` where no machine's variables are read: why.
     #[snafu(display("env({name}): {message}"))]
     EnvUnread { name: String, message: String },
+    /// A13: a shared script helper threw, timed out, or failed serialization.
+    #[snafu(display("{name}: {message}"))]
+    SharedScript { name: String, message: String },
 }
 
 /// Reads a file for `readFile` / `readTextFile`, and a multipart field's
@@ -232,6 +236,45 @@ impl Answers {
     }
 }
 
+type SharedCallAnswerMap = HashMap<(String, Vec<String>), VecDeque<SharedTemplateOutcome>>;
+
+/// Recorded results of [`SharedTemplateCall`] invocations for a template render pass (`A13`).
+#[derive(Clone, Debug, Default)]
+pub struct SharedCallAnswers(Arc<Mutex<SharedCallAnswerMap>>);
+
+impl SharedCallAnswers {
+    /// Appends one resolved outcome for `(call.name, call.args)`.
+    pub fn record(&self, call: SharedTemplateCall, outcome: SharedTemplateOutcome) {
+        if let Ok(mut map) = self.0.lock() {
+            map.entry((call.name, call.args)).or_default().push_back(outcome);
+        }
+    }
+
+    /// Peeks at the `index`-th recorded outcome without removing it (used during multi-round probing).
+    pub fn peek_nth(&self, name: &str, args: &[String], index: usize) -> Option<SharedTemplateOutcome> {
+        let map = self.0.lock().ok()?;
+        let queue = map.get(&(name.to_string(), args.to_vec()))?;
+        queue.get(index).cloned()
+    }
+
+    /// Consumes the next recorded outcome; retains the last entry so re-rendering a field stays idempotent.
+    pub fn take(&self, name: &str, args: &[String]) -> Option<SharedTemplateOutcome> {
+        let mut map = self.0.lock().ok()?;
+        let queue = map.get_mut(&(name.to_string(), args.to_vec()))?;
+        if queue.len() > 1 {
+            queue.pop_front()
+        } else {
+            queue.front().cloned()
+        }
+    }
+
+    /// Returns an independent snapshot copy for non-destructive multi-round probing.
+    pub fn snapshot(&self) -> Self {
+        let copy = self.0.lock().map(|g| g.clone()).unwrap_or_default();
+        Self(Arc::new(Mutex::new(copy)))
+    }
+}
+
 /// What the caller gathered for [`render`].
 #[derive(Clone, Debug, Default)]
 pub struct Inputs {
@@ -250,6 +293,8 @@ pub struct Inputs {
     pub utc_offset: i32,
     /// What `uuid`, `random` and `randomString` draw from.
     pub draws: Draws,
+    /// A13: outcomes of exported shared-script template functions gathered before rendering.
+    pub shared: SharedCallAnswers,
 }
 
 /// Random numbers from a seed the caller picks at random for each send:
@@ -267,6 +312,11 @@ impl Draws {
             seed,
             taken: Arc::default(),
         }
+    }
+
+    /// Forks a fresh draw cursor with the same seed so probe passes do not advance real sends.
+    pub fn fork(&self) -> Self {
+        Self::new(self.seed)
     }
 
     /// SplitMix64 of the seed and how many draws came before.
@@ -330,7 +380,7 @@ pub(crate) fn is_known_dollar_var(trimmed: &str) -> bool {
 }
 
 /// Whether `name` is a built-in template function or alias handled by [`evaluate`].
-pub(crate) fn is_known_function(name: &str) -> bool {
+pub fn is_known_function(name: &str) -> bool {
     matches!(
         name,
         "readTextFile"
@@ -576,7 +626,18 @@ fn evaluate_depth(expr: &Expr, inputs: &Inputs, files: &dyn FileReader, depth: u
                     None => value,
                 }
             }
-            _ => return UnknownSnafu { name: name.clone() }.fail(),
+            _ => match inputs.shared.take(name, &params(&value)) {
+                Some(SharedTemplateOutcome::Value(text)) => Value::Text(text),
+                Some(SharedTemplateOutcome::Failed(message)) => {
+                    return Err(TemplateError::SharedScript {
+                        name: name.clone(),
+                        message,
+                    });
+                }
+                Some(SharedTemplateOutcome::Unknown) | None => {
+                    return UnknownSnafu { name: name.clone() }.fail();
+                }
+            },
         };
     }
     Ok(value.into_text())
@@ -832,6 +893,151 @@ fn render_depth(text: &str, inputs: &Inputs, files: &dyn FileReader, depth: usiz
     Ok(out)
 }
 
+/// A13: scans `texts` in evaluation order (expanding nested `{{var}}` references)
+/// and returns shared-script function calls whose results are not yet in `inputs.shared`.
+pub fn pending_shared_calls<S: AsRef<str>>(
+    texts: &[S],
+    inputs: &Inputs,
+    files: &dyn FileReader,
+) -> Vec<SharedTemplateCall> {
+    let forked = Inputs {
+        draws: inputs.draws.fork(),
+        shared: inputs.shared.snapshot(),
+        ..inputs.clone()
+    };
+    let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
+    let mut pending = Vec::new();
+    for text in texts {
+        probe_text(text.as_ref(), &forked, files, 0, &mut seen, &mut pending);
+    }
+    pending
+}
+
+fn probe_text(
+    text: &str,
+    inputs: &Inputs,
+    files: &dyn FileReader,
+    depth: usize,
+    seen: &mut HashMap<(String, Vec<String>), usize>,
+    pending: &mut Vec<SharedTemplateCall>,
+) {
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.get(1..).and_then(|tail| tail.find("}}")).map(|at| at + 1) else {
+            break;
+        };
+        let inner = &after[..end];
+        let whole = &rest[start..start + 2 + end + 2];
+        if let Some(expr) = parse_inner(whole, inner) {
+            probe_expr(&expr, inputs, files, depth, seen, pending);
+        } else if let Some((_, found)) = inputs.custom.iter().find(|(custom, _)| custom == inner.trim())
+            && found.contains("{{")
+            && depth < MAX_VAR_DEPTH
+        {
+            probe_text(found, inputs, files, depth + 1, seen, pending);
+        }
+        rest = &rest[start + 2 + end + 2..];
+    }
+}
+
+fn probe_expr(
+    expr: &Expr,
+    inputs: &Inputs,
+    files: &dyn FileReader,
+    depth: usize,
+    seen: &mut HashMap<(String, Vec<String>), usize>,
+    pending: &mut Vec<SharedTemplateCall>,
+) {
+    let mut value = Value::from_params(&expr.params);
+    for name in expr.chain.iter().rev() {
+        let step_name = name.as_str();
+        if step_name == "value" {
+            let var_name = value.clone().into_text();
+            let Some((_, found)) = inputs.custom.iter().find(|(custom, _)| *custom == var_name) else {
+                continue;
+            };
+            if found.contains("{{") && depth < MAX_VAR_DEPTH {
+                probe_text(found, inputs, files, depth + 1, seen, pending);
+            }
+            if let Ok(resolved) = evaluate_depth(
+                &Expr {
+                    text: String::new(),
+                    chain: vec!["value".into()],
+                    params: vec![var_name],
+                },
+                inputs,
+                files,
+                depth,
+            ) {
+                value = Value::Text(resolved);
+            } else {
+                return;
+            }
+            continue;
+        }
+        if is_known_function(step_name) || (step_name.starts_with('$') && crate::faker::is_known(step_name)) {
+            let single = Expr {
+                text: String::new(),
+                chain: vec![name.clone()],
+                params: params(&value),
+            };
+            let Ok(next) = evaluate_single_builtin(&single, value, inputs, files, depth) else {
+                return;
+            };
+            value = next;
+            continue;
+        }
+        let args = params(&value);
+        let key = (name.clone(), args.clone());
+        let occ = {
+            let count = seen.entry(key.clone()).or_insert(0);
+            let current = *count;
+            *count += 1;
+            current
+        };
+        match inputs.shared.peek_nth(&key.0, &key.1, occ) {
+            Some(SharedTemplateOutcome::Value(text)) => value = Value::Text(text),
+            Some(SharedTemplateOutcome::Failed(_) | SharedTemplateOutcome::Unknown) => return,
+            None => {
+                pending.push(SharedTemplateCall {
+                    name: key.0,
+                    args: key.1,
+                });
+                return;
+            }
+        }
+    }
+}
+
+fn evaluate_single_builtin(
+    expr: &Expr,
+    current_value: Value,
+    inputs: &Inputs,
+    files: &dyn FileReader,
+    depth: usize,
+) -> Result<Value, TemplateError> {
+    let single = Expr {
+        text: expr.text.clone(),
+        chain: expr.chain.clone(),
+        params: params(&current_value),
+    };
+    if matches!(
+        single.chain.last().map(String::as_str),
+        Some("readFile" | "rf" | "base64Decode" | "b64d")
+    ) {
+        let mut val = current_value;
+        let name = single.chain[0].as_str();
+        val = match name {
+            "readFile" | "rf" => Value::Bytes(read(&val, files)?),
+            "base64Decode" | "b64d" => Value::Bytes(base64_decode(&val)?),
+            _ => val,
+        };
+        return Ok(val);
+    }
+    evaluate_depth(&single, inputs, files, depth).map(Value::Text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,6 +1073,7 @@ mod tests {
             ])),
             utc_offset: 8 * 3600,
             draws: Draws::new(7),
+            shared: SharedCallAnswers::default(),
         }
     }
 
@@ -1274,5 +1481,56 @@ mod tests {
         }
         assert!(!is_known_function("faker"));
         assert!(!is_known_function("unknownFn"));
+    }
+
+    #[test]
+    fn shared_call_answers_probe_and_render_with_builtin_priority() {
+        let mut inp = inputs();
+        inp.custom.push(("nested".into(), "{{innerFn(abc)}}".into()));
+        let texts = ["{{b64.sign.value(nested)}}", "{{uuid()}}"];
+        // Round 1 discovers innerFn("abc"), does not emit built-in uuid().
+        assert_eq!(
+            pending_shared_calls(&texts, &inp, &Files),
+            vec![SharedTemplateCall {
+                name: "innerFn".into(),
+                args: vec!["abc".into()],
+            }]
+        );
+        inp.shared.record(
+            SharedTemplateCall {
+                name: "innerFn".into(),
+                args: vec!["abc".into()],
+            },
+            SharedTemplateOutcome::Value("payload".into()),
+        );
+        // Round 2 resolves value(nested) -> "payload" and discovers sign("payload").
+        assert_eq!(
+            pending_shared_calls(&texts, &inp, &Files),
+            vec![SharedTemplateCall {
+                name: "sign".into(),
+                args: vec!["payload".into()],
+            }]
+        );
+        inp.shared.record(
+            SharedTemplateCall {
+                name: "sign".into(),
+                args: vec!["payload".into()],
+            },
+            SharedTemplateOutcome::Value("ok".into()),
+        );
+        // Even if shared also had "uuid", built-in uuid() wins over inputs.shared.
+        inp.shared.record(
+            SharedTemplateCall {
+                name: "uuid".into(),
+                args: vec!["".into()],
+            },
+            SharedTemplateOutcome::Value("shadowed".into()),
+        );
+        assert!(pending_shared_calls(&texts, &inp, &Files).is_empty());
+        assert_eq!(
+            render("{{b64.sign.value(nested)}}", &inp, &Files).as_deref(),
+            Ok("b2s=")
+        );
+        assert_ne!(render("{{uuid()}}", &inp, &Files).as_deref(), Ok("shadowed"));
     }
 }

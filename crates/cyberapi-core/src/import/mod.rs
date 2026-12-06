@@ -94,6 +94,9 @@ pub struct ImportBundle {
     /// A5: project-level post-response JavaScript imported from a collection.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    /// A13: project-level shared ES module helpers imported from a CyberAPI collection.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_script: String,
     /// B4: named environments.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<ImportEnvironment>,

@@ -9,9 +9,10 @@
 //! list's values are single-line fields, which have no such menu, so
 //! [`FieldHints`] draws one under the field.
 
-use crate::states::{ApiState, WorkspaceState};
+use crate::states::{ApiState, HintTarget, WorkspaceState};
 use crate::this_build;
 use cyberapi_core::ItemId;
+use cyberapi_core::script::ScriptScope;
 use cyberapi_core::template_hints::{self, Field, Hint, HintKind, ResolvedVar, VarRef, VarSource};
 use gpui_kit::component::input::{
     CompletionProvider, EditorState, Enter, HoverProvider, InputEvent, InputState, Rope, RopeExt as _,
@@ -39,27 +40,40 @@ pub enum Hints {
 }
 
 /// Where the hints come from: an open project's custom variables and APIs,
-/// and its APIs' last answers. When bound to an `ApiState`, variable previews
-/// follow that API's own variables and effective environment (including in an
-/// apart window).
+/// and its APIs' last answers. When bound to an `ApiState` or a folder,
+/// variable and shared-script previews follow that scope.
+#[derive(Clone)]
+enum HintScope {
+    Project,
+    Folder(ItemId),
+    Api(WeakEntity<ApiState>),
+}
+
 #[derive(Clone)]
 pub struct HintSource {
     workspace: WeakEntity<WorkspaceState>,
-    api: Option<WeakEntity<ApiState>>,
+    scope: HintScope,
 }
 
 impl HintSource {
-    pub fn new(workspace: &Entity<WorkspaceState>) -> Self {
+    pub fn for_project(workspace: &Entity<WorkspaceState>) -> Self {
         Self {
             workspace: workspace.downgrade(),
-            api: None,
+            scope: HintScope::Project,
+        }
+    }
+
+    pub fn for_folder(workspace: &Entity<WorkspaceState>, folder: ItemId) -> Self {
+        Self {
+            workspace: workspace.downgrade(),
+            scope: HintScope::Folder(folder),
         }
     }
 
     pub fn for_api(workspace: &Entity<WorkspaceState>, api: &Entity<ApiState>) -> Self {
         Self {
             workspace: workspace.downgrade(),
-            api: Some(api.downgrade()),
+            scope: HintScope::Api(api.downgrade()),
         }
     }
 
@@ -69,7 +83,17 @@ impl HintSource {
         let Some(workspace) = self.workspace.upgrade() else {
             return Hints::Now(Vec::new());
         };
-        let mut sources = workspace.read(cx).hint_sources(this_build::reads_files());
+        let scoped_api = match &self.scope {
+            HintScope::Api(weak) => weak.upgrade().map(|api| api.read(cx).api().clone()),
+            _ => None,
+        };
+        let target = match (&self.scope, &scoped_api) {
+            (HintScope::Project, _) => HintTarget::Project,
+            (HintScope::Folder(id), _) => HintTarget::Folder(id),
+            (HintScope::Api(_), Some(id)) => HintTarget::Api(id),
+            (HintScope::Api(_), None) => HintTarget::Opened,
+        };
+        let mut sources = workspace.read(cx).hint_sources_for(target, this_build::reads_files());
         let Some(api) = template_hints::path_api(text, caret).map(|api| ItemId::from(api.as_str())) else {
             return Hints::Now(template_hints::hints(text, caret, &sources));
         };
@@ -89,7 +113,11 @@ impl HintSource {
     pub fn resolve(&self, var: &VarRef, cx: &App) -> Option<ResolvedVar> {
         let workspace = self.workspace.upgrade()?;
         let ws = workspace.read(cx);
-        if let Some(api) = self.api.as_ref().and_then(WeakEntity::upgrade) {
+        let api_entity = match &self.scope {
+            HintScope::Api(weak) => weak.upgrade(),
+            _ => None,
+        };
+        if let Some(api) = api_entity {
             let api = api.read(cx);
             let env = api.effective_environment(ws).map(|env| &env.id);
             Some(ws.resolve_var(
@@ -178,6 +206,14 @@ fn format_hover_markdown(resolved: &ResolvedVar) -> String {
     }
 }
 
+fn format_script_scope(scope: &ScriptScope) -> String {
+    match scope {
+        ScriptScope::Project => t!("scripts.scope_project").to_string(),
+        ScriptScope::Folder { name, .. } => t!("scripts.scope_folder", name = name).to_string(),
+        ScriptScope::Api { .. } => t!("scripts.scope_api").to_string(),
+    }
+}
+
 /// What a hint says beside its name: what a function does (and its short
 /// name), a variable's value, the folders an API is in, what a field holds.
 fn detail(hint: &Hint) -> String {
@@ -190,6 +226,12 @@ fn detail(hint: &Hint) -> String {
                 None => about.to_string(),
             }
         }
+        HintKind::SharedFunction(sf) => t!(
+            "hints.shared_fn",
+            sig = sf.signature(),
+            scope = format_script_scope(&sf.scope)
+        )
+        .to_string(),
         HintKind::DynamicVar(var) => {
             let key = format!("hints.dyn_{}", var.category.key());
             format!("{} · {}", t!(key.as_str()), var.example)
@@ -221,7 +263,7 @@ fn menu_item(text: &Rope, start: usize, hint: Hint) -> CompletionItem {
         label: hint.label.clone(),
         detail: Some(detail(&hint)),
         kind: Some(match hint.kind {
-            HintKind::Function(_) => CompletionItemKind::FUNCTION,
+            HintKind::Function(_) | HintKind::SharedFunction(_) => CompletionItemKind::FUNCTION,
             HintKind::DynamicVar(_) => CompletionItemKind::CONSTANT,
             HintKind::Custom(_) => CompletionItemKind::VARIABLE,
             HintKind::Api(_) => CompletionItemKind::REFERENCE,

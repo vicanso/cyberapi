@@ -17,8 +17,8 @@
 
 use crate::oauth::{self, Signed, Tokens};
 use crate::send_scripts::{
-    self, PostPhaseArgs, PrePhaseArgs, PreScriptFailure, ScriptEngine, SendOptions, SendOutcome,
-    inherited_draft_headers, load_variables, merge_variables, runtime_from_pairs,
+    self, PostPhaseArgs, PrePhaseArgs, PreScriptFailure, ResolveSharedArgs, ScriptEngine, SendMeta, SendOptions,
+    SendOutcome, inherited_draft_headers, load_variables, merge_variables, runtime_from_pairs,
 };
 use cyberapi_core::Timestamp;
 use cyberapi_core::assertions;
@@ -258,7 +258,7 @@ pub async fn send_detailed(
         );
         (request.clone(), draft, Vec::new(), Vec::new())
     };
-    let (mut prepared, globals) = prepare_with_overrides(
+    let (mut prepared, globals, template_logs) = match prepare_with_overrides(
         &effective_sender,
         &collection,
         &effective_request,
@@ -269,9 +269,21 @@ pub async fn send_detailed(
             base_vars: Some(&base_vars),
             values: options.values,
             removed_headers: &draft.removed_inherited_headers,
+            api: Some(&api),
+            meta: Some(&options.meta),
         },
     )
-    .await?;
+    .await
+    {
+        Ok(res) => res,
+        Err(SendFailure::PreScript { mut failure }) if !pre_logs.is_empty() => {
+            let mut combined = pre_logs;
+            combined.extend(failure.logs);
+            failure.logs = combined;
+            return Err(SendFailure::PreScript { failure });
+        }
+        Err(err) => return Err(err),
+    };
     // E3: a subscription whose address is a WebSocket is opened by the
     // desktop, not sent from here. A run, the command line and an assistant
     // are told so.
@@ -295,6 +307,7 @@ pub async fn send_detailed(
         exchange_run,
     );
     response.script_logs = pre_logs;
+    response.script_logs.extend(template_logs);
     response.script_tests = pre_tests;
 
     let mut extracted = Vec::new();
@@ -881,6 +894,8 @@ struct PrepareOverrides<'a> {
     base_vars: Option<&'a [Variable]>,
     values: &'a [(String, String)],
     removed_headers: &'a [String],
+    api: Option<&'a ItemId>,
+    meta: Option<&'a SendMeta>,
 }
 
 /// Everything before the engine but the cookies: the variables, the
@@ -896,7 +911,7 @@ pub(crate) async fn prepare(
     grpc_call: Option<(&str, Vec<u8>)>,
     values: &[(String, String)],
 ) -> Result<(PreparedRequest, Vec<String>), SendFailure> {
-    prepare_with_overrides(
+    let (prepared, globals, _) = prepare_with_overrides(
         sender,
         collection,
         request,
@@ -907,9 +922,12 @@ pub(crate) async fn prepare(
             base_vars: None,
             values,
             removed_headers: &[],
+            api: None,
+            meta: None,
         },
     )
-    .await
+    .await?;
+    Ok((prepared, globals))
 }
 
 async fn prepare_with_overrides(
@@ -919,7 +937,7 @@ async fn prepare_with_overrides(
     answers: &Answers,
     unanswered: Unanswered,
     overrides: PrepareOverrides<'_>,
-) -> Result<(PreparedRequest, Vec<String>), SendFailure> {
+) -> Result<(PreparedRequest, Vec<String>, Vec<cyberapi_core::script::ScriptLogEntry>), SendFailure> {
     let loaded;
     let base_vars = match overrides.base_vars {
         Some(vars) => vars,
@@ -974,7 +992,22 @@ async fn prepare_with_overrides(
         utc_offset: jiff::ZonedDateTime::now().offset().seconds(),
         // The clock, should the system have no randomness to give.
         draws: Draws::new(seed),
+        shared: Default::default(),
     };
+    let default_api = ItemId::default();
+    let default_meta = SendMeta::default();
+    let template_logs = send_scripts::resolve_shared_templates(ResolveSharedArgs {
+        sender,
+        api: overrides.api.unwrap_or(&default_api),
+        meta: overrides.meta.unwrap_or(&default_meta),
+        request,
+        base_vars,
+        variables: &variables,
+        runtime: runtime_from_pairs(&sender.runtime),
+        row_vars: overrides.values,
+        inputs: &inputs,
+    })
+    .await?;
     let boundary = boundary();
     let cx = send::Context {
         variables: &variables,
@@ -995,7 +1028,7 @@ async fn prepare_with_overrides(
     }
     .map_err(|source| SendFailure::Prepare { source })?;
     prepared.tls = certificates::tls_for(&sender.sending.certificates, &prepared.url);
-    Ok((prepared, send::global_header_names(&variables)))
+    Ok((prepared, send::global_header_names(&variables), template_logs))
 }
 
 /// A7b: what a load test gathers once before its sends, so dynamic template
@@ -1099,6 +1132,7 @@ pub(crate) async fn prepare_load(
         },
         utc_offset: jiff::ZonedDateTime::now().offset().seconds(),
         draws: Draws::new(seed),
+        shared: Default::default(),
     };
     let dynamic = send::has_dynamic_templates(request, &variables, &sender.inherited);
     let template = LoadTemplate {

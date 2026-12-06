@@ -36,6 +36,7 @@ mod run_records_dialog;
 mod schema_browser;
 mod scripts_editor;
 mod settings_dialogs;
+mod shared_script_editor;
 mod source_dialog;
 mod tabs;
 mod transfer_dialog;

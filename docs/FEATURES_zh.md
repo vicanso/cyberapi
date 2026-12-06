@@ -85,6 +85,7 @@
 - 行里的锁把变量标为秘密。项目里只留名字。值只属于你：不同步、不导出、不进备份，队友（包括查看者）各填自己的。桌面版会用每台机器独立的主密钥加密存放本机秘密变量、OAuth 令牌、客户端证书密码和服务器登录令牌（正式版存进 macOS 钥匙串 / Windows 凭据管理器，Linux 与开发版用 `0600` 密钥文件）。界面上打码，历史里存的请求也会打码。AI 助手只看得到名字。
 - 输入时有提示。`{{g(接口, data.token)}}` 取另一个接口最近一次响应里的字段。还有 `{{value(name)}}`（或 `{{name}}`）、`{{timestamp()}}`、`{{now(%Y-%m-%d)}}`、`{{uuid()}}`、`{{random(1, 100)}}`、`{{randomString(16)}}`、`{{cnName()}}`（随机中文姓名）、`{{cnPhone()}}`（随机大陆手机号）、`{{cnIdCard()}}`（随机大陆身份证号）、`{{md5(…)}}`、`{{sha256(…)}}`、`{{hmacSha256(密钥, 数据)}}`、`{{urlEncode(…)}}`，以及 Postman 的 `{{$uuid}}` / `{{$guid}}`、`{{$timestamp}}`、`{{$isoTimestamp}}` 和完整的 `{{$random*}}` 动态变量（如 `{{$randomEmail}}`、`{{$randomFullName}}`、`{{$randomIP}}` 等）。
 - *0.4.1* 起还有：`{{now(%Y-%m-%d, -1d)}}`（前移或后移 s / m / h / d / w）、`{{sha1(…)}}`、`{{sha512(…)}}`、`{{hmacSha1(…)}}`、`{{hmacSha512(…)}}`、`{{base64Decode(…)}}`、`{{urlDecode(…)}}`、`{{base64.readFile(…)}}`、`{{readTextFile(…)}}`、`{{openFile()}}`（发送时选择文件）、`{{prompt(说明)}}`（发送时询问，例如一次性验证码，记到应用退出）、`{{env(名称)}}`（本机的环境变量，包括 shell 启动文件里 export 的；桌面版）。
+- 项目（**项目认证与脚本…**）和目录（**目录设置…**）支持**共享脚本**：使用 ES 模块 `export` 导出的纯计算函数，既可作为 `{{fn(…)}}` 模板函数调用（参数按字符串传入，非字符串返回值按 JSON 序列化；同名时内层目录覆盖外层目录和项目；与内置模板函数重名时内置优先并在编辑器中提示；`{{` 输入提示列出当前可用的共享函数），也可在前置与后置脚本中直接调用，覆盖手动发送、复制为代码、**运行…**、**压测…**、**监控…**、MCP 与 `cyberapi-cli`。
 
 ## 响应
 
@@ -112,7 +113,7 @@
 
 粘贴 cURL 即新建接口。任何请求都能复制为 cURL、HTTPie、JavaScript `fetch`、Node axios、Python `requests`、PHP Guzzle、Go `net/http`、Rust reqwest、Java 或 C# `HttpClient`、Swift `URLSession`。
 
-可导入 Postman、Insomnia、Hoppscotch、Thunder Client、Yaak、Apidog、Bruno、Swagger 2 / OpenAPI 3、HAR、`.http` 文件和 cURL。Postman、Bruno、Insomnia、Hoppscotch 和 Apidog 里的前置脚本直接导入**脚本**标签页（支持项目 → 目录 → 接口三级继承），常见的测试与后置脚本按模式转为原生断言与提取，剩余 JS 语句自动保留在**后置脚本**中；导入报告仅在检测到沙箱不支持的调用（如 `pm.sendRequest`、`setNextRequest`）、不认识的模板或不支持的认证与请求体时才列出。重新导入时默认更新已有的接口并保留你填写的值。项目或目录可导出为 CyberAPI JSON、Postman 集合 v2.1（含前置与测试脚本）、OpenAPI 3（YAML）、HAR 1.2、`.http` 文件或独立 HTML / Markdown 文档，整个项目还支持导出为适合 Git 管理的确定性 CyberAPI YAML 目录（网页版为 `.cyberapi.zip`），并在预览差异后按 ID 导回。“复制为代码”按当前会话级运行时变量和模板直接求值，不触发前置脚本。项目或目录可以记住来源地址，以后再同步。
+可导入 Postman、Insomnia、Hoppscotch、Thunder Client、Yaak、Apidog、Bruno、Swagger 2 / OpenAPI 3、HAR、`.http` 文件和 cURL。Postman、Bruno、Insomnia、Hoppscotch 和 Apidog 里的前置脚本直接导入**脚本**标签页（支持项目 → 目录 → 接口三级继承），常见的测试与后置脚本按模式转为原生断言与提取，剩余 JS 语句自动保留在**后置脚本**中；导入报告仅在检测到沙箱不支持的调用（如 `pm.sendRequest`、`setNextRequest`）、不认识的模板或不支持的认证与请求体时才列出。重新导入时默认更新已有的接口并保留你填写的值。项目或目录可导出为 CyberAPI JSON、Postman 集合 v2.1（含前置与测试脚本）、OpenAPI 3（YAML）、HAR 1.2、`.http` 文件或独立 HTML / Markdown 文档，整个项目还支持导出为适合 Git 管理的确定性 CyberAPI YAML 目录（网页版为 `.cyberapi.zip`），并在预览差异后按 ID 导回；CyberAPI JSON 与 YAML 目录完整保留共享脚本，Postman 等外部格式不带入共享脚本。“复制为代码”按当前会话级运行时变量和模板（含共享脚本模板函数）直接求值，不触发前置脚本。
 
 [导入与导出](./IMPORT_zh.md)：格式、更新时保留什么、导出。[从来源同步](./SOURCE_zh.md)：绑定的文档，包括定时同步——跟文档走，参数值和密钥留下。
 

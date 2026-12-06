@@ -4,7 +4,9 @@
 use cyberapi_core::assertions::{Extraction, Subject};
 use cyberapi_core::inherit::inherited;
 use cyberapi_core::load::{Limit, Plan};
-use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest, KvParam, ProjectSettings, VariableCategory};
+use cyberapi_core::model::{
+    ContentType, FolderSettings, HttpMethod, HttpRequest, KvParam, ProjectSettings, VariableCategory,
+};
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::response::{Exchange, HttpStats};
 use cyberapi_core::run::RunOptions;
@@ -520,5 +522,276 @@ fn mcp_exposes_scripts_and_persists_runtime_values_on_send() {
         assert_eq!(reply["console"][0]["message"], json!("hi mcp"));
         let stored = storage.prefs().runtime_values(collection.id).await.expect("runtime");
         assert_eq!(stored.get("mcpTok"), Some("persisted"));
+    });
+}
+
+#[test]
+fn shared_scripts_work_across_send_code_run_and_load_with_builtin_priority() {
+    pollster::block_on(async {
+        let storage = MemoryStore::new().storage();
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "SharedShop".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("collection");
+        let secret_var = storage
+            .variables()
+            .create(NewVariable {
+                collection: collection.id.clone(),
+                category: VariableCategory::Custom,
+                name: "SHARED_SECRET".into(),
+                value: String::new(),
+                enabled: true,
+                environment: None,
+            })
+            .await
+            .expect("secret var");
+        storage
+            .tree()
+            .set_project_settings(
+                collection.id.clone(),
+                ProjectSettings {
+                    secret_variables: vec![secret_var.id.clone()],
+                    shared_script: r#"
+                        export function wrap(s) { return "p:" + s; }
+                        export function sign(v) { return "proj-" + v; }
+                        export function uuid() { return "SHADOWED"; }
+                        export function boom(x) { throw new Error("leaked " + x); }
+                    "#
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("project settings");
+        let folder = storage
+            .tree()
+            .create_folder(collection.id.clone(), None, "Auth".into())
+            .await
+            .expect("folder");
+        storage
+            .tree()
+            .set_folder_settings(
+                collection.id.clone(),
+                folder.item.id.clone(),
+                FolderSettings {
+                    shared_script: r#"
+                        export const sign = (v) => "fld-" + wrap(v);
+                    "#
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("folder settings");
+        let created = storage
+            .tree()
+            .create_api(collection.id.clone(), Some(folder.item.id.clone()), "Call".into())
+            .await
+            .expect("api");
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "https://api.test/shared?id={{uuid()}}".into(),
+            query: vec![KvParam {
+                key: "uid".into(),
+                value: "{{uuid()}}".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            headers: vec![KvParam {
+                key: "X-Sig".into(),
+                value: "{{b64.sign(hello)}}".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            content_type: ContentType::Json,
+            body: r#"{"tok":"{{wrap.value(SHARED_SECRET)}}","fromPre":"{{value(preVal)}}"}"#.into(),
+            pre_request_script: r#"
+                pm.variables.set("preVal", sign("pre"));
+            "#
+            .into(),
+            post_response_script: r#"
+                pm.test("shared helper in post", () => {
+                    pm.expect(sign("ok")).to.equal("fld-p:ok");
+                });
+            "#
+            .into(),
+            ..Default::default()
+        };
+        storage
+            .tree()
+            .save_request(collection.id.clone(), created.item.id.clone(), req.clone())
+            .await
+            .expect("save api");
+
+        let engine = Arc::new(MockEngine::default());
+        let mut sender = make_sender(&storage, engine.clone());
+        let tree_data = storage.tree().load(collection.id.clone()).await.expect("tree");
+        sender.inherited = inherited(&tree_data, &created.item.id);
+        let mut secrets = SecretValues::default();
+        secrets.0.insert(secret_var.id.clone(), "top-secret-xyz".into());
+        sender.secrets = secrets;
+
+        // 1. send_detailed
+        let outcome = cyberapi_service::send_detailed(
+            sender.clone(),
+            collection.id.clone(),
+            created.item.id.clone(),
+            req.clone(),
+            SendOptions {
+                meta: SendMeta {
+                    api_name: "Call".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("send_detailed");
+        assert!(outcome.response.script_tests.iter().all(|t| t.passed));
+        let sent_req = engine.sent.lock().expect("sent")[0].clone();
+        assert_eq!(sent_req.header("X-Sig"), Some("ZmxkLXA6aGVsbG8=")); // base64("fld-p:hello")
+        assert!(
+            !sent_req.url.contains("SHADOWED"),
+            "built-in uuid() must take priority: {}",
+            sent_req.url
+        );
+        let body_json: serde_json::Value = serde_json::from_slice(&sent_req.body).expect("json");
+        assert_eq!(body_json["tok"], "p:top-secret-xyz");
+        assert_eq!(body_json["fromPre"], "fld-p:pre");
+
+        // 2. Copy as code evaluates shared template functions without touching runtime store
+        storage
+            .prefs()
+            .set_runtime_values(collection.id.clone(), Default::default())
+            .await
+            .expect("clear");
+        let curl = cyberapi_service::code(
+            sender.clone(),
+            collection.id.clone(),
+            req.clone(),
+            Answers::default(),
+            cyberapi_core::code::CodeTarget::Curl,
+        )
+        .await
+        .expect("code");
+        assert!(curl.contains("ZmxkLXA6aGVsbG8="), "{curl}");
+        assert_eq!(
+            storage.prefs().runtime_values(collection.id.clone()).await.expect("rt"),
+            RuntimeValues::default()
+        );
+
+        // 3. Runner resolves inherited shared scripts
+        let run_steps = vec![RunStep {
+            api: created.item.id.clone(),
+            name: "Call".into(),
+            request: req.clone(),
+            inherited: sender.inherited.clone(),
+        }];
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        let sink = collected.clone();
+        run_with_options(
+            sender.clone(),
+            collection.id.clone(),
+            run_steps,
+            vec![Vec::new()],
+            Answers::default(),
+            RunOptions::default(),
+            Arc::new(|_| Box::pin(std::future::ready(()))),
+            Arc::new(move |r| sink.lock().expect("res").push(r)),
+        )
+        .await;
+        assert!(
+            collected.lock().expect("res")[0]
+                .response
+                .as_ref()
+                .expect("ok")
+                .error
+                .is_none()
+        );
+
+        // 4. Load test without pre/post scripts still runs shared template resolution per turn
+        let load_req = HttpRequest {
+            uri: "https://api.test/load".into(),
+            headers: vec![KvParam {
+                key: "X-Sig".into(),
+                value: "{{sign(iter)}}".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let load_samples = Arc::new(Mutex::new(Vec::new()));
+        let load_sink = load_samples.clone();
+        load(
+            sender.clone(),
+            collection.id.clone(),
+            load_req,
+            Answers::default(),
+            Plan {
+                senders: 1,
+                limit: Limit::Count(2),
+            },
+            Arc::new(move |s| load_sink.lock().expect("samples").push(s)),
+        )
+        .await
+        .expect("load");
+        assert!(
+            load_samples
+                .lock()
+                .expect("samples")
+                .iter()
+                .all(|s| s.status == Some(200))
+        );
+        assert_eq!(
+            engine.sent.lock().expect("sent").last().and_then(|r| r.header("X-Sig")),
+            Some("fld-p:iter")
+        );
+
+        // 5. MCP get_api exposes sharedScript in inheritedScripts
+        let mcp_info = get_api(
+            &storage,
+            &json!({ "project": collection.id.as_str(), "api": created.item.id.as_str() }),
+        )
+        .await
+        .expect("get_api");
+        let inherited_arr = mcp_info["inheritedScripts"].as_array().expect("inheritedScripts");
+        assert_eq!(inherited_arr.len(), 2);
+        assert!(
+            inherited_arr[0]["sharedScript"]
+                .as_str()
+                .unwrap_or("")
+                .contains("export function wrap")
+        );
+        assert!(
+            inherited_arr[1]["sharedScript"]
+                .as_str()
+                .unwrap_or("")
+                .contains("export const sign")
+        );
+
+        // 6. Error in shared template helper masks secrets cleanly
+        let err_req = HttpRequest {
+            uri: "https://api.test/err".into(),
+            headers: vec![KvParam {
+                key: "X-Boom".into(),
+                value: "{{boom.value(SHARED_SECRET)}}".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let err =
+            cyberapi_service::send_detailed(sender, collection.id, created.item.id, err_req, SendOptions::default())
+                .await
+                .expect_err("boom must fail");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("top-secret-xyz"),
+            "secret leaked in template error: {msg}"
+        );
     });
 }

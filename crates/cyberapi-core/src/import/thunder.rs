@@ -312,6 +312,7 @@ fn folder_settings(folder_val: &Value, target: &str, lost: &mut Vec<Lost>) -> (F
             source: None,
             pre_request_script: folder_pre,
             post_response_script: folder_post,
+            shared_script: String::new(),
         },
         own_base,
     )
@@ -511,6 +512,7 @@ fn parse_collection(
             source: None,
             pre_request_script: root_pre,
             post_response_script: root_post,
+            shared_script: String::new(),
         },
         items,
         collection_env,

@@ -7,6 +7,7 @@ use super::auth_editor::{AuthEditor, AuthFor};
 use super::import_dialog::address;
 use super::request_editor::{COMMON_HEADERS, HEADER_EXAMPLE};
 use super::scripts_editor::ScriptFields;
+use super::shared_script_editor::SharedScriptEditor;
 use crate::states::WorkspaceState;
 use crate::views::kv_editor::{KvEditor, KvOptions};
 use crate::views::name_dialog::ok_button;
@@ -14,6 +15,7 @@ use crate::views::template_hints::HintSource;
 use cyberapi_core::ItemId;
 use cyberapi_core::model::{FolderSettings, ProjectSettings};
 use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS};
+use cyberapi_core::script::ScriptScope;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -79,12 +81,88 @@ struct FolderSettingsView {
     headers: Entity<KvEditor>,
     /// D5.
     variables: Entity<KvEditor>,
+    /// A13: folder-level ES module shared script.
+    shared_script: Entity<SharedScriptEditor>,
     /// A5: folder-level pre-request and post-response scripts.
     scripts: Entity<ScriptFields>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl FolderSettingsView {
+    fn render_source_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (danger, warning, muted) = (cx.theme().danger, cx.theme().warning, cx.theme().muted_foreground);
+        let typed = self.source.read(cx).value().trim().to_string();
+        let valid_url = address(&typed);
+        let local = valid_url.is_some_and(cyberapi_core::import::local_address);
+        let (auto_sync, sync_interval) = valid_url
+            .map(|url| self.effective_sync(url, cx))
+            .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
+        section(
+            t!("folder_settings.source_title").to_string(),
+            t!("folder_settings.source_hint").to_string(),
+            v_flex()
+                .gap_2()
+                .child(Input::new(&self.source).small().disabled(!self.editable))
+                .when_some(self.source_error.clone(), |this, why| {
+                    this.child(div().text_xs().text_color(danger).child(why))
+                })
+                .when(local, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(warning)
+                            .child(t!("source.local").to_string()),
+                    )
+                })
+                .when(self.editable && valid_url.is_some(), |this| {
+                    this.child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(
+                                Checkbox::new("folder-source-auto-sync")
+                                    .checked(auto_sync)
+                                    .label(t!("source.auto_sync").to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.want_auto_sync = Some(!auto_sync);
+                                        if this.want_sync_interval.is_none() {
+                                            this.want_sync_interval = Some(sync_interval);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(auto_sync, |col| {
+                                col.child(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .pl_6()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(t!("source.sync_interval").to_string()),
+                                        )
+                                        .children(SOURCE_SYNC_INTERVALS.into_iter().map(|mins| {
+                                            let chosen = sync_interval == mins;
+                                            let label = t!("source.interval_minutes", minutes = mins).to_string();
+                                            Button::new(("folder-source-interval", mins as usize))
+                                                .xsmall()
+                                                .when(chosen, |b| b.primary())
+                                                .when(!chosen, |b| b.outline())
+                                                .label(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.want_auto_sync = Some(true);
+                                                    this.want_sync_interval = Some(mins);
+                                                    cx.notify();
+                                                }))
+                                        })),
+                                )
+                            }),
+                    )
+                }),
+            cx,
+        )
+    }
     fn effective_sync(&self, url: &str, cx: &App) -> (bool, u32) {
         let (ws_sync, ws_interval) = self
             .workspace
@@ -119,6 +197,7 @@ impl FolderSettingsView {
             (url.to_string(), auto_sync, interval)
         });
         let (pre_request_script, post_response_script) = self.scripts.read(cx).values(cx);
+        let shared_script = self.shared_script.read(cx).value(cx);
         let settings = FolderSettings {
             auth: self.auth.read(cx).auth(cx),
             headers: self.headers.read(cx).list(cx),
@@ -127,6 +206,7 @@ impl FolderSettingsView {
             source,
             pre_request_script,
             post_response_script,
+            shared_script,
         };
         let id = self.id.clone();
         self.want_auto_sync = None;
@@ -145,18 +225,7 @@ impl FolderSettingsView {
 
 impl Render for FolderSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, danger, warning, muted) = (
-            cx.theme().border,
-            cx.theme().danger,
-            cx.theme().warning,
-            cx.theme().muted_foreground,
-        );
-        let typed = self.source.read(cx).value().trim().to_string();
-        let valid_url = address(&typed);
-        let local = valid_url.is_some_and(cyberapi_core::import::local_address);
-        let (auto_sync, sync_interval) = valid_url
-            .map(|url| self.effective_sync(url, cx))
-            .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
+        let border = cx.theme().border;
         v_flex()
             .gap_5()
             .child(section(
@@ -170,71 +239,7 @@ impl Render for FolderSettingsView {
                     .child(Editor::new(&self.description).w_full().h_full().bordered(false)),
                 cx,
             ))
-            .child(section(
-                t!("folder_settings.source_title").to_string(),
-                t!("folder_settings.source_hint").to_string(),
-                v_flex()
-                    .gap_2()
-                    .child(Input::new(&self.source).small().disabled(!self.editable))
-                    .when_some(self.source_error.clone(), |this, why| {
-                        this.child(div().text_xs().text_color(danger).child(why))
-                    })
-                    .when(local, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(warning)
-                                .child(t!("source.local").to_string()),
-                        )
-                    })
-                    .when(self.editable && valid_url.is_some(), |this| {
-                        this.child(
-                            v_flex()
-                                .gap_1p5()
-                                .child(
-                                    Checkbox::new("folder-source-auto-sync")
-                                        .checked(auto_sync)
-                                        .label(t!("source.auto_sync").to_string())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.want_auto_sync = Some(!auto_sync);
-                                            if this.want_sync_interval.is_none() {
-                                                this.want_sync_interval = Some(sync_interval);
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .when(auto_sync, |col| {
-                                    col.child(
-                                        h_flex()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .pl_6()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(t!("source.sync_interval").to_string()),
-                                            )
-                                            .children(SOURCE_SYNC_INTERVALS.into_iter().map(|mins| {
-                                                let chosen = sync_interval == mins;
-                                                let label = t!("source.interval_minutes", minutes = mins).to_string();
-                                                Button::new(("folder-source-interval", mins as usize))
-                                                    .xsmall()
-                                                    .when(chosen, |b| b.primary())
-                                                    .when(!chosen, |b| b.outline())
-                                                    .label(label)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.want_auto_sync = Some(true);
-                                                        this.want_sync_interval = Some(mins);
-                                                        cx.notify();
-                                                    }))
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
-                cx,
-            ))
+            .child(self.render_source_section(cx))
             .child(section(
                 t!("editor.auth").to_string(),
                 t!("folder_settings.auth_hint").to_string(),
@@ -254,6 +259,12 @@ impl Render for FolderSettingsView {
                 cx,
             ))
             .child(section(
+                t!("shared_script.title").to_string(),
+                t!("folder_settings.shared_script_hint").to_string(),
+                self.shared_script.clone(),
+                cx,
+            ))
+            .child(section(
                 t!("editor.scripts").to_string(),
                 t!("folder_settings.scripts_hint").to_string(),
                 self.scripts.clone(),
@@ -268,12 +279,14 @@ fn new_folder_settings_view(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(String, bool, Entity<FolderSettingsView>)> {
-    let (folder, editable) = {
+    let (folder, editable, inherited_outer) = {
         let state = workspace.read(cx);
-        (state.folder(&id).cloned()?, state.editable())
+        let folder = state.folder(&id).cloned()?;
+        let inherited_outer = state.inherited(&id).shared_exports();
+        (folder, state.editable(), inherited_outer)
     };
     let auth = cx.new(|cx| AuthEditor::new(AuthFor::Folder(id.clone()), workspace.clone(), window, cx));
-    let hints = HintSource::new(workspace);
+    let hints = HintSource::for_folder(workspace, id.clone());
     let headers = cx.new(|cx| {
         let options = KvOptions {
             presets: &COMMON_HEADERS,
@@ -289,6 +302,20 @@ fn new_folder_settings_view(
         };
         // Used as they are, not evaluated (D5): no template hints (Q-4).
         KvEditor::new(&folder.settings.variables, options, window, cx)
+    });
+    let shared_scope = ScriptScope::Folder {
+        id: id.clone(),
+        name: folder.name.clone(),
+    };
+    let shared_script = cx.new(|cx| {
+        SharedScriptEditor::new(
+            folder.settings.shared_script.clone(),
+            shared_scope,
+            inherited_outer,
+            editable,
+            window,
+            cx,
+        )
     });
     let scripts = cx.new(|cx| {
         ScriptFields::new(
@@ -339,6 +366,7 @@ fn new_folder_settings_view(
             auth,
             headers,
             variables,
+            shared_script,
             scripts,
             _subscriptions: subscriptions,
         }
@@ -367,52 +395,62 @@ pub fn open_folder_settings(workspace: &Entity<WorkspaceState>, id: ItemId, wind
     });
 }
 
-/// #66 / A5: the project's inherited auth and pre/post scripts.
-fn project_settings_editors(
-    workspace: &Entity<WorkspaceState>,
-    window: &mut Window,
-    cx: &mut App,
-) -> (bool, Entity<AuthEditor>, Entity<ScriptFields>) {
-    let (editable, pre, post) = {
+#[derive(Clone)]
+struct ProjectEditors {
+    editable: bool,
+    auth: Entity<AuthEditor>,
+    scripts: Entity<ScriptFields>,
+    shared: Entity<SharedScriptEditor>,
+}
+
+/// #66 / A5 / A13: the project's inherited auth, shared script, and pre/post scripts.
+fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) -> ProjectEditors {
+    let (editable, pre, post, shared_src) = {
         let ws = workspace.read(cx);
         let settings = ws.project_settings();
         (
             ws.editable(),
             settings.pre_request_script.clone(),
             settings.post_response_script.clone(),
+            settings.shared_script.clone(),
         )
     };
     let auth = cx.new(|cx| AuthEditor::new(AuthFor::Project, workspace.clone(), window, cx));
     let scripts = cx.new(|cx| ScriptFields::new(pre, post, editable, true, window, cx));
-    (editable, auth, scripts)
+    let shared =
+        cx.new(|cx| SharedScriptEditor::new(shared_src, ScriptScope::Project, Vec::new(), editable, window, cx));
+    ProjectEditors {
+        editable,
+        auth,
+        scripts,
+        shared,
+    }
 }
 
-fn save_project_settings_editors(
-    workspace: &Entity<WorkspaceState>,
-    auth: &Entity<AuthEditor>,
-    scripts: &Entity<ScriptFields>,
-    cx: &mut App,
-) {
-    let (pre_request_script, post_response_script) = scripts.read(cx).values(cx);
+fn save_project_settings_editors(workspace: &Entity<WorkspaceState>, editors: &ProjectEditors, cx: &mut App) {
+    let (pre_request_script, post_response_script) = editors.scripts.read(cx).values(cx);
+    let shared_script = editors.shared.read(cx).value(cx);
     // The rest of the project's settings stay (D3).
     let settings = ProjectSettings {
-        auth: auth.read(cx).auth(cx),
+        auth: editors.auth.read(cx).auth(cx),
         pre_request_script,
         post_response_script,
+        shared_script,
         ..workspace.read(cx).project_settings().clone()
     };
     workspace.update(cx, |state, cx| state.set_project_settings(settings, cx));
 }
 
 pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
-    let (editable, auth, scripts) = project_settings_editors(workspace, window, cx);
+    let editors = project_settings_editors(workspace, window, cx);
+    let editable = editors.editable;
     let workspace = workspace.downgrade();
     window.open_dialog(cx, move |dialog, _, cx| {
         let save = {
-            let (auth, scripts, workspace) = (auth.clone(), scripts.clone(), workspace.clone());
+            let (editors, workspace) = (editors.clone(), workspace.clone());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 if let Some(workspace) = workspace.upgrade() {
-                    save_project_settings_editors(&workspace, &auth, &scripts, cx);
+                    save_project_settings_editors(&workspace, &editors, cx);
                 }
                 true
             }
@@ -426,13 +464,19 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
                     .child(section(
                         t!("editor.auth").to_string(),
                         t!("project_auth.hint").to_string(),
-                        auth.clone(),
+                        editors.auth.clone(),
+                        cx,
+                    ))
+                    .child(section(
+                        t!("shared_script.title").to_string(),
+                        t!("project_auth.shared_script_hint").to_string(),
+                        editors.shared.clone(),
                         cx,
                     ))
                     .child(section(
                         t!("editor.scripts").to_string(),
                         t!("project_auth.scripts_hint").to_string(),
-                        scripts.clone(),
+                        editors.scripts.clone(),
                         cx,
                     )),
             ))
@@ -648,16 +692,22 @@ mod tests {
 
         cx.update_window(window, |_, window, cx| {
             folder_view.update(cx, |view, cx| {
+                view.shared_script.update(cx, |shared, cx| {
+                    shared.set_value("export function fHelper(x) { return x; }", window, cx);
+                });
                 view.scripts.update(cx, |scripts, cx| {
                     scripts.set_values("pm.variables.set('f', '1');", "pm.test('ok', () => {});", window, cx);
                 });
                 assert!(view.save(cx));
             });
-            let (_, auth, scripts) = project_settings_editors(&workspace, window, cx);
-            scripts.update(cx, |scripts, cx| {
+            let editors = project_settings_editors(&workspace, window, cx);
+            editors.shared.update(cx, |shared, cx| {
+                shared.set_value("export function pHelper() { return 'v1'; }", window, cx);
+            });
+            editors.scripts.update(cx, |scripts, cx| {
                 scripts.set_values("pm.variables.set('p', '2');", "console.log('done');", window, cx);
             });
-            save_project_settings_editors(&workspace, &auth, &scripts, cx);
+            save_project_settings_editors(&workspace, &editors, cx);
         })
         .expect("window");
         cx.run_until_parked();
@@ -667,11 +717,19 @@ mod tests {
             assert_eq!(saved_folder.settings.description, "keep-folder-desc");
             assert_eq!(saved_folder.settings.pre_request_script, "pm.variables.set('f', '1');");
             assert_eq!(saved_folder.settings.post_response_script, "pm.test('ok', () => {});");
+            assert_eq!(
+                saved_folder.settings.shared_script,
+                "export function fHelper(x) { return x; }"
+            );
 
             let saved_project = ws.project_settings();
             assert!(saved_project.public_docs);
             assert_eq!(saved_project.pre_request_script, "pm.variables.set('p', '2');");
             assert_eq!(saved_project.post_response_script, "console.log('done');");
+            assert_eq!(
+                saved_project.shared_script,
+                "export function pHelper() { return 'v1'; }"
+            );
         });
     }
 }

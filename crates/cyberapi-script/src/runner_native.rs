@@ -27,7 +27,7 @@ struct SharedRunState {
 
 impl crate::ScriptRunner for ThreadedScriptRunner {
     fn run_phase(&self, input: ScriptPhaseInput) -> ScriptFuture {
-        if input.layers.iter().all(|layer| layer.source.trim().is_empty()) {
+        if input.layers.iter().all(|layer| layer.source.trim().is_empty()) && input.template_calls.is_empty() {
             return Box::pin(std::future::ready(empty_output(input)));
         }
 
@@ -35,6 +35,7 @@ impl crate::ScriptRunner for ThreadedScriptRunner {
             .layers
             .iter()
             .find(|l| !l.source.trim().is_empty())
+            .or_else(|| input.shared_layers.last())
             .map_or(ScriptScope::Project, |l| l.scope.clone());
 
         if HUNG_THREADS.load(Ordering::Acquire) >= MAX_HUNG_THREADS {
@@ -130,6 +131,7 @@ impl crate::ScriptRunner for ThreadedScriptRunner {
                             mutations: Vec::new(),
                             logs: Vec::new(),
                             tests: Vec::new(),
+                            template_results: Vec::new(),
                             error: Some(ScriptError {
                                 kind: ScriptErrorKind::Timeout,
                                 scope,

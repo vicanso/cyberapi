@@ -66,7 +66,7 @@ New APIs go into folders of the same name. An environment variable that already 
 Choose **CyberAPI directory…** from a project's Export menu to write a deterministic, version-control-friendly YAML directory tree on the desktop, or download a `.cyberapi.zip` archive in the web version:
 
 - **Layout**: `cyberapi.yaml` at the root (recording format `version`, project ID, settings, environments, shared and per-environment variables, and root `order`), a subdirectory with `_folder.yaml` per folder (settings, folder variables, child `order`), and `<slug>.yaml` per API. Filenames are human-readable slugs; alignment and tree ordering follow the recorded ULIDs and `order` arrays.
-- **What is kept or omitted**: saves scripts, assertions, extractions, schemas, examples, environment colors, and production flags with `\n` line endings and literal `|` block scalars for multiline bodies/descriptions/scripts; secret variable values are omitted (names and `secret: true` flags are kept), and OAuth tokens and response history are not written.
+- **What is kept or omitted**: saves shared scripts (`shared_script`), scripts, assertions, extractions, schemas, examples, environment colors, and production flags with `\n` line endings and literal `|` block scalars for multiline bodies/descriptions/scripts; secret variable values are omitted (names and `secret: true` flags are kept), and OAuth tokens and response history are not written.
 - **Re-importing by ID (with diff preview)**: pick **Choose directory…** (desktop; picking `cyberapi.yaml` or a `.zip` also opens directory preview) or **Choose zip…** (web) in the Import dialog. Instead of method+path merging, CyberAPI previews all additions, removals, renames, moves, environment/variable updates, and line-by-line API request diffs first:
   - **Same project ID**: aligns by item ID and replaces the project whole on confirm. Local projects support 10-second undo; server projects replace the local working copy and mark it unsynced while leaving device-only `LocalItems` untouched.
   - **Different project ID (or importing as a new project)**: regenerates all IDs as a copy before replacing or creating the project.
@@ -78,9 +78,9 @@ Choose this when the file should not touch APIs the project already has. Matchin
 
 ## Export
 
-Export an API, a folder or a project as CyberAPI's own JSON file, or export a whole project as a **CyberAPI directory…** (folder tree on desktop, `.cyberapi.zip` on web; project exports preserve auth, environment variables, environment colors and production flags cleanly on re-import, with secret values masked).
+Export an API, a folder or a project as CyberAPI's own JSON file, or export a whole project as a **CyberAPI directory…** (folder tree on desktop, `.cyberapi.zip` on web; CyberAPI JSON and YAML directory exports preserve shared scripts, auth, environment variables, environment colors and production flags cleanly on re-import, with secret values masked).
 
-A folder or a project can also be a Postman collection (v2.1, including collection, folder and item pre-request/test scripts), OpenAPI 3 YAML, a HAR 1.2 archive (`.har`), an HTTP file (`.http`), a standalone HTML documentation file (`.html`), or standalone Markdown documentation (`.md`):
+A folder or a project can also be a Postman collection (v2.1, including collection, folder and item pre-request/test scripts, though shared scripts stay omitted from Postman and all other external formats), OpenAPI 3 YAML, a HAR 1.2 archive (`.har`), an HTTP file (`.http`), a standalone HTML documentation file (`.html`), or standalone Markdown documentation (`.md`):
 
 - OpenAPI: the variable in front of the address becomes `servers`; bodies are examples with a schema read off them; auth is the kind only (values are not written; OAuth 2.0 writes the flow, the token URL and the scopes; authorization code also writes the authorization URL and the loopback callback, *0.3.1*); gRPC and WebSocket calls are left out.
 - HAR 1.2 (`.har`): resolves active non-secret environment prefixes on addresses, merges global and folder headers with static auth (`Basic`, `Bearer`, `API Key`), writes the first example as a response when present, keeps secret values empty, and leaves out gRPC and WebSocket calls.
@@ -95,4 +95,4 @@ cURL, HTTPie, JavaScript `fetch`, Node.js axios, Python `requests`, PHP Guzzle, 
 
 cURL is one option a line, as Postman and Insomnia write it: `--request`, `--url`, `--header`s, then `--data` (a JSON body indented by 4 spaces), `--data-binary` or `--form`, each line ending in `\`; it pastes back in as an API.
 
-Following redirects and checking certificates follow the settings. Current session runtime variables and templates are evaluated without executing pre-request scripts. Digest is written in the library's own way where that library answers it. OAuth 2.0 writes the token you have now, or one line saying where to get one. gRPC is grpcurl. WebSocket is websocat.
+Following redirects and checking certificates follow the settings. Current session runtime variables and templates (including shared script template functions) are evaluated without executing pre-request scripts. Digest is written in the library's own way where that library answers it. OAuth 2.0 writes the token you have now, or one line saying where to get one. gRPC is grpcurl. WebSocket is websocat.

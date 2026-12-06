@@ -272,7 +272,11 @@ impl AuthEditor {
                 cx,
             )
         });
-        let hints = HintSource::new(&workspace);
+        let hints = match &owner {
+            AuthFor::Api(api) => HintSource::for_api(&workspace, api),
+            AuthFor::Folder(id) => HintSource::for_folder(&workspace, id.clone()),
+            AuthFor::Project => HintSource::for_project(&workspace),
+        };
         let (mut username, mut password, mut token, mut name, mut value, mut place_now) = Default::default();
         let mut oauth = OAuth2::default();
         let mut aws = AwsSigV4::default();

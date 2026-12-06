@@ -26,6 +26,8 @@ struct ProjectExport {
     pre_request_script: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     post_response_script: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    shared_script: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     environment: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +80,7 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
             auth: exported.auth,
             pre_request_script: exported.pre_request_script,
             post_response_script: exported.post_response_script,
+            shared_script: exported.shared_script,
             environments: exported.environments,
             ..Default::default()
         };
@@ -332,6 +335,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
     if data.settings.auth.is_inherit()
         && data.settings.pre_request_script.trim().is_empty()
         && data.settings.post_response_script.trim().is_empty()
+        && data.settings.shared_script.trim().is_empty()
         && shared.is_empty()
         && named.is_empty()
         && data.settings.environment_colors.is_empty()
@@ -345,6 +349,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         auth: data.settings.auth.clone(),
         pre_request_script: data.settings.pre_request_script.clone(),
         post_response_script: data.settings.post_response_script.clone(),
+        shared_script: data.settings.shared_script.clone(),
         environment: shared,
         environments: named,
         records,
@@ -464,6 +469,9 @@ mod tests {
         data.settings = ProjectSettings {
             auth: Auth::Bearer { token: "t".into() },
             secret_variables: vec!["v-sec".into()],
+            pre_request_script: "console.log('pre');".into(),
+            post_response_script: "pm.test('ok', () => {});".into(),
+            shared_script: "export function sign(v) { return 's:' + v; }".into(),
             protected_environments: vec!["e-prod".into()],
             environment_colors: [
                 ("e-stg".into(), EnvironmentColor::Blue),
@@ -526,6 +534,10 @@ mod tests {
         assert_eq!(
             config.settings.environment_color(Some(&config.environments[0].id)),
             Some(EnvironmentColor::Blue)
+        );
+        assert_eq!(
+            config.settings.shared_script,
+            "export function sign(v) { return 's:' + v; }"
         );
         assert!(config.settings.protects(Some(&config.environments[1].id)));
     }

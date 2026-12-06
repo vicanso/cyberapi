@@ -663,6 +663,7 @@ async fn settings_are_kept(storage: &Storage) {
         source: Some("https://api.test/users/openapi.json".into()),
         pre_request_script: "console.log('folder pre');".into(),
         post_response_script: "console.log('folder post');".into(),
+        shared_script: "export function fSign(x) { return x; }".into(),
     };
     let set = tree
         .set_folder_settings(collection.id.clone(), users.item.id.clone(), settings.clone())
@@ -696,6 +697,7 @@ async fn settings_are_kept(storage: &Storage) {
         public_docs: true,
         pre_request_script: "console.log('project pre');".into(),
         post_response_script: "console.log('project post');".into(),
+        shared_script: "export function pSign(x) { return x; }".into(),
     };
     tree.set_project_settings(collection.id.clone(), project.clone())
         .await

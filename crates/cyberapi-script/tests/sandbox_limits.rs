@@ -23,6 +23,7 @@ fn layers_input(phase: ScriptPhase, layers: Vec<(ScriptScope, &str)>) -> ScriptP
         cookies: Default::default(),
         variables: ScriptVariableLayers::default(),
         info: Default::default(),
+        ..Default::default()
     }
 }
 

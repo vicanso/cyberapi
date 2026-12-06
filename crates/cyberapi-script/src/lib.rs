@@ -19,6 +19,7 @@ mod pm_request;
 mod runner_native;
 #[cfg(target_family = "wasm")]
 mod runner_wasm;
+mod shared;
 mod state;
 mod url_globals;
 mod vm;

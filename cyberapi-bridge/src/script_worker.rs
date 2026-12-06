@@ -215,18 +215,39 @@ pub struct SubprocessScriptRunner {
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
-// Pre-exec once when worker_exe differs from the test binary so macOS amfid caches the
-// freshly copied Mach-O vnode before the strict 1,000 ms script timeout begins.
+// Pre-exec once with a trivial `--script-worker` round-trip when `worker_exe`
+// differs from the test binary so macOS `amfid` caches the freshly copied Mach-O
+// vnode and Boa sandbox code pages are resident before timed runs start.
 fn warm_macos_debug_binary(worker_exe: &std::path::Path) {
     static WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if std::env::current_exe().ok().as_deref() == Some(worker_exe) {
         return;
     }
     WARMED.get_or_init(|| {
-        let _ = std::process::Command::new(worker_exe)
-            .arg("--version")
+        let warmup = ScriptPhaseInput {
+            layers: vec![cyberapi_core::script::ScriptLayer {
+                scope: ScriptScope::Project,
+                source: "1;".into(),
+            }],
+            ..Default::default()
+        };
+        let Ok(payload) = serde_json::to_vec(&warmup) else {
+            return;
+        };
+        let Ok(mut child) = std::process::Command::new(worker_exe)
+            .arg(WORKER_ARG)
             .env_clear()
-            .output();
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&payload);
+        }
+        let _ = child.wait_with_output();
     });
 }
 
@@ -286,6 +307,7 @@ fn passthrough_output(input: &ScriptPhaseInput, error: Option<ScriptError>) -> S
         mutations: Vec::new(),
         logs: Vec::new(),
         tests: Vec::new(),
+        template_results: Vec::new(),
         error,
     }
 }
@@ -295,6 +317,7 @@ fn first_scope(input: &ScriptPhaseInput) -> ScriptScope {
         .layers
         .iter()
         .find(|layer| !layer.source.trim().is_empty())
+        .or_else(|| input.shared_layers.last())
         .map_or(ScriptScope::Project, |layer| layer.scope.clone())
 }
 
@@ -540,7 +563,7 @@ async fn run_subprocess(worker_exe: &PathBuf, slots: &Arc<Semaphore>, input: Scr
 
 impl ScriptRunner for SubprocessScriptRunner {
     fn run_phase(&self, input: ScriptPhaseInput) -> ScriptFuture {
-        if input.layers.iter().all(|layer| layer.source.trim().is_empty()) {
+        if input.layers.iter().all(|layer| layer.source.trim().is_empty()) && input.template_calls.is_empty() {
             return Box::pin(std::future::ready(passthrough_output(&input, None)));
         }
         let worker_exe = self.worker_exe.clone();

@@ -517,4 +517,130 @@ mod tests {
         assert_eq!(zip_base, dir.path());
         assert_eq!(loaded_zip, loaded);
     }
+
+    #[test]
+    fn cli_runs_b12_directory_and_json_with_shared_scripts() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let addr = listener.local_addr().expect("addr");
+        let seen_sigs: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen_clone = seen_sigs.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).expect("read");
+                let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                for line in req_text.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("x-shared-sig")
+                    {
+                        seen_clone.lock().expect("seen").push(v.trim().to_string());
+                    }
+                }
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            }
+        });
+
+        let cid = CollectionId::new("01JCLISHARED00000000000001");
+        let fid = ItemId::new("01JCLISHAREDFLD00000000001");
+        let aid = ItemId::new("01JCLISHAREDAPI00000000001");
+        let config = ProjectConfig {
+            name: "Shared CLI".into(),
+            settings: cyberapi_core::model::ProjectSettings {
+                shared_script: "export function tag(v) { return 'p:' + v; }".into(),
+                ..Default::default()
+            },
+            folders: vec![Folder {
+                id: fid.clone(),
+                collection: cid.clone(),
+                name: "auth".into(),
+                children: vec![aid.clone()],
+                settings: cyberapi_core::model::FolderSettings {
+                    shared_script: "export function sign(v) { return 'f:' + tag(v); }".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            apis: vec![ApiSetting {
+                id: aid.clone(),
+                collection: cid.clone(),
+                name: "ping".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: format!("http://{addr}/ping"),
+                    headers: vec![cyberapi_core::model::KvParam {
+                        key: "X-Shared-Sig".into(),
+                        value: "{{sign(cli)}}".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            top_order: vec![fid],
+            ..Default::default()
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (rel, content) in export_dir(&cid, &config) {
+            let full = dir.path().join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).expect("mkdir");
+            }
+            std::fs::write(&full, content).expect("write");
+        }
+        let json_path = dir.path().join("project.json");
+        let json_export = cyberapi_core::import::export_project(
+            &cyberapi_core::tree::TreeData {
+                folders: vec![],
+                apis: vec![config.apis[0].clone()],
+                top_order: vec![aid],
+                settings: cyberapi_core::model::ProjectSettings {
+                    shared_script: "export function sign(v) { return 'json:' + v; }".into(),
+                    ..Default::default()
+                },
+            },
+            "Shared Json",
+            &[],
+            &[],
+        );
+        std::fs::write(&json_path, json_export).expect("write json");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let run_args = |file: PathBuf| RunArgs {
+            file,
+            folder: None,
+            env: None,
+            env_files: vec![],
+            vars: vec![],
+            data: None,
+            prompts: vec![],
+            junit: None,
+            html: None,
+            delay_ms: 0,
+            retries: 0,
+            bail: true,
+            follow_redirects: false,
+            insecure: false,
+        };
+        assert!(
+            runtime
+                .block_on(run(run_args(dir.path().to_path_buf()), runtime.handle().clone()))
+                .expect("dir run")
+        );
+        assert!(
+            runtime
+                .block_on(run(run_args(json_path), runtime.handle().clone()))
+                .expect("json run")
+        );
+        server.join().expect("server");
+        assert_eq!(*seen_sigs.lock().expect("sigs"), ["f:p:cli", "json:cli"]);
+    }
 }

@@ -367,20 +367,10 @@ pub fn custom_and_env_values(variables: &[Variable]) -> Vec<(String, String)> {
     out
 }
 
-/// The texts whose template functions run: the body, or its form values;
-/// query and header values (not keys, not the URI); the global headers,
-/// the folders' and the auth it signs in with (#66).
-fn templated_texts<'a>(
-    request: &'a HttpRequest,
-    variables: &'a [Variable],
-    inherited: &'a Inherited,
-) -> Vec<std::borrow::Cow<'a, str>> {
-    let mut texts: Vec<std::borrow::Cow<'a, str>> = Vec::new();
-    let grpc = request.method == HttpMethod::Grpc;
-    if grpc {
+fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, request: &'a HttpRequest) {
+    if request.method == HttpMethod::Grpc {
         texts.push(strip_json_comments(&GrpcBody::read(&request.body).message).into());
     } else if request.content_type == ContentType::GraphQl {
-        // A GET sends it too, as parameters.
         let graphql = GraphQlBody::read(&request.body);
         texts.push(graphql.query.into());
         texts.push(strip_json_comments(&graphql.variables).into());
@@ -395,38 +385,119 @@ fn templated_texts<'a>(
             texts.push(strip_json_comments(&request.body).into());
         }
     }
-    // A gRPC call sends no query.
-    let lists = [&request.query, &request.headers];
-    texts.extend(
-        lists
-            .into_iter()
-            .skip(usize::from(grpc))
-            .flatten()
-            .filter(|kv| kv.enabled)
-            .map(|kv| kv.value.as_str().into()),
-    );
+}
+
+/// Collects every templated text on `request`:
+/// - `prepare_order == false` (`needs`): keeps body-first order + referenced nested vars;
+/// - `prepare_order == true` (`pending_shared_calls`): mirrors exact [`prepare`] evaluation order.
+fn collect_templated_texts<'a>(
+    request: &'a HttpRequest,
+    variables: &'a [Variable],
+    inherited: &'a Inherited,
+    custom: &'a [(String, String)],
+    prepare_order: bool,
+) -> Vec<std::borrow::Cow<'a, str>> {
+    let mut texts: Vec<std::borrow::Cow<'a, str>> = Vec::new();
+    let grpc = request.method == HttpMethod::Grpc;
+    if !prepare_order || grpc {
+        append_body_texts(&mut texts, request);
+    }
     if !grpc {
-        let path_names = path_param_names(&request.uri);
-        for name in path_names {
-            if let Some(raw) = raw_path_param(request, variables, inherited, &[], &name) {
-                texts.push(raw.into());
+        if prepare_order {
+            for name in path_param_names(&request.uri) {
+                if let Some(raw) = raw_path_param(request, variables, inherited, custom, &name) {
+                    texts.push(raw.into());
+                }
             }
+        }
+        texts.extend(
+            request
+                .query
+                .iter()
+                .filter(|kv| kv.enabled)
+                .map(|kv| kv.value.as_str().into()),
+        );
+        if !prepare_order {
+            texts.extend(
+                request
+                    .headers
+                    .iter()
+                    .filter(|kv| kv.enabled)
+                    .map(|kv| kv.value.as_str().into()),
+            );
+            for name in path_param_names(&request.uri) {
+                if let Some(raw) = raw_path_param(request, variables, inherited, custom, &name) {
+                    texts.push(raw.into());
+                }
+            }
+        }
+    }
+    if grpc && !prepare_order {
+        texts.extend(
+            request
+                .headers
+                .iter()
+                .filter(|kv| kv.enabled)
+                .map(|kv| kv.value.as_str().into()),
+        );
+    }
+    if prepare_order {
+        texts.extend(inherited.auth(&request.auth).templates().into_iter().map(Into::into));
+        if !grpc && request.content_type == ContentType::GraphQl {
+            append_body_texts(&mut texts, request);
         }
     }
     texts.extend(global_headers(variables).map(|v| v.value.as_str().into()));
     texts.extend(inherited.sent_headers().map(|kv| kv.value.as_str().into()));
-    texts.extend(inherited.auth(&request.auth).templates().into_iter().map(Into::into));
-    for v in variables.iter().filter(|v| {
-        v.enabled
-            && matches!(v.category, VariableCategory::Custom | VariableCategory::Environment)
-            && !v.name.is_empty()
-            && v.value.contains("{{")
-    }) {
-        if texts.iter().any(|t| t.contains("{{") && t.contains(&v.name)) {
-            texts.push(v.value.as_str().into());
+    if prepare_order {
+        texts.extend(
+            request
+                .headers
+                .iter()
+                .filter(|kv| kv.enabled)
+                .map(|kv| kv.value.as_str().into()),
+        );
+        if !grpc && request.content_type != ContentType::GraphQl {
+            append_body_texts(&mut texts, request);
+        }
+    } else {
+        texts.extend(inherited.auth(&request.auth).templates().into_iter().map(Into::into));
+        for v in variables.iter().filter(|v| {
+            v.enabled
+                && matches!(v.category, VariableCategory::Custom | VariableCategory::Environment)
+                && !v.name.is_empty()
+                && v.value.contains("{{")
+        }) {
+            if texts.iter().any(|t| t.contains("{{") && t.contains(&v.name)) {
+                texts.push(v.value.as_str().into());
+            }
         }
     }
     texts
+}
+
+/// The texts whose template functions run: the body, or its form values;
+/// query and header values (not keys, not the URI); the global headers,
+/// the folders' and the auth it signs in with (#66).
+fn templated_texts<'a>(
+    request: &'a HttpRequest,
+    variables: &'a [Variable],
+    inherited: &'a Inherited,
+) -> Vec<std::borrow::Cow<'a, str>> {
+    collect_templated_texts(request, variables, inherited, &[], false)
+}
+
+/// A13: returns any shared-script function calls inside `request` (in exact [`prepare`]
+/// evaluation order) not yet satisfied in `inputs.shared`.
+pub fn pending_shared_calls(
+    request: &HttpRequest,
+    variables: &[Variable],
+    inherited: &Inherited,
+    inputs: &Inputs,
+    files: &dyn FileReader,
+) -> Vec<crate::script::SharedTemplateCall> {
+    let texts = collect_templated_texts(request, variables, inherited, &inputs.custom, true);
+    template::pending_shared_calls(&texts, inputs, files)
 }
 
 /// What the request's template functions need gathered before [`prepare`].

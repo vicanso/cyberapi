@@ -236,16 +236,18 @@ impl WorkspaceState {
         }
     }
 
-    /// A5: applies non-empty imported root scripts onto project settings or a
-    /// target folder's settings while keeping all unrelated fields intact.
+    /// A5 / A13: applies non-empty imported root scripts (including shared
+    /// modules) onto project settings or a target folder's settings while
+    /// keeping all unrelated fields intact.
     pub(crate) fn apply_imported_scripts(
         &mut self,
         parent: Option<&ItemId>,
         pre_script: &str,
         post_script: &str,
+        shared_script: &str,
         cx: &mut Context<Self>,
     ) {
-        if pre_script.trim().is_empty() && post_script.trim().is_empty() {
+        if pre_script.trim().is_empty() && post_script.trim().is_empty() && shared_script.trim().is_empty() {
             return;
         }
         match parent {
@@ -260,6 +262,9 @@ impl WorkspaceState {
                 if !post_script.trim().is_empty() {
                     settings.post_response_script = post_script.to_string();
                 }
+                if !shared_script.trim().is_empty() {
+                    settings.shared_script = shared_script.to_string();
+                }
                 self.set_folder_settings(folder_id.clone(), settings, cx);
             }
             None => {
@@ -269,6 +274,9 @@ impl WorkspaceState {
                 }
                 if !post_script.trim().is_empty() {
                     settings.post_response_script = post_script.to_string();
+                }
+                if !shared_script.trim().is_empty() {
+                    settings.shared_script = shared_script.to_string();
                 }
                 self.set_project_settings(settings, cx);
             }

@@ -56,6 +56,7 @@ pub mod script;
 pub mod search;
 pub mod secrets;
 pub mod send;
+pub mod shared_script;
 pub mod sse;
 pub mod sync;
 pub mod tab_order;

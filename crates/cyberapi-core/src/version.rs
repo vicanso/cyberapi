@@ -62,7 +62,8 @@ pub const VERSION: &str = match option_env!("CYBERAPI_VERSION") {
 /// 26: JWT Bearer authentication and OAuth 2.0 Implicit grant (R6, `Auth::JwtBearer`, `Grant::Implicit`).
 /// 27: per-environment palette colors (R4, `ProjectSettings::environment_colors`).
 /// 28: pre-request and post-response scripts (A5, `HttpRequest`, `FolderSettings`, `ProjectSettings`).
-pub const MODEL: u32 = 28;
+/// 29: project and folder shared scripts (A13, `ProjectSettings`, `FolderSettings`).
+pub const MODEL: u32 = 29;
 
 /// The commit's short hash, when the build was told it.
 pub const COMMIT: Option<&str> = match option_env!("CYBERAPI_COMMIT") {
@@ -106,7 +107,7 @@ mod tests {
     #[test]
     fn build_metadata_constants_are_populated() {
         assert!(!VERSION.is_empty());
-        assert_eq!(MODEL, 28);
+        assert_eq!(MODEL, 29);
         assert!(BUILD_TIME.is_some_and(|time| time.ends_with("UTC")));
     }
 

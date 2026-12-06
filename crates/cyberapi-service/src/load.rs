@@ -44,7 +44,7 @@ pub async fn load(
     }
     let sender = sender.for_request(&request);
     let pre_layers = sender.inherited.pre_layers(&ItemId::default(), "", &request);
-    if !pre_layers.is_empty() {
+    if !pre_layers.is_empty() || !sender.inherited.shared_scripts.is_empty() {
         return run_scripted_load(sender, collection, request, answers, pre_layers, plan, report).await;
     }
     let (mut prepared, template) = prepare_load(&sender, &collection, &request, &answers)
@@ -208,29 +208,46 @@ async fn prepare_script_load_base(
 
 async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32) -> Result<PreparedRequest, String> {
     let api_id = ItemId::default();
-    let applied = send_scripts::run_pre_phase(PrePhaseArgs {
-        sender,
-        api: &api_id,
-        meta: &SendMeta::default(),
-        request: &base.request,
-        layers: base.pre_layers.clone(),
-        base_vars: &base.base_vars,
-        runtime: base.initial_runtime.clone(),
-        row_vars: &[],
-    })
-    .await
-    .map_err(|failure| failure.to_string())?;
-    let mut effective_req = base.request.clone();
-    applied.draft.apply_to_request(&mut effective_req);
-    let mut effective_sender = sender.clone();
-    effective_sender.inherited.headers = applied.draft.filter_headers(&effective_sender.inherited.headers);
+    let meta = SendMeta::default();
+    let (effective_req, mut effective_sender, runtime, removed_headers) = if base.pre_layers.is_empty() {
+        (
+            base.request.clone(),
+            sender.clone(),
+            base.initial_runtime.clone(),
+            Vec::new(),
+        )
+    } else {
+        let applied = send_scripts::run_pre_phase(PrePhaseArgs {
+            sender,
+            api: &api_id,
+            meta: &meta,
+            request: &base.request,
+            layers: base.pre_layers.clone(),
+            base_vars: &base.base_vars,
+            runtime: base.initial_runtime.clone(),
+            row_vars: &[],
+        })
+        .await
+        .map_err(|failure| failure.to_string())?;
+        let mut modified = base.request.clone();
+        applied.draft.apply_to_request(&mut modified);
+        let mut eff_sender = sender.clone();
+        eff_sender.inherited.headers = applied.draft.filter_headers(&eff_sender.inherited.headers);
+        (
+            modified,
+            eff_sender,
+            applied.runtime,
+            applied.draft.removed_inherited_headers,
+        )
+    };
+    effective_sender.runtime = runtime.to_pairs();
     let variables = merge_variables(
         &base.base_vars,
         &effective_sender.inherited,
         &effective_req.variables,
-        &applied.runtime.to_pairs(),
+        &effective_sender.runtime,
         &[],
-        &applied.draft.removed_inherited_headers,
+        &removed_headers,
     );
     let now_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -247,7 +264,21 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
         env: base.env.clone(),
         utc_offset: base.utc_offset,
         draws: Draws::new(seed),
+        shared: Default::default(),
     };
+    let _ = send_scripts::resolve_shared_templates(send_scripts::ResolveSharedArgs {
+        sender: &effective_sender,
+        api: &api_id,
+        meta: &meta,
+        request: &effective_req,
+        base_vars: &base.base_vars,
+        variables: &variables,
+        runtime,
+        row_vars: &[],
+        inputs: &inputs,
+    })
+    .await
+    .map_err(|failure| failure.to_string())?;
     let mut prepared = {
         let b = boundary();
         let cx = send::Context {

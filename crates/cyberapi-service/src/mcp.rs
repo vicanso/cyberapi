@@ -526,7 +526,7 @@ pub async fn get_api(storage: &Storage, arguments: &Json) -> Result<Json, String
         _ => Json::String(cut(&masked_body(&request.body), MAX_TEXT_CHARS)),
     };
     let inherited_scripts: Vec<Json> = inherited
-        .script_sources()
+        .all_script_sources()
         .into_iter()
         .map(|scope| {
             let pre = inherited
@@ -539,10 +539,16 @@ pub async fn get_api(storage: &Storage, arguments: &Json) -> Result<Json, String
                 .iter()
                 .find(|layer| layer.scope == scope)
                 .map(|layer| cut(&masked_body(&layer.source), MAX_TEXT_CHARS));
+            let shared = inherited
+                .shared_scripts
+                .iter()
+                .find(|layer| layer.scope == scope)
+                .map(|layer| cut(&masked_body(&layer.source), MAX_TEXT_CHARS));
             json!({
                 "scope": scope.label(),
                 "preRequestScript": pre,
                 "postResponseScript": post,
+                "sharedScript": shared,
             })
         })
         .collect();

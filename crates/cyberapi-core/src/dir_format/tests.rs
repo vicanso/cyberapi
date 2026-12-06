@@ -67,6 +67,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
                     source: Some("https://example.com/users.yaml".into()),
                     pre_request_script: "pm.variables.set('folder', '1');\r\nconsole.log('folder');".into(),
                     post_response_script: "pm.test('folder ok', () => pm.response.to.be.ok);".into(),
+                    shared_script: "export function fSign(v) {\r\n  return 'f:' + v;\r\n}".into(),
                 },
                 ..Default::default()
             },
@@ -279,6 +280,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
             public_docs: true,
             pre_request_script: "console.log('project pre');".into(),
             post_response_script: "console.log('project post');".into(),
+            shared_script: "export function sign(v) {\n  return 'p:' + v;\n}".into(),
         },
         environments: vec![
             Environment {
@@ -345,6 +347,7 @@ fn export_is_deterministic_masks_secrets_and_round_trips() {
     expected.description = "Core service endpoints.\nSecond line.".into();
     expected.folders[0].settings.description = "User management\nLine two".into();
     expected.folders[0].settings.pre_request_script = "pm.variables.set('folder', '1');\nconsole.log('folder');".into();
+    expected.folders[0].settings.shared_script = "export function fSign(v) {\n  return 'f:' + v;\n}".into();
     expected.apis[0].request.body = "{\n  \"user\": \"alice\",\n  \"pass\": \"{{PASS}}\"\n}".into();
     expected.apis[0].request.pre_request_script =
         "const sig = 'a';\npm.request.headers.upsert({key: 'X-Sig', value: sig});".into();

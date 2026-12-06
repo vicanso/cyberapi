@@ -484,6 +484,7 @@ fn convert_folder(
         source: None,
         pre_request_script: folder_pre,
         post_response_script: folder_post,
+        shared_script: String::new(),
     };
     ImportItem::Folder {
         name: folder_name,

@@ -409,18 +409,44 @@ impl Render for ScriptsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.accent);
-        let sources: Vec<String> = {
-            let api_id = self.api.read(cx).api().clone();
-            self.workspace
-                .read(cx)
-                .inherited(&api_id)
-                .script_sources()
-                .iter()
-                .map(scope_label)
-                .collect()
+        let api_id = self.api.read(cx).api().clone();
+        let (sources, shared_exports) = {
+            let ws = self.workspace.read(cx);
+            let inherited = ws.inherited(&api_id);
+            let sources: Vec<String> = inherited.script_sources().iter().map(scope_label).collect();
+            let shared_exports = inherited.shared_exports();
+            (sources, shared_exports)
         };
         let inherited_banner: Option<AnyElement> = (!sources.is_empty()).then(|| {
             let text = t!("scripts.inherited_from", sources = sources.join(" · ")).to_string();
+            div()
+                .w_full()
+                .min_w_0()
+                .px_2p5()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .bg(accent.opacity(0.35))
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+                .into_any_element()
+        });
+        let shared_banner: Option<AnyElement> = (!shared_exports.is_empty()).then(|| {
+            let functions = shared_exports
+                .iter()
+                .map(|func| {
+                    t!(
+                        "shared_script.inherited_item",
+                        sig = func.signature(),
+                        scope = scope_label(&func.scope)
+                    )
+                    .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let text = t!("scripts.shared_available", functions = functions).to_string();
             div()
                 .w_full()
                 .min_w_0()
@@ -443,6 +469,7 @@ impl Render for ScriptsEditor {
             .gap_2p5()
             .child(div().text_xs().text_color(muted).child(t!("scripts.hint").to_string()))
             .children(inherited_banner)
+            .children(shared_banner)
             .child(self.fields.clone())
     }
 }

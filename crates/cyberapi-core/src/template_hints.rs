@@ -148,6 +148,8 @@ pub struct Sources {
     pub apis: Vec<ApiHint>,
     /// Whether the functions that read this machine are offered.
     pub machine: bool,
+    /// A13: effective shared-script exported functions in scope.
+    pub shared_functions: Vec<crate::shared_script::ExportedFunction>,
     /// The JSON of the last answer of the API [`path_api`] names, when it
     /// has one.
     pub response: Option<Arc<Json>>,
@@ -156,6 +158,8 @@ pub struct Sources {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HintKind {
     Function(Function),
+    /// A13: shared-script exported template helper.
+    SharedFunction(crate::shared_script::ExportedFunction),
     DynamicVar(DynamicVar),
     /// A custom variable, and its value.
     Custom(String),
@@ -305,6 +309,24 @@ pub fn hints(text: &str, caret: usize, sources: &Sources) -> Vec<Hint> {
                     hint(function.name.to_string(), HintKind::Function(*function), edit)
                 })
                 .collect();
+            out.extend(
+                sources
+                    .shared_functions
+                    .iter()
+                    .filter(|sf| !crate::template::is_known_function(&sf.name))
+                    .filter(|sf| sf.name.to_lowercase().starts_with(&lower))
+                    .map(|sf| {
+                        let edit = if !sf.takes_parameter {
+                            let (braces, kept) = closing_braces(after);
+                            (format!("{}(){braces}", sf.name), kept)
+                        } else if after.starts_with('(') {
+                            (sf.name.clone(), 0)
+                        } else {
+                            (format!("{}(", sf.name), 0)
+                        };
+                        hint(sf.name.clone(), HintKind::SharedFunction(sf.clone()), edit)
+                    }),
+            );
             if !chained {
                 let (braces, kept) = closing_braces(after);
                 out.extend(
@@ -783,6 +805,7 @@ mod tests {
                 },
             ],
             machine: true,
+            shared_functions: Vec::new(),
             response: None,
         }
     }
@@ -1353,5 +1376,44 @@ mod tests {
         let r = resolve_with_source("OFF", VariableCategory::Custom, &vars, &secret_ids, None, &[], &[], &[]);
         assert_eq!(r.value, None);
         assert_eq!(r.source, VarSource::Undefined);
+    }
+
+    #[test]
+    fn shared_functions_complete_outside_and_inside_chains_and_suppress_builtin_collisions() {
+        use crate::script::ScriptScope;
+        use crate::shared_script::ExportedFunction;
+
+        let shared = Sources {
+            shared_functions: vec![
+                ExportedFunction {
+                    name: "sign".into(),
+                    params: vec!["payload".into()],
+                    takes_parameter: true,
+                    scope: ScriptScope::Project,
+                },
+                ExportedFunction {
+                    name: "makeNonce".into(),
+                    params: vec![],
+                    takes_parameter: false,
+                    scope: ScriptScope::Project,
+                },
+                ExportedFunction {
+                    name: "uuid".into(),
+                    params: vec![],
+                    takes_parameter: false,
+                    scope: ScriptScope::Project,
+                },
+            ],
+            ..sources()
+        };
+        assert_eq!(chosen_from("{{si|", "sign", &shared), "{{sign(|");
+        assert_eq!(chosen_from("{{makeN|", "makeNonce", &shared), "{{makeNonce()}}|");
+        assert_eq!(chosen_from("{{b64.si|", "sign", &shared), "{{b64.sign(|");
+        let uuids: Vec<Hint> = hints("{{uu", 4, &shared)
+            .into_iter()
+            .filter(|h| h.label == "uuid")
+            .collect();
+        assert_eq!(uuids.len(), 1);
+        assert!(matches!(uuids[0].kind, HintKind::Function(_)));
     }
 }

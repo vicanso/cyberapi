@@ -83,6 +83,9 @@ pub struct FolderSettings {
     /// A5: post-response JavaScript run after APIs in this folder.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    /// A13: shared ES module helpers/template functions exported for this folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_script: String,
 }
 
 impl FolderSettings {
@@ -125,6 +128,9 @@ pub struct ProjectSettings {
     /// A5: post-response JavaScript run after every API in this project.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    /// A13: shared ES module helpers/template functions exported across this project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_script: String,
 }
 
 fn is_false(value: &bool) -> bool {

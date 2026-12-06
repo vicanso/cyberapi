@@ -118,10 +118,7 @@ fn bru_get_process_env(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<
 
 fn bru_interpolate(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let text = arg_str(args.get_or_undefined(0), context)?;
-    let rendered = state_rc(context)?
-        .borrow_mut()
-        .interpolate(&text)
-        .map_err(|msg| JsNativeError::error().with_message(msg))?;
+    let rendered = crate::shared::replace_in_with_shared(&text, context)?;
     Ok(JsValue::from(js_string!(rendered.as_str())))
 }
 

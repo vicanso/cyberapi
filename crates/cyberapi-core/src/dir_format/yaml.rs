@@ -48,6 +48,8 @@ pub(crate) struct DirProjectSettings {
     pub pre_request_script: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shared_script: String,
 }
 
 impl DirProjectSettings {
@@ -117,6 +119,8 @@ pub(crate) struct FolderDoc {
     pub pre_request_script: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shared_script: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<ItemId>,
 }
@@ -321,6 +325,7 @@ pub(crate) fn doc_to_folder(collection: &CollectionId, doc: FolderDoc, children:
             source: doc.source,
             pre_request_script: doc.pre_request_script,
             post_response_script: doc.post_response_script,
+            shared_script: doc.shared_script,
         },
         created_at: Default::default(),
         updated_at: Default::default(),
@@ -338,6 +343,7 @@ pub(crate) fn folder_to_doc(folder: &Folder) -> FolderDoc {
         source: folder.settings.source.clone(),
         pre_request_script: normalize_newlines(&folder.settings.pre_request_script),
         post_response_script: normalize_newlines(&folder.settings.post_response_script),
+        shared_script: normalize_newlines(&folder.settings.shared_script),
         order: folder.children.clone(),
     }
 }
@@ -501,5 +507,6 @@ pub(crate) fn assemble_project_settings(
         public_docs: settings.public_docs,
         pre_request_script: settings.pre_request_script,
         post_response_script: settings.post_response_script,
+        shared_script: settings.shared_script,
     }
 }

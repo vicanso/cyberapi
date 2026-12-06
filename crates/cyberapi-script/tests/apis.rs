@@ -19,6 +19,8 @@ fn base_input(phase: ScriptPhase, source: &str) -> ScriptPhaseInput {
             },
             source: source.to_string(),
         }],
+        shared_layers: Vec::new(),
+        template_calls: Vec::new(),
         request: ScriptRequestDraft {
             method: HttpMethod::Post,
             uri: "https://api.example.com/v1/users".into(),

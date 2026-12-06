@@ -371,6 +371,7 @@ pub fn project(text: &str) -> Result<ProjectConfig, ImportError> {
     config.settings.auth = bundle.auth;
     config.settings.pre_request_script = bundle.pre_request_script;
     config.settings.post_response_script = bundle.post_response_script;
+    config.settings.shared_script = bundle.shared_script;
     add_environments(&mut config, &bundle.environment, &bundle.environments);
     Ok(config)
 }

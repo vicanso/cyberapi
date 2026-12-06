@@ -45,6 +45,8 @@ pub struct Inherited {
     pub pre_scripts: Vec<ScriptLayer>,
     /// A5: inherited post-response scripts (`Project -> outermost -> ... -> nearest folder`).
     pub post_scripts: Vec<ScriptLayer>,
+    /// A13: inherited shared ES module scripts (`Project -> outermost -> ... -> nearest folder`).
+    pub shared_scripts: Vec<ScriptLayer>,
 }
 
 impl Inherited {
@@ -122,6 +124,44 @@ impl Inherited {
         }
         seen
     }
+
+    /// A13: all parent scopes contributing pre, post, or shared scripts (used by MCP `get_api`).
+    pub fn all_script_sources(&self) -> Vec<ScriptScope> {
+        let mut seen = Vec::new();
+        for layer in self
+            .pre_scripts
+            .iter()
+            .chain(&self.post_scripts)
+            .chain(&self.shared_scripts)
+        {
+            if !seen.contains(&layer.scope) {
+                seen.push(layer.scope.clone());
+            }
+        }
+        seen
+    }
+
+    /// A13: effective exported helper/template functions across `Project -> outer -> inner folder`.
+    pub fn shared_exports(&self) -> Vec<crate::shared_script::ExportedFunction> {
+        crate::shared_script::effective_exports(&self.shared_scripts)
+    }
+}
+
+/// A13: ordered shared script layers visible inside `folder_id` (`Project -> outer folders -> this folder`).
+pub fn shared_layers_for_folder(tree: &TreeData, folder_id: &ItemId) -> Vec<ScriptLayer> {
+    let mut layers = inherited(tree, folder_id).shared_scripts;
+    if let Some(folder) = tree.folders.iter().find(|f| &f.id == folder_id)
+        && !folder.settings.shared_script.trim().is_empty()
+    {
+        layers.push(ScriptLayer {
+            scope: ScriptScope::Folder {
+                id: folder.id.clone(),
+                name: folder.name.clone(),
+            },
+            source: folder.settings.shared_script.clone(),
+        });
+    }
+    layers
 }
 
 /// The folders `item` — an API or a folder — is in, the nearest first.
@@ -168,6 +208,7 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
         .unwrap_or_else(|| (tree.settings.auth.clone(), AuthSource::Project));
     let mut pre_scripts = Vec::new();
     let mut post_scripts = Vec::new();
+    let mut shared_scripts = Vec::new();
     if !tree.settings.pre_request_script.trim().is_empty() {
         pre_scripts.push(ScriptLayer {
             scope: ScriptScope::Project,
@@ -178,6 +219,12 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
         post_scripts.push(ScriptLayer {
             scope: ScriptScope::Project,
             source: tree.settings.post_response_script.clone(),
+        });
+    }
+    if !tree.settings.shared_script.trim().is_empty() {
+        shared_scripts.push(ScriptLayer {
+            scope: ScriptScope::Project,
+            source: tree.settings.shared_script.clone(),
         });
     }
     for folder in above.iter().rev() {
@@ -199,6 +246,15 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
                 source: folder.settings.post_response_script.clone(),
             });
         }
+        if !folder.settings.shared_script.trim().is_empty() {
+            shared_scripts.push(ScriptLayer {
+                scope: ScriptScope::Folder {
+                    id: folder.id.clone(),
+                    name: folder.name.clone(),
+                },
+                source: folder.settings.shared_script.clone(),
+            });
+        }
     }
     Inherited {
         headers,
@@ -207,6 +263,7 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
         variables,
         pre_scripts,
         post_scripts,
+        shared_scripts,
     }
 }
 
@@ -358,5 +415,45 @@ mod tests {
         let mut tree = sample();
         tree.folders.push(folder("loop", "loop", &["loop", "x"]));
         assert_eq!(folders_above(&tree, &"x".into()).len(), 1);
+    }
+
+    #[test]
+    fn shared_scripts_inherit_outermost_first_and_nearest_folder_overrides() {
+        let mut tree = tree();
+        tree.settings.shared_script =
+            "export function sign(v) { return 'proj:' + v; }\nexport function rootHelper() { return 'r'; }".into();
+        tree.folders
+            .iter_mut()
+            .find(|f| f.id.as_str() == "users")
+            .expect("users")
+            .settings
+            .shared_script = "export function sign(v) { return 'users:' + v; }".into();
+        tree.folders
+            .iter_mut()
+            .find(|f| f.id.as_str() == "profile")
+            .expect("profile")
+            .settings
+            .shared_script = "export function sign(v, k) { return 'profile:' + v + k; }".into();
+
+        let me = inherited(&tree, &"me".into());
+        assert_eq!(me.shared_scripts.len(), 3);
+        assert_eq!(me.shared_scripts[0].scope, ScriptScope::Project);
+        let exports = me.shared_exports();
+        let sign = exports.iter().find(|e| e.name == "sign").expect("sign");
+        assert_eq!(
+            sign.scope,
+            ScriptScope::Folder {
+                id: "profile".into(),
+                name: "profile".into(),
+            }
+        );
+        assert_eq!(sign.params, vec!["v", "k"]);
+        assert!(
+            exports
+                .iter()
+                .any(|e| e.name == "rootHelper" && e.scope == ScriptScope::Project)
+        );
+        assert_eq!(shared_layers_for_folder(&tree, &"profile".into()).len(), 3);
+        assert_eq!(shared_layers_for_folder(&tree, &"users".into()).len(), 2);
     }
 }

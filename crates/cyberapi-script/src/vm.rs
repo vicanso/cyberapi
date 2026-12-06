@@ -32,16 +32,21 @@ pub(crate) fn empty_output(input: ScriptPhaseInput) -> ScriptPhaseOutput {
         mutations: Vec::new(),
         logs: Vec::new(),
         tests: Vec::new(),
+        template_results: Vec::new(),
         error: None,
     }
 }
 
 pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput {
     if input.layers.iter().all(|layer| layer.source.trim().is_empty()) {
-        return empty_output(input);
+        if input.template_calls.is_empty() {
+            return empty_output(input);
+        }
+        return eval_template_calls(input);
     }
 
     let started_at = Instant::now();
+    let shared_layers = input.shared_layers;
     let mut current_draft = input.request;
     let mut current_vars = input.variables;
     let response = input.response;
@@ -83,6 +88,7 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
                     mutations: all_mutations,
                     logs: all_logs,
                     tests: all_tests,
+                    template_results: Vec::new(),
                     error: Some(err),
                 };
             }
@@ -117,7 +123,7 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
             url_params: Vec::new(),
         };
         let state_rc = Rc::new(RefCell::new(state));
-        let eval_res = run_single_layer(&layer, state_rc.clone());
+        let eval_res = run_single_layer(&layer, &shared_layers, state_rc.clone());
 
         let mut finished = state_rc.borrow_mut();
         current_draft = std::mem::take(&mut finished.draft);
@@ -138,6 +144,7 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
                     mutations: all_mutations,
                     logs: all_logs,
                     tests: all_tests,
+                    template_results: Vec::new(),
                     error: Some(err),
                 };
             }
@@ -157,14 +164,19 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
         mutations: all_mutations,
         logs: all_logs,
         tests: all_tests,
+        template_results: Vec::new(),
         error: first_error,
     }
 }
 
-fn run_single_layer(layer: &ScriptLayer, state: Rc<RefCell<LayerState>>) -> Result<(), Box<ScriptError>> {
-    let scope = layer.scope.clone();
+fn build_sandbox_context(
+    scope: &ScriptScope,
+    shared_layers: &[ScriptLayer],
+    state: Rc<RefCell<LayerState>>,
+) -> Result<(Context, Rc<crate::shared::SharedExports>), Box<ScriptError>> {
     let mut context = ContextBuilder::new()
         .host_hooks(Rc::new(SandboxHooks))
+        .module_loader(Rc::new(crate::shared::NoExternalModuleLoader))
         .build()
         .map_err(|err| {
             Box::new(ScriptError {
@@ -184,10 +196,78 @@ fn run_single_layer(layer: &ScriptLayer, state: Rc<RefCell<LayerState>>) -> Resu
         limits.set_stack_size_limit(STACK_SIZE_LIMIT);
     }
 
-    context.insert_data(state);
-    crate::web_globals::install(&mut context).map_err(|e| Box::new(classify_error(&e, &scope, &mut context)))?;
-    crate::pm::install(&mut context).map_err(|e| Box::new(classify_error(&e, &scope, &mut context)))?;
-    crate::bruno::install(&mut context).map_err(|e| Box::new(classify_error(&e, &scope, &mut context)))?;
+    context.insert_data(state.clone());
+    crate::web_globals::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
+    crate::pm::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
+    crate::bruno::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
+
+    let shared = Rc::new(crate::shared::load_shared_layers(shared_layers, &mut context)?);
+    context.insert_data(shared.clone());
+    state.borrow_mut().scope = scope.clone();
+    Ok((context, shared))
+}
+
+fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
+    let started_at = Instant::now();
+    let scope = input
+        .shared_layers
+        .last()
+        .map(|l| l.scope.clone())
+        .unwrap_or(ScriptScope::Project);
+    let mut info = input.info;
+    if info.event_name.is_empty() {
+        info.event_name = ScriptPhase::PreRequest.event_name().to_string();
+    }
+    let state = LayerState {
+        phase: ScriptPhase::PreRequest,
+        scope: scope.clone(),
+        started_at,
+        draft: input.request.clone(),
+        response: None,
+        cached_response_json: None,
+        cookies: input.cookies,
+        variables: input.variables.clone(),
+        info,
+        mutations: Vec::new(),
+        logs: Vec::new(),
+        log_bytes: 0,
+        logs_truncated: false,
+        tests: Vec::new(),
+        tests_truncated: false,
+        replace_counter: 0,
+        urls: Vec::new(),
+        url_params: Vec::new(),
+    };
+    let state_rc = Rc::new(RefCell::new(state));
+    let mut results = Vec::with_capacity(input.template_calls.len());
+    let error = match build_sandbox_context(&scope, &input.shared_layers, state_rc.clone()) {
+        Ok((mut context, shared)) => {
+            for call in &input.template_calls {
+                results.push(crate::shared::call_shared_export(&shared, call, &mut context));
+            }
+            None
+        }
+        Err(err) => Some(*err),
+    };
+    let mut finished = state_rc.borrow_mut();
+    ScriptPhaseOutput {
+        request: input.request,
+        runtime: input.variables.runtime,
+        mutations: Vec::new(),
+        logs: std::mem::take(&mut finished.logs),
+        tests: Vec::new(),
+        template_results: results,
+        error,
+    }
+}
+
+fn run_single_layer(
+    layer: &ScriptLayer,
+    shared_layers: &[ScriptLayer],
+    state: Rc<RefCell<LayerState>>,
+) -> Result<(), Box<ScriptError>> {
+    let scope = layer.scope.clone();
+    let (mut context, _) = build_sandbox_context(&scope, shared_layers, state)?;
 
     context
         .eval(Source::from_bytes(layer.source.as_bytes()))
@@ -195,7 +275,7 @@ fn run_single_layer(layer: &ScriptLayer, state: Rc<RefCell<LayerState>>) -> Resu
         .map_err(|err| Box::new(classify_error(&err, &scope, &mut context)))
 }
 
-fn classify_error(err: &JsError, scope: &ScriptScope, context: &mut Context) -> ScriptError {
+pub(crate) fn classify_error(err: &JsError, scope: &ScriptScope, context: &mut Context) -> ScriptError {
     if let Some(engine) = err.as_engine() {
         return ScriptError {
             kind: ScriptErrorKind::RuntimeLimit,

@@ -358,12 +358,34 @@ pub struct ScriptVariableLayers {
     pub dynamic_vars_seed: u64,
 }
 
+/// A13: one template expression invocation targeting an exported shared-script function.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SharedTemplateCall {
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// A13: outcome returned for a [`SharedTemplateCall`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", content = "value", rename_all = "camelCase")]
+pub enum SharedTemplateOutcome {
+    #[default]
+    Unknown,
+    Value(String),
+    Failed(String),
+}
+
 /// Input payload passed to `ScriptRunner::run_phase` (and serialized to `--script-worker`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScriptPhaseInput {
     pub phase: ScriptPhase,
     pub layers: Vec<ScriptLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_layers: Vec<ScriptLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_calls: Vec<SharedTemplateCall>,
     pub request: ScriptRequestDraft,
     pub response: Option<ScriptResponseView>,
     pub cookies: BTreeMap<String, String>,
@@ -380,6 +402,8 @@ pub struct ScriptPhaseOutput {
     pub mutations: Vec<RuntimeMutation>,
     pub logs: Vec<ScriptLogEntry>,
     pub tests: Vec<ScriptTestResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_results: Vec<SharedTemplateOutcome>,
     pub error: Option<ScriptError>,
 }
 
@@ -394,6 +418,11 @@ pub fn mask_phase_output(output: &mut ScriptPhaseOutput, values: &SecretValues) 
     for test in &mut output.tests {
         if let Some(error) = &mut test.error {
             *error = secrets::mask(error, values);
+        }
+    }
+    for outcome in &mut output.template_results {
+        if let SharedTemplateOutcome::Failed(msg) = outcome {
+            *msg = secrets::mask(msg, values);
         }
     }
     if let Some(error) = &mut output.error {
