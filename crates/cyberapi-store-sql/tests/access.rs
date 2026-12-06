@@ -7,6 +7,7 @@ use cyberapi_core::directory::{MCP_TOKEN_PREFIX, NewMcpToken, TeamPlace};
 use cyberapi_core::model::{HttpRequest, ProjectSettings, VariableCategory};
 use cyberapi_core::prefs::{AppPrefs, ThemeMode, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HttpResponse};
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::{AccountId, CollectionId};
 use cyberapi_store::{AccountEdit, CollectionEdit, Entity, NewCollection, NewVariable, Refusal, Storage, StoreError};
 use cyberapi_store_sql::{Acceptance, NewAccount, OidcBind, SqlStore};
@@ -214,6 +215,57 @@ async fn rules(variable: &str) {
     assert_eq!(
         bob.prefs().workspace(id.clone()).await.expect("prefs"),
         WorkspacePrefs::default()
+    );
+    // A5 / ADR 0003: Viewer reads/writes her own runtime variables; isolated per account, without bumping revision.
+    let rev_before = alice.tree().config(id.clone()).await.expect("config").revision;
+    not_found(dave.prefs().runtime_values(id.clone()).await, Entity::Collection);
+    not_found(
+        dave.prefs()
+            .set_runtime_values(id.clone(), RuntimeValues::default())
+            .await,
+        Entity::Collection,
+    );
+    let mut carol_rt = RuntimeValues::default();
+    carol_rt.0.insert("token".into(), "carol-tok".into());
+    carol
+        .prefs()
+        .set_runtime_values(id.clone(), carol_rt.clone())
+        .await
+        .expect("viewer writes her runtime values");
+    assert_eq!(
+        carol.prefs().runtime_values(id.clone()).await.expect("carol runtime"),
+        carol_rt
+    );
+    assert!(
+        bob.prefs()
+            .runtime_values(id.clone())
+            .await
+            .expect("bob runtime")
+            .is_empty(),
+        "carol's runtime values never leak to bob"
+    );
+    let mut bob_rt = RuntimeValues::default();
+    bob_rt.0.insert("token".into(), "bob-tok".into());
+    bob.prefs()
+        .set_runtime_values(id.clone(), bob_rt.clone())
+        .await
+        .expect("bob writes his runtime values");
+    assert_eq!(
+        carol
+            .prefs()
+            .runtime_values(id.clone())
+            .await
+            .expect("carol stays carol"),
+        carol_rt
+    );
+    assert_eq!(
+        bob.prefs().runtime_values(id.clone()).await.expect("bob runtime"),
+        bob_rt
+    );
+    assert_eq!(
+        alice.tree().config(id.clone()).await.expect("config").revision,
+        rev_before,
+        "runtime values never bump project revision"
     );
     // So are the responses she got: a viewer sends and keeps them, and
     // nobody else sees them.
@@ -489,6 +541,8 @@ async fn rules(variable: &str) {
     // Deleting the project takes every account's state of it.
     alice.collections().delete(id.clone()).await.expect("delete");
     not_found(carol.prefs().workspace(id.clone()).await, Entity::Collection);
+    not_found(carol.prefs().runtime_values(id.clone()).await, Entity::Collection);
+    not_found(bob.prefs().runtime_values(id.clone()).await, Entity::Collection);
     not_found(bob.cookies().list(project_scope).await, Entity::Collection);
     assert_eq!(role(&dave, &id).await, None);
 }

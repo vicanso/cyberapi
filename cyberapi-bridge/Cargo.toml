@@ -17,6 +17,8 @@ base64 = { workspace = true }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 cyberapi-core = { workspace = true }
 cyberapi-http = { workspace = true }
+# A5b: in-process Boa runner executed exclusively inside `--script-worker` children.
+cyberapi-script = { workspace = true }
 # An MCP token's `send_api` sends as the page does (`src/mcp.rs`).
 cyberapi-service = { workspace = true }
 cyberapi-store = { workspace = true }
@@ -44,7 +46,7 @@ serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 # `signal`: stopping on SIGTERM, as a container or a service manager asks.
-tokio = { workspace = true, features = ["signal", "sync"] }
+tokio = { workspace = true, features = ["io-util", "process", "signal", "sync"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip", "compression-zstd", "decompression-gzip", "decompression-zstd", "fs"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }

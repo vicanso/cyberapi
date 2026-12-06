@@ -2264,6 +2264,7 @@ dependencies = [
  "clap",
  "cyberapi-core",
  "cyberapi-http",
+ "cyberapi-script",
  "cyberapi-service",
  "cyberapi-store",
  "cyberapi-store-bridge",

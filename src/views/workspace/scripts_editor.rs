@@ -421,7 +421,9 @@ impl Render for ScriptsEditor {
         };
         let inherited_banner: Option<AnyElement> = (!sources.is_empty()).then(|| {
             let text = t!("scripts.inherited_from", sources = sources.join(" · ")).to_string();
-            h_flex()
+            div()
+                .w_full()
+                .min_w_0()
                 .px_2p5()
                 .py_1p5()
                 .rounded_md()

@@ -17,6 +17,9 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use tracing_subscriber::EnvFilter;
 
+#[global_allocator]
+static ALLOCATOR: cyberapi_bridge::script_worker::CapAllocator = cyberapi_bridge::script_worker::CapAllocator::new();
+
 /// What `--version` and the start say: the release's version or a nightly's
 /// own, with the commit (#54).
 fn version() -> &'static str {
@@ -126,8 +129,18 @@ struct Args {
     public_url: Option<String>,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == cyberapi_bridge::script_worker::WORKER_ARG)
+    {
+        std::process::exit(cyberapi_bridge::script_worker::run_worker_main(&ALLOCATOR));
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    runtime.block_on(serve())
+}
+
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
     let args = Args::parse();

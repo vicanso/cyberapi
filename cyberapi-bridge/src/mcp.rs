@@ -25,9 +25,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use cyberapi_core::directory::McpToken;
 use cyberapi_service::mcp::{
-    INSTRUCTIONS, INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR, Rpc, create_api, execute_send_api, finish, get_api,
-    get_history, get_variables, initialize, list_apis, list_projects, prepare_send_api, rpc_error, tool_list,
-    update_api,
+    INSTRUCTIONS, INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR, Rpc, create_api, execute_send_api_with_scripts,
+    finish, get_api, get_history, get_variables, initialize, list_apis, list_projects, prepare_send_api, rpc_error,
+    tool_list, update_api,
 };
 use cyberapi_store::Storage;
 use cyberapi_store_sql::Account;
@@ -189,7 +189,13 @@ async fn send_api(bridge: &Bridge, account: &Account, storage: &Storage, argumen
         Ok(sending) => sending,
         Err(busy) => return Err(busy.to_string()),
     };
-    execute_send_api(storage, bridge.inner.engine.clone(), prepared).await
+    execute_send_api_with_scripts(
+        storage,
+        bridge.inner.engine.clone(),
+        bridge.inner.scripts.clone(),
+        prepared,
+    )
+    .await
 }
 
 #[cfg(test)]

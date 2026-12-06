@@ -45,6 +45,7 @@ mod mock;
 mod monitor;
 mod notify;
 mod oidc;
+pub mod script_worker;
 pub mod static_files;
 mod throttle;
 
@@ -61,6 +62,7 @@ use axum::routing::{any, get, post};
 use cyberapi_core::directory::{valid_account_name, valid_password};
 use cyberapi_core::version::MODEL;
 use cyberapi_http::{HttpEngine, PreparedRequest, Watch, stop_signal};
+use cyberapi_service::ScriptEngine;
 use cyberapi_store::{Refusal, StoreError};
 use cyberapi_store_bridge::{
     BearerSession, Call, LoginForm, MODEL_HEADER, Reply, SEND_PATH, SEND_STREAM_PATH, STORE_PATH, SendReply,
@@ -129,6 +131,8 @@ struct Inner {
     public_url: Option<String>,
     /// G7: scheduled monitor runner & scheduler service.
     monitors: monitor::MonitorService,
+    /// A5b: isolated subprocess script sandbox (`--script-worker`).
+    scripts: ScriptEngine,
 }
 
 impl Bridge {
@@ -146,7 +150,9 @@ impl Bridge {
     ) -> Self {
         let store = store.with_passwords(Arc::new(auth::Argon2Passwords));
         let in_flight = Arc::new(InFlight::new(max_sends));
-        let monitors = monitor::MonitorService::new(store.clone(), engine.clone(), in_flight.clone(), None);
+        let scripts = ScriptEngine::new(Arc::new(script_worker::SubprocessScriptRunner::new(max_sends)));
+        let monitors =
+            monitor::MonitorService::new(store.clone(), engine.clone(), in_flight.clone(), scripts.clone(), None);
         store.set_monitor_runner(Arc::new(monitors.clone()));
         Self {
             inner: Arc::new(Inner {
@@ -164,8 +170,29 @@ impl Bridge {
                 git_mirror: None,
                 public_url: None,
                 monitors,
+                scripts,
             }),
         }
+    }
+
+    /// A5b: overrides the worker executable path used by tests.
+    #[doc(hidden)]
+    pub fn with_script_worker_exe(mut self, exe: PathBuf, max_sends: usize) -> Result<Self, String> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| "the bridge is already shared".to_string())?;
+        let scripts = ScriptEngine::new(Arc::new(script_worker::SubprocessScriptRunner::with_worker_exe(
+            exe, max_sends,
+        )));
+        let service = monitor::MonitorService::new(
+            inner.store.clone(),
+            inner.engine.clone(),
+            inner.in_flight.clone(),
+            scripts.clone(),
+            inner.public_url.clone(),
+        );
+        inner.store.set_monitor_runner(Arc::new(service.clone()));
+        inner.monitors = service;
+        inner.scripts = scripts;
+        Ok(self)
     }
 
     /// G9: turns on one-way git mirroring of server projects onto a remote
@@ -212,6 +239,7 @@ impl Bridge {
             store.clone(),
             inner.engine.clone(),
             inner.in_flight.clone(),
+            inner.scripts.clone(),
             public_url.clone(),
         );
         store.set_monitor_runner(Arc::new(service.clone()));
@@ -266,6 +294,7 @@ impl Bridge {
                 inner.store.clone(),
                 inner.engine.clone(),
                 inner.in_flight.clone(),
+                inner.scripts.clone(),
                 inner.public_url.clone(),
             );
             inner.store.set_monitor_runner(Arc::new(service.clone()));

@@ -580,7 +580,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 ### 第 3 批
 
-#### A5 前置 / 后置脚本
+#### A5 前置 / 后置脚本（**已完成**）
 
 先写设计文档 `docs/scripts-design.md`，交维护者确认后再写代码。设计文档至少要写清：逐个列出支持的 `pm.*` / `bru.*` 成员；沙箱限制怎样实现（A5-spike 的结论）；数据模型字段；各端在哪里执行；console 面板；脚本出错时怎样表现；网页版体积的变化。
 
@@ -602,11 +602,13 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - M3 的改动：能按模式转成断言和提取的照旧转（声明式优先）；转不了的不再追加到接口说明，而是原样导入为脚本；导入报告只列仍然用不了的调用（如 `pm.sendRequest`、`require`）。以前导入时已追加到说明里的代码块不做迁移。
   - 数据模型 +1。导出到 Postman 时把脚本写回 `event`；OpenAPI、HAR、`.http` 不导出脚本；B12 目录格式带上脚本；MCP 读接口时给出脚本文本，允许修改时可以写脚本。
 - 文档：`docs/FEATURES*.md`、`docs/CHECKS*.md`、`docs/IMPORT*.md`（M3 的变化），两种语言都要改。
+- 实现摘要（commit `ba70a25`）：按已确认设计 [`docs/scripts-design.md`](./scripts-design.md) 将 `MODEL` 升至 `28`，新增 L1 纯计算沙箱 `crates/cyberapi-script`（`boa_engine 0.22.0`、`ThreadedScriptRunner` 1,000 ms OS 线程超时 + `WasmScriptRunner`、`pm.*` / `bru.*` / `CryptoJS` + `require('crypto-js')` / `URL` / `atob`/`btoa` / Chai `expect`），新增 `PrefStore::{runtime_values, set_runtime_values}`（Turso 主密钥加密 / SqlStore 按账号与项目作用域隔离并允许 Viewer 读写 / BridgeStore 转发）并移除 `WorkspaceState::hydrate_extractions`，接入 `send_detailed`、运行器、压测（仅前置只读快照）、`cyberapi-cli`、Postman / B12 / G8 与 M3 导入导出改造，以及 `Scripts` 标签页、项目/目录设置脚本编辑、`Console` 面板、前置错误卡片、合并测试统计与变量弹窗运行时变量显隐/单条删除/清空；桌面/Wasm/CLI/Service 检查通过，发布包 `.wasm.zst` 为 `8,885,765` B（预算 `9,646,899` B）。
 
-#### A5b 监控与 MCP 执行脚本
+#### A5b 监控与 MCP 执行脚本（**已完成**）
 
 - 已定：bridge 用同一个沙箱执行监控和 MCP `send_api` 的前置、后置脚本，限时间、限内存。脚本在 bridge 上同样读不到本机的环境变量和文件，沙箱本来就没有这些接口。
 - 默认：监控里脚本写的变量进那次运行自己的运行时层（见 G7）；MCP 发送时进调用者的会话级运行时变量，与手动发送一致。
+- 实现摘要：新增 `cyberapi-bridge/src/script_worker.rs`（`CapAllocator<System>` 64 MiB 硬堆上限、`--script-worker` 早期自举入口、`SubprocessScriptRunner` 清空环境变量 `.env_clear()` + 1,000 ms `SIGKILL` 超时 + 2 MiB 响应体截断与并发信号量），接入 `cyberapi-bridge/src/monitor.rs` 与 `mcp.rs`（`execute_send_api_with_scripts`），补充 `access.rs` 查看者运行时变量权限/隔离/不升修订号与删库清理测试以及 `cyberapi-bridge/tests/scripts.rs`（超时强杀、64 MiB OOM、环境变量与主机 API 隔离、大响应体省略、监控多步流转 + `CheckKind::ScriptTest` 告警、MCP `/v1/mcp` 持久化），同步更新 `docs/DEPLOY*.md`。
 
 ### 第 4 批
 

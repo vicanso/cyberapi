@@ -18,7 +18,7 @@ use cyberapi_core::template::{Answers, NoEnv, NoFiles};
 use cyberapi_core::tree::Tree;
 use cyberapi_core::{CollectionId, Timestamp, inherit, version};
 use cyberapi_http::HttpEngine;
-use cyberapi_service::{RunStep, Sender, SleepFn, StepResult, Tokens, run_with_options};
+use cyberapi_service::{RunStep, ScriptEngine, Sender, SleepFn, StepResult, Tokens, run_with_options};
 use cyberapi_store::{MemoryStore, NewCollection, Refusal, StoreError, StoreFuture};
 use cyberapi_store_sql::{ClaimedMonitor, LeaderKey, MonitorRunner, ProjectSyncEvent, SqlStore, parse_monitor_key};
 use std::path::PathBuf;
@@ -71,6 +71,7 @@ pub(crate) struct MonitorService {
     store: SqlStore,
     engine: Arc<dyn HttpEngine>,
     in_flight: Arc<InFlight>,
+    scripts: ScriptEngine,
     public_url: Option<String>,
     pending_notifications: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
@@ -80,12 +81,14 @@ impl MonitorService {
         store: SqlStore,
         engine: Arc<dyn HttpEngine>,
         in_flight: Arc<InFlight>,
+        scripts: ScriptEngine,
         public_url: Option<String>,
     ) -> Self {
         Self {
             store,
             engine,
             in_flight,
+            scripts,
             public_url,
             pending_notifications: Arc::new(Mutex::new(Vec::new())),
         }
@@ -271,7 +274,7 @@ async fn run_claimed(
         secrets: secrets.clone(),
         runtime: Vec::new(),
         cookie_scope: CookieScope::Shared,
-        scripts: Default::default(),
+        scripts: service.scripts.clone(),
     };
 
     let options = RunOptions {
