@@ -593,6 +593,10 @@ pub struct WorkspacePrefs {
     /// opting in again (Q-1).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub auto_sync_sources: BTreeMap<String, u32>,
+    /// R19: when true, requests in this project use this project's own cookie
+    /// jar instead of the shared jar across projects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated_cookies: bool,
 }
 
 /// The request editor's tabs (F4.12).
@@ -1198,7 +1202,17 @@ mod tests {
         };
         let json = serde_json::to_string(&prefs).expect("serialize");
         assert!(json.contains("autoSyncSources"), "{json}");
+        assert!(!json.contains("isolatedCookies"), "{json}");
         let back: WorkspacePrefs = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, prefs);
+
+        let isolated = WorkspacePrefs {
+            isolated_cookies: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&isolated).expect("serialize");
+        assert!(json.contains("\"isolatedCookies\":true"), "{json}");
+        let back: WorkspacePrefs = serde_json::from_str(&json).expect("deserialize");
+        assert!(back.isolated_cookies);
     }
 }

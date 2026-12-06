@@ -259,7 +259,11 @@ fn import_legacy_cookies(storage: &Storage, dir: &std::path::Path) {
     };
     let cookies = cyberapi_core::cookie::parse_legacy_jar(&text);
     let count = cookies.len();
-    match pollster::block_on(storage.cookies().put(cookies)) {
+    match pollster::block_on(
+        storage
+            .cookies()
+            .put(cyberapi_core::cookie::CookieScope::Shared, cookies),
+    ) {
         Ok(()) => {
             info!(count, "imported the Tauri app's cookies");
             if let Err(e) = std::fs::rename(&file, dir.join("legacy-cookies.imported.json")) {

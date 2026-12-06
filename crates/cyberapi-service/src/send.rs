@@ -19,7 +19,7 @@ use crate::oauth::{self, Signed, Tokens};
 use cyberapi_core::Timestamp;
 use cyberapi_core::certificates;
 use cyberapi_core::code::CodeTarget;
-use cyberapi_core::cookie::{cookie_header, parse_set_cookie};
+use cyberapi_core::cookie::{CookieScope, cookie_header, parse_set_cookie};
 use cyberapi_core::digest::{self, Unanswered as DigestUnanswered};
 use cyberapi_core::environments;
 use cyberapi_core::graphql::GraphQlBody;
@@ -114,6 +114,8 @@ pub struct Sender {
     /// project (below a run's pass values, above path/folder/env/shared).
     /// Never persisted or synced.
     pub runtime: cyberapi_core::run::Values,
+    /// R19: which cookie jar (`Shared` or `Project(id)`) this send reads and writes.
+    pub cookie_scope: CookieScope,
 }
 
 impl Sender {
@@ -677,7 +679,7 @@ pub(crate) async fn keep_cookies(sender: &Sender, exchange: &Exchange, sent_to: 
         .filter_map(|(_, value)| parse_set_cookie(value, &url, now()))
         .collect();
     if !cookies.is_empty()
-        && let Err(error) = sender.storage.cookies().put(cookies).await
+        && let Err(error) = sender.storage.cookies().put(sender.cookie_scope.clone(), cookies).await
     {
         warn!(%error, "the response's cookies could not be kept");
     }
@@ -691,7 +693,7 @@ pub(crate) async fn add_cookies(sender: &Sender, prepared: &mut PreparedRequest)
     let jar = sender
         .storage
         .cookies()
-        .list()
+        .list(sender.cookie_scope.clone())
         .await
         .map_err(|source| SendFailure::Store { source })?;
     if let Some(cookie) = cookie_header(&jar, &url, now()) {
@@ -1037,6 +1039,7 @@ mod tests {
             tokens: Default::default(),
             secrets: Default::default(),
             runtime: Vec::new(),
+            cookie_scope: CookieScope::Shared,
         };
         Setup {
             storage,
@@ -2240,7 +2243,7 @@ mod tests {
             .expect("sent")
         };
         send_one(request("https://api.test/login", vec![]));
-        let jar = pollster::block_on(setup.storage.cookies().list()).expect("cookies");
+        let jar = pollster::block_on(setup.storage.cookies().list(CookieScope::Shared)).expect("cookies");
         assert_eq!(jar.len(), 1, "a cookie for another site is not kept: {jar:?}");
         assert_eq!((jar[0].name.as_str(), jar[0].domain.as_str()), ("sid", "api.test"));
 
@@ -2264,6 +2267,52 @@ mod tests {
         let kept =
             pollster::block_on(setup.storage.history().list(setup.collection.clone(), api.clone())).expect("history");
         assert!(kept.iter().all(|response| response.sent.is_some()));
+
+        // R19: isolated project scope keeps cookies out of the shared jar.
+        let project_sender = Sender {
+            cookie_scope: CookieScope::Project(setup.collection.clone()),
+            ..setup.sender.clone()
+        };
+        let isolated_login = setup_request_exchange(
+            &project_sender,
+            &setup.collection,
+            &api,
+            request("https://isolated.test/login", vec![]),
+        );
+        assert_eq!(isolated_login.status, Some(200));
+        assert!(
+            pollster::block_on(setup.storage.cookies().list(CookieScope::Shared))
+                .expect("shared cookies")
+                .iter()
+                .all(|c| c.domain != "isolated.test")
+        );
+        assert_eq!(
+            pollster::block_on(
+                setup
+                    .storage
+                    .cookies()
+                    .list(CookieScope::Project(setup.collection.clone()))
+            )
+            .expect("project cookies")
+            .len(),
+            1
+        );
+    }
+
+    fn setup_request_exchange(
+        sender: &Sender,
+        collection: &cyberapi_core::CollectionId,
+        api: &ItemId,
+        request: HttpRequest,
+    ) -> HttpResponse {
+        pollster::block_on(send(
+            sender.clone(),
+            collection.clone(),
+            api.clone(),
+            request,
+            Answers::default(),
+        ))
+        .expect("sent")
     }
 
     fn redirect(to: &str, cookie: Option<&str>) -> Exchange {
@@ -2572,10 +2621,13 @@ mod tests {
     fn each_hop_gets_the_jars_cookies_for_where_it_goes() {
         let mut setup = setup(ok(200, "{}"));
         setup.sender.sending.follow_redirects = true;
-        pollster::block_on(setup.storage.cookies().put(vec![
-            parse_set_cookie("a=1", &url::Url::parse("https://a.test/").expect("url"), now()).expect("cookie"),
-            parse_set_cookie("b=2", &url::Url::parse("https://b.test/").expect("url"), now()).expect("cookie"),
-        ]))
+        pollster::block_on(setup.storage.cookies().put(
+            CookieScope::Shared,
+            vec![
+                parse_set_cookie("a=1", &url::Url::parse("https://a.test/").expect("url"), now()).expect("cookie"),
+                parse_set_cookie("b=2", &url::Url::parse("https://b.test/").expect("url"), now()).expect("cookie"),
+            ],
+        ))
         .expect("cookies");
         route(&setup, "https://a.test/", redirect("https://b.test/", None));
         route(&setup, "https://a.test/mine", redirect("/", None));
@@ -2619,7 +2671,7 @@ mod tests {
         assert_eq!(sent[0].header("user-agent"), Some("CyberAPI/test"));
         assert_eq!(sent[0].header("cookie"), None);
         assert!(
-            pollster::block_on(setup.storage.cookies().list())
+            pollster::block_on(setup.storage.cookies().list(CookieScope::Shared))
                 .expect("cookies")
                 .is_empty()
         );

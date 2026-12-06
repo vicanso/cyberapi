@@ -299,6 +299,7 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         tokens: Default::default(),
         secrets: Default::default(),
         runtime: Vec::new(),
+        cookie_scope: Default::default(),
     };
     let places: HashMap<ItemId, report::Place> = steps
         .iter()

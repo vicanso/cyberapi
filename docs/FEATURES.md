@@ -105,7 +105,7 @@ An API's Docs tab says what it is for, lists its fields — path, query and head
 
 ## Cookies
 
-Saved from each response and sent with the requests they match, across every project. Search, add, edit, delete or clear them.
+Saved from each response and sent with the requests they match, shared across every project by default, or isolated to the current project from **Cookies**. Search, add, edit, delete or clear them (toggling isolation off returns to the shared jar while keeping this project's cookies intact).
 
 ## Import, export and code
 

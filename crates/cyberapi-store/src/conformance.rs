@@ -12,7 +12,7 @@ use crate::{
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::auth::{Auth, KeyPlace};
 use cyberapi_core::collection::SortOrder;
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::import::ImportItem;
 use cyberapi_core::model::{
     ApiCategory, ApiSetting, Collection, ContentType, Folder, FolderSettings, HttpMethod, HttpRequest, KvParam,
@@ -340,6 +340,22 @@ async fn deleting_a_collection_takes_its_content(storage: &Storage, probe: &dyn 
         })
         .await
         .expect("a variable in it");
+    storage
+        .cookies()
+        .put(
+            CookieScope::Project(doomed.id.clone()),
+            vec![cookie("isolated", "1", "doomed.test", "/")],
+        )
+        .await
+        .expect("put doomed project cookie");
+    storage
+        .cookies()
+        .put(
+            CookieScope::Project(kept.id.clone()),
+            vec![cookie("isolated", "2", "kept.test", "/")],
+        )
+        .await
+        .expect("put kept project cookie");
     let kept_rows = probe.rows_of(kept.id.clone()).await.expect("probe");
     // The project row, the folder, the API, the variable, the workspace
     // state, the response, the project's settings — and the top-level order
@@ -367,6 +383,23 @@ async fn deleting_a_collection_takes_its_content(storage: &Storage, probe: &dyn 
         Entity::Collection,
     );
     not_found(storage.prefs().workspace(doomed.id.clone()).await, Entity::Collection);
+    not_found(
+        storage.cookies().list(CookieScope::Project(doomed.id.clone())).await,
+        Entity::Collection,
+    );
+    assert_eq!(
+        storage
+            .cookies()
+            .list(CookieScope::Project(kept.id.clone()))
+            .await
+            .expect("kept cookies"),
+        [cookie("isolated", "2", "kept.test", "/")]
+    );
+    storage
+        .cookies()
+        .clear(CookieScope::Project(kept.id.clone()))
+        .await
+        .expect("clear kept project cookie");
     not_found(
         storage.history().list(doomed.id.clone(), login.item.id.clone()).await,
         Entity::Collection,
@@ -1476,6 +1509,7 @@ async fn workspace_prefs_are_per_collection(storage: &Storage) {
         // B10: opted-in read-only and auto-sync source URLs.
         auto_fetch_sources: vec!["https://api.test/openapi.json".into()],
         auto_sync_sources: [("https://api.test/sync.json".into(), 30)].into_iter().collect(),
+        isolated_cookies: true,
     };
     storage
         .prefs()
@@ -1849,11 +1883,12 @@ fn cookie(name: &str, value: &str, domain: &str, path: &str) -> Cookie {
     }
 }
 
-/// M9: kept by domain, path and name, listed by name; a newer cookie
-/// replaces its namesake, an expired one removes it.
+/// M9 / R19: kept by scope + domain + path + name, listed by name; a newer
+/// cookie replaces its namesake in the same scope, an expired one removes it,
+/// and shared vs per-project scopes stay isolated from each other.
 async fn cookies_are_kept_by_key(storage: &Storage) {
     let cookies = storage.cookies();
-    cookies.clear().await.expect("clear");
+    cookies.clear(CookieScope::Shared).await.expect("clear");
     let lasting = Cookie {
         expires: Some(cyberapi_core::Timestamp::parse_lenient("2099-01-02T03:04:05Z")),
         secure: true,
@@ -1862,15 +1897,18 @@ async fn cookies_are_kept_by_key(storage: &Storage) {
         ..cookie("x", "3", "other.test", "/")
     };
     cookies
-        .put(vec![
-            cookie("sid", "2", "example.com", "/v1"),
-            lasting.clone(),
-            cookie("sid", "1", "example.com", "/"),
-        ])
+        .put(
+            CookieScope::Shared,
+            vec![
+                cookie("sid", "2", "example.com", "/v1"),
+                lasting.clone(),
+                cookie("sid", "1", "example.com", "/"),
+            ],
+        )
         .await
         .expect("put");
     assert_eq!(
-        cookies.list().await.expect("list"),
+        cookies.list(CookieScope::Shared).await.expect("list"),
         [
             cookie("sid", "1", "example.com", "/"),
             cookie("sid", "2", "example.com", "/v1"),
@@ -1884,29 +1922,88 @@ async fn cookies_are_kept_by_key(storage: &Storage) {
         ..cookie("sid", "", "example.com", "/v1")
     };
     cookies
-        .put(vec![cookie("sid", "9", "example.com", "/"), expired])
+        .put(
+            CookieScope::Shared,
+            vec![cookie("sid", "9", "example.com", "/"), expired],
+        )
         .await
         .expect("put");
     assert_eq!(
-        cookies.list().await.expect("list"),
+        cookies.list(CookieScope::Shared).await.expect("list"),
         [cookie("sid", "9", "example.com", "/"), lasting.clone()],
         "replaced, and removed by an expired one"
     );
 
+    // R19: project scopes stay isolated from the shared jar and from each other.
+    let first = new_collection(storage, "jar-first").await;
+    let second = new_collection(storage, "jar-second").await;
+    let scope_one = CookieScope::Project(first.id.clone());
+    let scope_two = CookieScope::Project(second.id.clone());
     cookies
-        .delete("other.test".into(), "/".into(), "x".into())
+        .put(scope_one.clone(), vec![cookie("sid", "proj-1", "example.com", "/")])
+        .await
+        .expect("put project 1");
+    cookies
+        .put(scope_two.clone(), vec![cookie("sid", "proj-2", "example.com", "/")])
+        .await
+        .expect("put project 2");
+    assert_eq!(
+        cookies.list(CookieScope::Shared).await.expect("shared intact"),
+        [cookie("sid", "9", "example.com", "/"), lasting.clone()]
+    );
+    assert_eq!(
+        cookies.list(scope_one.clone()).await.expect("project 1"),
+        [cookie("sid", "proj-1", "example.com", "/")]
+    );
+    assert_eq!(
+        cookies.list(scope_two.clone()).await.expect("project 2"),
+        [cookie("sid", "proj-2", "example.com", "/")]
+    );
+    cookies
+        .delete(scope_one.clone(), "example.com".into(), "/".into(), "sid".into())
+        .await
+        .expect("delete project 1");
+    assert!(
+        cookies
+            .list(scope_one.clone())
+            .await
+            .expect("empty project 1")
+            .is_empty()
+    );
+    assert_eq!(
+        cookies.list(scope_two.clone()).await.expect("project 2 intact"),
+        [cookie("sid", "proj-2", "example.com", "/")]
+    );
+    assert_eq!(
+        cookies.list(CookieScope::Shared).await.expect("shared still intact"),
+        [cookie("sid", "9", "example.com", "/"), lasting.clone()]
+    );
+    cookies.clear(scope_two.clone()).await.expect("clear project 2");
+    assert!(cookies.list(scope_two).await.expect("cleared project 2").is_empty());
+    assert_eq!(
+        cookies
+            .list(CookieScope::Shared)
+            .await
+            .expect("shared unaffected by clear"),
+        [cookie("sid", "9", "example.com", "/"), lasting.clone()]
+    );
+
+    cookies
+        .delete(CookieScope::Shared, "other.test".into(), "/".into(), "x".into())
         .await
         .expect("delete");
     cookies
-        .delete("nowhere.test".into(), "/".into(), "x".into())
+        .delete(CookieScope::Shared, "nowhere.test".into(), "/".into(), "x".into())
         .await
         .expect("deleting what is not kept");
     assert_eq!(
-        cookies.list().await.expect("list"),
+        cookies.list(CookieScope::Shared).await.expect("list"),
         [cookie("sid", "9", "example.com", "/")]
     );
-    cookies.clear().await.expect("clear");
-    assert!(cookies.list().await.expect("list").is_empty());
+    cookies.clear(CookieScope::Shared).await.expect("clear");
+    assert!(cookies.list(CookieScope::Shared).await.expect("list").is_empty());
+    storage.collections().delete(first.id).await.expect("cleanup first");
+    storage.collections().delete(second.id).await.expect("cleanup second");
 }
 
 fn bundle() -> Vec<ImportItem> {

@@ -411,21 +411,22 @@ pub const RESPONSES_TRIM: &str =
 pub const RESPONSES_CLEAR: &str = "DELETE FROM responses WHERE account = $1 AND collection = $2 AND api = $3";
 pub const RESPONSES_CLEAR_ALL: &str = "DELETE FROM responses WHERE account = $1";
 
-// Each account's cookie jar.
-pub const COOKIES_OF: &str = "SELECT doc FROM cookies WHERE account = $1";
+// Each account's cookie jar (R19: shared or scoped to a single collection).
+pub const COOKIES_OF: &str = "SELECT doc FROM cookies WHERE account = $1 AND collection = $2";
 pub const COOKIE_UPSERT: Pair = Pair {
-    pg: "INSERT INTO cookies (account, ckey, doc) VALUES ($1, $2, $3) \
-         ON CONFLICT (account, ckey) DO UPDATE SET doc = EXCLUDED.doc",
-    my: "INSERT INTO cookies (account, ckey, doc) VALUES (?, ?, ?) AS new \
+    pg: "INSERT INTO cookies (account, collection, ckey, doc) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (account, collection, ckey) DO UPDATE SET doc = EXCLUDED.doc",
+    my: "INSERT INTO cookies (account, collection, ckey, doc) VALUES (?, ?, ?, ?) AS new \
          ON DUPLICATE KEY UPDATE doc = new.doc",
 };
-pub const COOKIE_DELETE: &str = "DELETE FROM cookies WHERE account = $1 AND ckey = $2";
-pub const COOKIES_CLEAR: &str = "DELETE FROM cookies WHERE account = $1";
+pub const COOKIE_DELETE: &str = "DELETE FROM cookies WHERE account = $1 AND collection = $2 AND ckey = $3";
+pub const COOKIES_CLEAR: &str = "DELETE FROM cookies WHERE account = $1 AND collection = $2";
+pub const COOKIES_DELETE_COLLECTION: &str = "DELETE FROM cookies WHERE collection = $1";
 
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
-pub const PROBE_COUNTS: [&str; 12] = [
+pub const PROBE_COUNTS: [&str; 13] = [
     "SELECT COUNT(*) FROM collections WHERE id = $1",
     "SELECT COUNT(*) FROM folders WHERE collection = $1",
     "SELECT COUNT(*) FROM apis WHERE collection = $1",
@@ -433,6 +434,7 @@ pub const PROBE_COUNTS: [&str; 12] = [
     "SELECT COUNT(*) FROM top_orders WHERE collection = $1",
     "SELECT COUNT(*) FROM collection_grants WHERE collection = $1",
     "SELECT COUNT(*) FROM responses WHERE collection = $1",
+    "SELECT COUNT(*) FROM cookies WHERE collection = $1",
     "SELECT COUNT(*) FROM folder_settings WHERE collection = $1",
     "SELECT COUNT(*) FROM project_settings WHERE collection = $1",
     "SELECT COUNT(*) FROM environments WHERE collection = $1",
@@ -565,6 +567,7 @@ mod tests {
         COOKIES_OF,
         COOKIE_DELETE,
         COOKIES_CLEAR,
+        COOKIES_DELETE_COLLECTION,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {
@@ -600,6 +603,7 @@ mod tests {
             FOLDER_SETTINGS_UPSERT,
             PROJECT_SETTINGS_UPSERT,
             API_HEADS,
+            COOKIE_UPSERT,
         ] {
             assert_eq!(placeholders(pair.pg).len(), pair.my.matches('?').count(), "{}", pair.pg);
         }

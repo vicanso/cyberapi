@@ -10,6 +10,7 @@ use crate::Sender;
 use cyberapi_core::EnvironmentId;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::auth::{Auth, KeyPlace};
+use cyberapi_core::cookie::CookieScope;
 use cyberapi_core::directory::Team;
 use cyberapi_core::graphql::GraphQlBody;
 use cyberapi_core::grpc::GrpcBody;
@@ -765,6 +766,16 @@ pub async fn execute_send_api(
         environment,
     } = prepared;
     let prefs = storage.prefs().app().await.unwrap_or_default();
+    let ws_prefs = storage
+        .prefs()
+        .workspace(collection.id.clone())
+        .await
+        .unwrap_or_default();
+    let cookie_scope = if ws_prefs.isolated_cookies {
+        CookieScope::Project(collection.id.clone())
+    } else {
+        CookieScope::Shared
+    };
     let sender = Sender {
         storage: storage.clone(),
         engine,
@@ -788,6 +799,7 @@ pub async fn execute_send_api(
             .unwrap_or_default()
             .of(&settings.secret_variables),
         runtime: Vec::new(),
+        cookie_scope,
     };
     let assertions = api.request.assertions.clone();
     let examples = api.request.examples.clone();
@@ -1267,7 +1279,85 @@ mod tests {
             .await;
             let local_write_text = local_write_reply.unwrap_or_default();
             assert!(local_write_text.contains("\"isError\":false"), "{local_write_text}");
-            assert_eq!(touched.lock().expect("lock").as_slice(), &[local_proj.id]);
+            assert_eq!(
+                touched.lock().expect("lock").as_slice(),
+                std::slice::from_ref(&local_proj.id)
+            );
+
+            // R19: MCP sends follow workspace `isolated_cookies` setting.
+            storage
+                .prefs()
+                .set_workspace(
+                    local_proj.id.clone(),
+                    cyberapi_core::prefs::WorkspacePrefs {
+                        isolated_cookies: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("set isolated_cookies");
+            storage
+                .cookies()
+                .put(
+                    CookieScope::Shared,
+                    vec![cyberapi_core::cookie::Cookie {
+                        name: "jar".into(),
+                        value: "shared".into(),
+                        domain: "example.com".into(),
+                        path: "/".into(),
+                        ..Default::default()
+                    }],
+                )
+                .await
+                .expect("shared cookie");
+            storage
+                .cookies()
+                .put(
+                    CookieScope::Project(local_proj.id.clone()),
+                    vec![cyberapi_core::cookie::Cookie {
+                        name: "jar".into(),
+                        value: "isolated".into(),
+                        domain: "example.com".into(),
+                        path: "/".into(),
+                        ..Default::default()
+                    }],
+                )
+                .await
+                .expect("project cookie");
+            let rec = Arc::new(CookieRecordingEngine::default());
+            let rec_dyn: Arc<dyn HttpEngine> = rec.clone();
+            let (_, send_reply) = handle_local_with_context(
+                &storage,
+                &rec_dyn,
+                &ctx,
+                true,
+                true,
+                br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_api","arguments":{"project":"LocalProj","api":"Ping"}}}"#,
+            )
+            .await;
+            let send_text = send_reply.unwrap_or_default();
+            assert!(send_text.contains("\"isError\":false"), "{send_text}");
+            let asked = rec.asked.lock().expect("asked");
+            assert_eq!(asked.last().and_then(|req| req.header("cookie")), Some("jar=isolated"));
         });
+    }
+
+    #[derive(Default)]
+    struct CookieRecordingEngine {
+        asked: std::sync::Mutex<Vec<PreparedRequest>>,
+    }
+
+    impl HttpEngine for CookieRecordingEngine {
+        fn send(&self, request: PreparedRequest) -> SendFuture {
+            self.asked.lock().expect("asked").push(request);
+            Box::pin(async {
+                Ok(cyberapi_core::response::Exchange {
+                    status: 200,
+                    body: b"ok".to_vec(),
+                    body_size: 2,
+                    ..Default::default()
+                })
+            })
+        }
     }
 }

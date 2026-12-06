@@ -8,12 +8,52 @@
 //! deleted, as an API client's cookie jar usually is, rather than until the
 //! app restarts.
 
-use crate::Timestamp;
+use crate::{CollectionId, Timestamp};
 use jiff::SignedDuration;
 use jiff::civil::DateTime;
 use jiff::tz::Offset;
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+/// R19: which cookie jar a request or dialog reads and writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CookieScope {
+    /// The reader's shared jar across projects (default).
+    #[default]
+    Shared,
+    /// Isolated to a single project.
+    Project(CollectionId),
+}
+
+impl CookieScope {
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared)
+    }
+
+    pub fn project(&self) -> Option<&CollectionId> {
+        match self {
+            Self::Shared => None,
+            Self::Project(id) => Some(id),
+        }
+    }
+
+    pub fn collection_str(&self) -> &str {
+        match self {
+            Self::Shared => "",
+            Self::Project(id) => id.as_str(),
+        }
+    }
+
+    pub fn from_collection_str(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Self::Shared
+        } else {
+            Self::Project(CollectionId::new(trimmed))
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -373,5 +413,20 @@ not json
                 },
             ]
         );
+    }
+
+    #[test]
+    fn cookie_scope_helpers_round_trip_collection_strings() {
+        assert!(CookieScope::Shared.is_shared());
+        assert_eq!(CookieScope::Shared.project(), None);
+        assert_eq!(CookieScope::Shared.collection_str(), "");
+        assert_eq!(CookieScope::from_collection_str(""), CookieScope::Shared);
+        assert_eq!(CookieScope::from_collection_str("   "), CookieScope::Shared);
+
+        let project = CookieScope::Project("01JPROJECT".into());
+        assert!(!project.is_shared());
+        assert_eq!(project.project().map(CollectionId::as_str), Some("01JPROJECT"));
+        assert_eq!(project.collection_str(), "01JPROJECT");
+        assert_eq!(CookieScope::from_collection_str("01JPROJECT"), project);
     }
 }

@@ -24,7 +24,7 @@
 //! exchange.
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
     AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
 };
@@ -315,15 +315,25 @@ pub enum Call {
         id: String,
     },
     CookiesList,
+    CookiesListProject {
+        collection: CollectionId,
+    },
     CookiesPut {
+        #[serde(default, skip_serializing_if = "CookieScope::is_shared")]
+        scope: CookieScope,
         cookies: Vec<Cookie>,
     },
     CookiesDelete {
+        #[serde(default, skip_serializing_if = "CookieScope::is_shared")]
+        scope: CookieScope,
         domain: String,
         path: String,
         name: String,
     },
     CookiesClear,
+    CookiesClearProject {
+        collection: CollectionId,
+    },
     DirectoryMe,
     DirectoryAccounts,
     DirectoryCreateTeam {
@@ -441,9 +451,11 @@ impl Call {
             | Self::VersionsList { .. }
             | Self::VersionsGet { .. }
             | Self::CookiesList
+            | Self::CookiesListProject { .. }
             | Self::CookiesPut { .. }
             | Self::CookiesDelete { .. }
             | Self::CookiesClear
+            | Self::CookiesClearProject { .. }
             | Self::DirectoryMe
             | Self::DirectoryAccounts
             | Self::DirectoryCreateTeam { .. }
@@ -586,10 +598,17 @@ pub async fn dispatch(
         Call::HistoryRecent { collection, limit } => reply(history.recent(collection, limit.min(RECENT_LIMIT)).await),
         Call::HistoryClear { collection, api } => reply(history.clear(collection, api).await),
         Call::HistoryClearAll => reply(history.clear_all().await),
-        Call::CookiesList => reply(cookies.list().await),
-        Call::CookiesPut { cookies: put } => reply(cookies.put(put).await),
-        Call::CookiesDelete { domain, path, name } => reply(cookies.delete(domain, path, name).await),
-        Call::CookiesClear => reply(cookies.clear().await),
+        Call::CookiesList => reply(cookies.list(CookieScope::Shared).await),
+        Call::CookiesListProject { collection } => reply(cookies.list(CookieScope::Project(collection)).await),
+        Call::CookiesPut { scope, cookies: put } => reply(cookies.put(scope, put).await),
+        Call::CookiesDelete {
+            scope,
+            domain,
+            path,
+            name,
+        } => reply(cookies.delete(scope, domain, path, name).await),
+        Call::CookiesClear => reply(cookies.clear(CookieScope::Shared).await),
+        Call::CookiesClearProject { collection } => reply(cookies.clear(CookieScope::Project(collection)).await),
         Call::VersionsList { collection } => reply(versions.versions(collection).await),
         Call::VersionsGet { collection, id } => reply(versions.version(collection, id).await),
         Call::DirectoryMe => reply(directory.me().await),
@@ -1021,17 +1040,30 @@ impl VersionStore for BridgeStore {
 }
 
 impl CookieStore for BridgeStore {
-    fn list(&self) -> StoreFuture<Vec<Cookie>> {
-        self.call(Call::CookiesList)
+    fn list(&self, scope: CookieScope) -> StoreFuture<Vec<Cookie>> {
+        let call = match scope {
+            CookieScope::Shared => Call::CookiesList,
+            CookieScope::Project(collection) => Call::CookiesListProject { collection },
+        };
+        self.call(call)
     }
-    fn put(&self, cookies: Vec<Cookie>) -> StoreFuture<()> {
-        self.call(Call::CookiesPut { cookies })
+    fn put(&self, scope: CookieScope, cookies: Vec<Cookie>) -> StoreFuture<()> {
+        self.call(Call::CookiesPut { scope, cookies })
     }
-    fn delete(&self, domain: String, path: String, name: String) -> StoreFuture<()> {
-        self.call(Call::CookiesDelete { domain, path, name })
+    fn delete(&self, scope: CookieScope, domain: String, path: String, name: String) -> StoreFuture<()> {
+        self.call(Call::CookiesDelete {
+            scope,
+            domain,
+            path,
+            name,
+        })
     }
-    fn clear(&self) -> StoreFuture<()> {
-        self.call(Call::CookiesClear)
+    fn clear(&self, scope: CookieScope) -> StoreFuture<()> {
+        let call = match scope {
+            CookieScope::Shared => Call::CookiesClear,
+            CookieScope::Project(collection) => Call::CookiesClearProject { collection },
+        };
+        self.call(call)
     }
 }
 
@@ -1261,6 +1293,26 @@ mod tests {
         let reply = Reply::Err(StoreError::NameRequired);
         let json = serde_json::to_string(&reply).expect("serialize");
         assert_eq!(serde_json::from_str::<Reply>(&json).expect("parse"), reply);
+    }
+
+    #[test]
+    fn cookie_calls_preserve_shared_compat_and_round_trip_project_scope() {
+        let shared_put: Call = serde_json::from_str(r#"{"call":"cookiesPut","args":{"cookies":[]}}"#).expect("legacy");
+        assert!(matches!(
+            shared_put,
+            Call::CookiesPut {
+                scope: CookieScope::Shared,
+                ..
+            }
+        ));
+        assert!(!shared_put.changes_project());
+
+        let scoped_list = Call::CookiesListProject {
+            collection: "01JPROJ".into(),
+        };
+        assert!(!scoped_list.changes_project());
+        let json = serde_json::to_string(&scoped_list).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), scoped_list);
     }
 
     /// A bridge answering a watched send with these lines, then — when

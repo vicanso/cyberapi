@@ -214,6 +214,8 @@ impl AppStore {
             secrets: Default::default(),
             // M2: each workspace's, filled where it is sent.
             runtime: Vec::new(),
+            // R19: each workspace's, filled where it is sent.
+            cookie_scope: cyberapi_core::cookie::CookieScope::Shared,
         }
     }
 

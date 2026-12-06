@@ -432,7 +432,7 @@ Query、路径参数和请求头的类型、必填、format 和枚举。已完�
 | 0 | A5-spike | Boa 原型验证（不合并依赖） | S | 不变 | — | 已完成 |
 | 0 | DIST-1 | 安装渠道：Homebrew tap、winget、Scoop | S | 不变 | — | 已完成 |
 | 0 | R4 | 环境颜色 | S | +1 | — | 已完成 |
-| 0 | R19 | Cookie 可按项目隔离 | S–M | 不变（Cookie 表加列） | — | 待做 |
+| 0 | R19 | Cookie 可按项目隔离 | S–M | 不变（Cookie 表加列） | — | 已完成 |
 | 0 | — | 更正上文 R8 的状态（已完成） | — | — | — | 已改 |
 | 1 | B12 | 目录格式：导出、按 id 导回、命令行直接运行 | M | 不变 | — | 待做 |
 | 1 | G9 | bridge 端 git 镜像（单向） | M | 不变（服务器加表或列） | B12 | 待做 |
@@ -482,9 +482,10 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 #### R19 Cookie 可按项目隔离
 
 - 已定：可以按项目隔离；默认仍然所有项目共用。
-- 默认：开关是读者自己的设置（与当前环境同类，不进项目、不同步），在 Cookie 管理弹窗里切换。开启后，这个项目的请求只读写这个项目自己的 Cookie，共用的那份不受影响；关闭后回到共用，项目自己的那份保留、不删。
-- 默认：`CookieStore` 的方法带上作用域（共用 / 某个项目）。Turso 的 `MIGRATIONS` 和 `cyberapi-store-sql` 的 `migrations/{postgres,mysql}/` 各追加一步，给 Cookie 表加项目列（空＝共用），不改已发布的步骤；同步更新 `Call`、`dispatch`、`BridgeStore`；在 `conformance` 补检查；跑 `make test-sql`。
-- 默认：发送、运行器、压测、WebSocket、MCP 都按该项目的开关选作用域。A5 之后，脚本里的 `pm.cookies` 也照此。
+- 已完成：
+  - 模型与偏好：`crates/cyberapi-core` 新增 `CookieScope`（`Shared` / `Project(CollectionId)`）与 `WorkspacePrefs::isolated_cookies`（读者自己的设置，不进项目、不同步）；启用仅写入当前项目自己的 Cookie 罐，关闭后回到共用并保留项目内的 Cookie。
+  - 存储与协议：`CookieStore`（`list` / `put` / `delete` / `clear`）增加 `CookieScope` 参数并在 `MemoryStore` 与 `conformance` 补齐隔离、缺项目 `NotFound`、删项目级联及 `Probe::rows_of` 检查；`TursoStore` 追加步骤 8（`cookies_v2` 复合主键 `(collection, key)`）；`cyberapi-store-sql` 新增 PostgreSQL / MySQL 迁移 `0013_cookie_scope.sql` 及按项目隔离权限检查；同步更新 `cyberapi-store-bridge` 的 `Call`、`dispatch`、`BridgeStore` 与 `changes_project`。
+  - 发送与界面：`Sender.cookie_scope` 贯通单次发送、运行器、压测、WebSocket / GraphQL WS / gRPC 流式、`cyberapi-cli` 及 MCP `send_api`；`CookiesEditor` 新增“按当前项目隔离 Cookie”开关与作用域说明；同步更新 `locales/{en,zh-CN}.toml` 与 `docs/FEATURES*.md`，并已通过 `make lint`、`cargo test --all`、`make check-web`、`make test-sql`（PostgreSQL + MySQL）、`wasm-size.sh`（`.wasm.zst` `7,857,122` 字节，小于 `8,625,164` 预算）与浅深色桌面真窗口截图核对。（A5 之后脚本里的 `pm.cookies` 沿用此 `CookieScope`。）
 
 ### 第 1 批
 

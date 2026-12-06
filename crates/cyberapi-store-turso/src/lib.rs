@@ -15,7 +15,7 @@ pub use schema::CURRENT_VERSION as SCHEMA_VERSION;
 
 use async_lock::Mutex;
 use cyberapi_core::backup::Backup;
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::environments::reordered;
 use cyberapi_core::import::{ImportItem, assign_ids};
 use cyberapi_core::model::{
@@ -916,6 +916,7 @@ impl CollectionStore for TursoStore {
                 "DELETE FROM variables WHERE collection = ?1",
                 "DELETE FROM top_orders WHERE collection = ?1",
                 "DELETE FROM responses WHERE collection = ?1",
+                "DELETE FROM cookies WHERE collection = ?1",
                 "DELETE FROM server_copies WHERE collection = ?1",
                 "DELETE FROM api_collections WHERE id = ?1",
             ] {
@@ -2163,10 +2164,19 @@ fn cookie_key(domain: &str, path: &str, name: &str) -> String {
 }
 
 impl CookieStore for TursoStore {
-    fn list(&self) -> StoreFuture<Vec<Cookie>> {
-        self.run(|inner, _| async move {
+    fn list(&self, scope: CookieScope) -> StoreFuture<Vec<Cookie>> {
+        self.run(move |inner, _| async move {
             let conn = inner.conn.lock().await;
-            let docs = query_all(&conn, "SELECT doc FROM cookies", (), |row| rows::text(row, 0)).await?;
+            if let Some(collection) = scope.project() {
+                require_collection(&conn, collection).await?;
+            }
+            let docs = query_all(
+                &conn,
+                "SELECT doc FROM cookies WHERE collection = ?1",
+                (scope.collection_str(),),
+                |row| rows::text(row, 0),
+            )
+            .await?;
             let mut cookies: Vec<Cookie> = docs
                 .iter()
                 .map(|doc| serde_json::from_str(doc).map_err(backend))
@@ -2176,20 +2186,29 @@ impl CookieStore for TursoStore {
         })
     }
 
-    fn put(&self, cookies: Vec<Cookie>) -> StoreFuture<()> {
+    fn put(&self, scope: CookieScope, cookies: Vec<Cookie>) -> StoreFuture<()> {
         self.run(move |inner, now| async move {
             let mut conn = inner.conn.lock().await;
             let tx = conn.transaction().await.map_err(backend)?;
+            if let Some(collection) = scope.project() {
+                require_collection(&tx, collection).await?;
+            }
+            let col = scope.collection_str();
             for cookie in cookies {
                 let key = cookie_key(&cookie.domain, &cookie.path, &cookie.name);
                 if cookie.is_expired(now) {
-                    execute(&tx, "DELETE FROM cookies WHERE key = ?1", (key,)).await?;
+                    execute(
+                        &tx,
+                        "DELETE FROM cookies WHERE collection = ?1 AND key = ?2",
+                        (col, key),
+                    )
+                    .await?;
                 } else {
                     execute(
                         &tx,
-                        "INSERT INTO cookies (key, doc) VALUES (?1, ?2)
-                         ON CONFLICT (key) DO UPDATE SET doc = excluded.doc",
-                        (key, serde_json::to_string(&cookie).map_err(backend)?),
+                        "INSERT INTO cookies (collection, key, doc) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (collection, key) DO UPDATE SET doc = excluded.doc",
+                        (col, key, serde_json::to_string(&cookie).map_err(backend)?),
                     )
                     .await?;
                 }
@@ -2198,23 +2217,35 @@ impl CookieStore for TursoStore {
         })
     }
 
-    fn delete(&self, domain: String, path: String, name: String) -> StoreFuture<()> {
+    fn delete(&self, scope: CookieScope, domain: String, path: String, name: String) -> StoreFuture<()> {
         self.run(move |inner, _| async move {
             let conn = inner.conn.lock().await;
+            if let Some(collection) = scope.project() {
+                require_collection(&conn, collection).await?;
+            }
             execute(
                 &conn,
-                "DELETE FROM cookies WHERE key = ?1",
-                (cookie_key(&domain, &path, &name),),
+                "DELETE FROM cookies WHERE collection = ?1 AND key = ?2",
+                (scope.collection_str(), cookie_key(&domain, &path, &name)),
             )
             .await
             .map(|_| ())
         })
     }
 
-    fn clear(&self) -> StoreFuture<()> {
-        self.run(|inner, _| async move {
+    fn clear(&self, scope: CookieScope) -> StoreFuture<()> {
+        self.run(move |inner, _| async move {
             let conn = inner.conn.lock().await;
-            execute(&conn, "DELETE FROM cookies", ()).await.map(|_| ())
+            if let Some(collection) = scope.project() {
+                require_collection(&conn, collection).await?;
+            }
+            execute(
+                &conn,
+                "DELETE FROM cookies WHERE collection = ?1",
+                (scope.collection_str(),),
+            )
+            .await
+            .map(|_| ())
         })
     }
 }
@@ -2252,6 +2283,7 @@ impl cyberapi_store::conformance::Probe for TursoStore {
                     id.to_string(),
                 ),
                 ("SELECT count(*) FROM responses WHERE collection = ?1", id.to_string()),
+                ("SELECT count(*) FROM cookies WHERE collection = ?1", id.to_string()),
                 (
                     "SELECT count(*) FROM prefs WHERE scope = ?1",
                     workspace_scope(&collection),

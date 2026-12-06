@@ -292,6 +292,7 @@ mod tests {
             tokens: Default::default(),
             secrets: Default::default(),
             runtime: Vec::new(),
+            cookie_scope: Default::default(),
         };
         (storage, engine, sender, collection, api)
     }
@@ -315,16 +316,19 @@ mod tests {
             let (storage, engine, sender, collection, api) = setup().await;
             storage
                 .cookies()
-                .put(vec![Cookie {
-                    name: "sid".into(),
-                    value: "s".into(),
-                    domain: "chat.test".into(),
-                    path: "/".into(),
-                    expires: None,
-                    secure: false,
-                    http_only: false,
-                    host_only: true,
-                }])
+                .put(
+                    cyberapi_core::cookie::CookieScope::Shared,
+                    vec![Cookie {
+                        name: "sid".into(),
+                        value: "s".into(),
+                        domain: "chat.test".into(),
+                        path: "/".into(),
+                        expires: None,
+                        secure: false,
+                        http_only: false,
+                        host_only: true,
+                    }],
+                )
                 .await
                 .expect("cookie");
             let connected = connect(
@@ -344,7 +348,11 @@ mod tests {
             assert_eq!(asked.header("authorization"), Some("Bearer t"));
             assert_eq!(asked.header("cookie"), Some("sid=s"), "the jar's, as for http://");
             assert!(asked.body.is_empty(), "the body is the messages'");
-            let jar = storage.cookies().list().await.expect("jar");
+            let jar = storage
+                .cookies()
+                .list(cyberapi_core::cookie::CookieScope::Shared)
+                .await
+                .expect("jar");
             assert!(jar.iter().any(|cookie| cookie.name == "seen"), "the handshake's kept");
 
             // A message: the body as it is now, rendered.

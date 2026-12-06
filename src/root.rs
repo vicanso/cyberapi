@@ -491,12 +491,15 @@ impl CyberApi {
                         ),
                     None => menu,
                 };
+                let cookies_ws = workspace.clone();
                 let menu = menu
                     .separator()
                     .item(
                         PopupMenuItem::new(t!("cookies.title").to_string())
                             .icon(Icons::Cookie)
-                            .on_click(|_, window, cx| open_cookies_dialog(window, cx)),
+                            .on_click(move |_, window, cx| {
+                                open_cookies_dialog(cookies_ws.as_ref().and_then(WeakEntity::upgrade), window, cx)
+                            }),
                     )
                     .item(
                         PopupMenuItem::new(t!("settings.title").to_string())

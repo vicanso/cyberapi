@@ -31,7 +31,7 @@ pub use memory::MemoryStore;
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
 use cyberapi_core::backup::Backup;
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
     AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
 };
@@ -323,19 +323,19 @@ pub trait PrefStore: Send + Sync {
     fn set_secret_values(&self, collection: CollectionId, values: SecretValues) -> StoreFuture<()>;
 }
 
-/// The reader's cookies (M9): every project's requests share them (F9.1);
-/// in the browser build each account has its own. A cookie is known by its
-/// domain, path and name.
+/// The reader's cookies (M9 / R19): shared by default across projects, or
+/// isolated per project via `CookieScope::Project`; in the browser build each
+/// account has its own. A cookie is known by its domain, path and name.
 pub trait CookieStore: Send + Sync {
     /// By name, then domain, then path (F9.4); expired ones included until
     /// something removes them.
-    fn list(&self) -> StoreFuture<Vec<Cookie>>;
+    fn list(&self, scope: CookieScope) -> StoreFuture<Vec<Cookie>>;
     /// Keeps each cookie in place of the one with its key; an expired one
     /// removes that one instead (F9.2).
-    fn put(&self, cookies: Vec<Cookie>) -> StoreFuture<()>;
+    fn put(&self, scope: CookieScope, cookies: Vec<Cookie>) -> StoreFuture<()>;
     /// F9.7. A cookie that is not kept is no error.
-    fn delete(&self, domain: String, path: String, name: String) -> StoreFuture<()>;
-    fn clear(&self) -> StoreFuture<()>;
+    fn delete(&self, scope: CookieScope, domain: String, path: String, name: String) -> StoreFuture<()>;
+    fn clear(&self, scope: CookieScope) -> StoreFuture<()>;
 }
 
 /// Every project at once (M13): the desktop's backup and restore. Not part

@@ -337,6 +337,7 @@ mod tests {
                 tokens: Default::default(),
                 secrets: Default::default(),
                 runtime: Vec::new(),
+                cookie_scope: Default::default(),
             };
             let request = upload();
             let refused = send(

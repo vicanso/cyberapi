@@ -347,7 +347,7 @@ impl PaletteView {
                 }
                 (Command::Projects, ..) => app.update(cx, |app, cx| app.go_home(cx)),
                 (Command::Settings, ..) => open_settings(window, cx),
-                (Command::Cookies, ..) => open_cookies_dialog(window, cx),
+                (Command::Cookies, _, workspace) => open_cookies_dialog(workspace, window, cx),
                 (Command::Shortcuts, ..) => open_shortcuts_dialog(window, cx),
                 _ => {}
             },

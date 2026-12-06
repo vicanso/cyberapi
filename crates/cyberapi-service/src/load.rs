@@ -189,6 +189,7 @@ mod tests {
                 tokens: Default::default(),
                 secrets: Default::default(),
                 runtime: Vec::new(),
+                cookie_scope: Default::default(),
             };
             let request = HttpRequest {
                 method: HttpMethod::Post,
@@ -283,6 +284,7 @@ mod tests {
                 tokens: Default::default(),
                 secrets: Default::default(),
                 runtime: Vec::new(),
+                cookie_scope: Default::default(),
             };
             let request = HttpRequest {
                 method: HttpMethod::Get,
@@ -311,7 +313,11 @@ mod tests {
 
             let sent_len = engine.sent.lock().expect("sent").len();
             assert_eq!(sent_len, 4);
-            let cookies = storage.cookies().list().await.expect("cookies list");
+            let cookies = storage
+                .cookies()
+                .list(cyberapi_core::cookie::CookieScope::Shared)
+                .await
+                .expect("cookies list");
             assert!(
                 cookies.is_empty(),
                 "load test responses must not mutate the project's CookieStore"

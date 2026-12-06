@@ -1994,8 +1994,14 @@ impl ApiState {
             self.sender.secrets = workspace.secrets();
             // M2: session runtime values extracted from responses.
             self.sender.runtime = workspace.runtime_values();
+            // R19: shared or project-isolated cookie jar.
+            self.sender.cookie_scope = workspace.cookie_scope();
         }
         self.sender.clone()
+    }
+
+    pub fn set_cookie_scope(&mut self, scope: cyberapi_core::cookie::CookieScope) {
+        self.sender.cookie_scope = scope;
     }
 
     /// F7b: the environment override set for this tab while it is in a window

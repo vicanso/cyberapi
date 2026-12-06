@@ -552,6 +552,8 @@ search = "搜索名称、域名或值"
 no_match = "没有包含“%{keyword}”的 Cookie"
 title = "Cookie 管理"
 hint = "从每个响应中保存，并随匹配的请求发送，所有项目共用。"
+hint_project = "仅在本项目内从响应保存并随匹配请求发送，与其他项目共用的 Cookie 互不影响。"
+isolate_project = "按当前项目隔离 Cookie"
 name = "名称"
 value = "值"
 domain = "域名"
@@ -567,6 +569,7 @@ bad_expires = "过期时间请写成 YYYY-MM-DD HH:MM:SS，留空则为会话 Co
 clear = "全部清空"
 clear_title = "清空所有 Cookie？"
 clear_description = "所有站点的 Cookie 都会被删除。"
+clear_project_description = "本项目隔离保存的所有 Cookie 都会被删除，其他项目共用的 Cookie 不受影响。"
 
 [settings]
 auto_backup = "每天自动备份"

@@ -1,11 +1,12 @@
 //! The reader's cookie jar, in a dialog (M9).
 
 use crate::i18n;
-use crate::states::{AppStore, CookieKey, CookiesEvent, CookiesState, Load, cookie_key};
+use crate::states::{AppStore, CookieKey, CookiesEvent, CookiesState, Load, WorkspaceState, cookie_key};
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::Timestamp;
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -44,10 +45,17 @@ fn read_expires(text: &str) -> Result<Option<Timestamp>, ()> {
     Ok(Some(Timestamp::from_zoned(&at)))
 }
 
-pub fn open_cookies_dialog(window: &mut Window, cx: &mut App) {
-    let storage = AppStore::global(cx).storage().clone();
-    let state = cx.new(|cx| CookiesState::new(storage, cx));
-    let editor = cx.new(|cx| CookiesEditor::new(state, window, cx));
+pub fn open_cookies_dialog(workspace: Option<Entity<WorkspaceState>>, window: &mut Window, cx: &mut App) {
+    let storage = workspace
+        .as_ref()
+        .map(|ws| ws.read(cx).storage().clone())
+        .unwrap_or_else(|| AppStore::global(cx).storage().clone());
+    let scope = workspace
+        .as_ref()
+        .map(|ws| ws.read(cx).cookie_scope())
+        .unwrap_or(CookieScope::Shared);
+    let state = cx.new(|cx| CookiesState::new(storage, scope, cx));
+    let editor = cx.new(|cx| CookiesEditor::new(state, workspace, window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title(t!("cookies.title").to_string())
@@ -73,6 +81,8 @@ struct NewCookie {
 
 struct CookiesEditor {
     state: Entity<CookiesState>,
+    workspace: Option<Entity<WorkspaceState>>,
+    last_scope: CookieScope,
     /// Narrows the jar to the cookies whose name, domain or value has it.
     search: Entity<InputState>,
     /// Asking whether to clear the jar.
@@ -83,7 +93,12 @@ struct CookiesEditor {
 }
 
 impl CookiesEditor {
-    fn new(state: Entity<CookiesState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        state: Entity<CookiesState>,
+        workspace: Option<Entity<WorkspaceState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = |placeholder: String, value: &str, window: &mut Window, cx: &mut Context<Self>| {
             let value = value.to_string();
             cx.new(|cx| {
@@ -104,7 +119,8 @@ impl CookiesEditor {
                 .placeholder(t!("cookies.search").to_string())
                 .clean_on_escape()
         });
-        let subscriptions = vec![
+        let last_scope = state.read(cx).scope().clone();
+        let mut subscriptions = vec![
             cx.observe_in(&state, window, |this, _, window, cx| this.sync_rows(window, cx)),
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -117,8 +133,20 @@ impl CookiesEditor {
                 }
             }),
         ];
+        if let Some(ws) = &workspace {
+            subscriptions.push(cx.observe(ws, |this, ws, cx| {
+                let next_scope = ws.read(cx).cookie_scope();
+                if this.state.read(cx).scope() != &next_scope {
+                    this.confirming_clear = false;
+                    this.state.update(cx, |state, cx| state.set_scope(next_scope, cx));
+                }
+                cx.notify();
+            }));
+        }
         Self {
             state,
+            workspace,
+            last_scope,
             search,
             confirming_clear: false,
             rows: HashMap::new(),
@@ -128,6 +156,11 @@ impl CookiesEditor {
     }
 
     fn sync_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_scope = self.state.read(cx).scope().clone();
+        if current_scope != self.last_scope {
+            self.rows.clear();
+            self.last_scope = current_scope;
+        }
         let cookies = self.state.read(cx).cookies().to_vec();
         self.rows
             .retain(|key, _| cookies.iter().any(|cookie| cookie_key(cookie) == *key));
@@ -224,10 +257,16 @@ impl CookiesEditor {
             return None;
         }
         let (cancelled, confirmed) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let project_scope = !self.state.read(cx).scope().is_shared();
+        let description = if project_scope {
+            t!("cookies.clear_project_description").to_string()
+        } else {
+            t!("cookies.clear_description").to_string()
+        };
         Some(
             inline_confirm(
                 t!("cookies.clear_title").to_string(),
-                t!("cookies.clear_description").to_string(),
+                description,
                 None,
                 t!("cookies.clear").to_string(),
                 move |_, cx| {
@@ -366,20 +405,33 @@ impl Render for CookiesEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     ),
             );
+        let isolated_bar = self.workspace.as_ref().map(|ws| {
+            let isolated = ws.read(cx).isolated_cookies();
+            let ws = ws.clone();
+            h_flex().pb_1().child(
+                Checkbox::new("cookie-isolate-project")
+                    .checked(isolated)
+                    .label(t!("cookies.isolate_project").to_string())
+                    .on_click(move |checked: &bool, _, cx| {
+                        let on = *checked;
+                        ws.update(cx, |ws, cx| ws.set_isolated_cookies(on, cx));
+                    }),
+            )
+        });
+        let project_scope = !self.state.read(cx).scope().is_shared();
+        let hint = if project_scope {
+            t!("cookies.hint_project").to_string()
+        } else {
+            t!("cookies.hint").to_string()
+        };
         v_flex()
             .gap_2()
+            .children(isolated_bar)
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(t!("cookies.hint").to_string()),
-                    )
+                    .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(hint))
                     .child(
                         Input::new(&self.search)
                             .small()

@@ -9,7 +9,7 @@ use crate::{
     merge_changes, sort_cookies,
 };
 use cyberapi_core::backup::Backup;
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::environments::reordered;
 use cyberapi_core::import::{ImportItem, assign_ids};
 use cyberapi_core::model::{
@@ -59,7 +59,7 @@ struct State {
     secret_values: HashMap<CollectionId, SecretValues>,
     /// Oldest first.
     responses: Vec<HttpResponse>,
-    cookies: Vec<Cookie>,
+    cookies: Vec<(CookieScope, Cookie)>,
     /// The desktop's copies of server projects.
     copies: Vec<CopyBinding>,
 }
@@ -425,6 +425,7 @@ impl CollectionStore for MemoryStore {
             state.workspaces.remove(&id);
             state.secret_values.remove(&id);
             state.responses.retain(|response| response.collection != id);
+            state.cookies.retain(|(scope, _)| scope.project() != Some(&id));
             state.copies.retain(|binding| binding.collection != id);
             Ok(())
         })
@@ -1072,38 +1073,57 @@ impl BackupStore for MemoryStore {
 }
 
 impl CookieStore for MemoryStore {
-    fn list(&self) -> StoreFuture<Vec<Cookie>> {
-        self.run(|state, _| {
-            let mut cookies = state.cookies.clone();
+    fn list(&self, scope: CookieScope) -> StoreFuture<Vec<Cookie>> {
+        self.run(move |state, _| {
+            if let Some(collection) = scope.project() {
+                state.collection(collection)?;
+            }
+            let mut cookies: Vec<Cookie> = state
+                .cookies
+                .iter()
+                .filter(|(kept_scope, _)| kept_scope == &scope)
+                .map(|(_, cookie)| cookie.clone())
+                .collect();
             sort_cookies(&mut cookies);
             Ok(cookies)
         })
     }
 
-    fn put(&self, cookies: Vec<Cookie>) -> StoreFuture<()> {
+    fn put(&self, scope: CookieScope, cookies: Vec<Cookie>) -> StoreFuture<()> {
         self.run(move |state, now| {
+            if let Some(collection) = scope.project() {
+                state.collection(collection)?;
+            }
             for cookie in cookies {
-                state.cookies.retain(|kept| kept.key() != cookie.key());
+                state
+                    .cookies
+                    .retain(|(kept_scope, kept)| !(kept_scope == &scope && kept.key() == cookie.key()));
                 if !cookie.is_expired(now) {
-                    state.cookies.push(cookie);
+                    state.cookies.push((scope.clone(), cookie));
                 }
             }
             Ok(())
         })
     }
 
-    fn delete(&self, domain: String, path: String, name: String) -> StoreFuture<()> {
+    fn delete(&self, scope: CookieScope, domain: String, path: String, name: String) -> StoreFuture<()> {
         self.run(move |state, _| {
-            state
-                .cookies
-                .retain(|kept| kept.key() != (domain.as_str(), path.as_str(), name.as_str()));
+            if let Some(collection) = scope.project() {
+                state.collection(collection)?;
+            }
+            state.cookies.retain(|(kept_scope, kept)| {
+                !(kept_scope == &scope && kept.key() == (domain.as_str(), path.as_str(), name.as_str()))
+            });
             Ok(())
         })
     }
 
-    fn clear(&self) -> StoreFuture<()> {
-        self.run(|state, _| {
-            state.cookies.clear();
+    fn clear(&self, scope: CookieScope) -> StoreFuture<()> {
+        self.run(move |state, _| {
+            if let Some(collection) = scope.project() {
+                state.collection(collection)?;
+            }
+            state.cookies.retain(|(kept_scope, _)| kept_scope != &scope);
             Ok(())
         })
     }
@@ -1139,6 +1159,11 @@ impl crate::conformance::Probe for MemoryStore {
                         .responses
                         .iter()
                         .filter(|response| response.collection == collection)
+                        .count()
+                    + state
+                        .cookies
+                        .iter()
+                        .filter(|(scope, _)| scope.project() == Some(&collection))
                         .count(),
             )
         })

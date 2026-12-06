@@ -24,6 +24,7 @@ use cyberapi_core::Timestamp;
 use cyberapi_core::assertions::{self, ExtractedValue, MissingExtraction, enabled_extraction_names};
 use cyberapi_core::auth::Auth;
 use cyberapi_core::code::CodeTarget;
+use cyberapi_core::cookie::CookieScope;
 use cyberapi_core::environments::{self, EnvironmentColor};
 use cyberapi_core::export::ExportFormat;
 use cyberapi_core::graphql_schema::Schema;
@@ -1499,6 +1500,40 @@ impl WorkspaceState {
         }
     }
 
+    /// R19: whether this project keeps its own isolated cookie jar instead of
+    /// using the shared jar across projects.
+    pub fn isolated_cookies(&self) -> bool {
+        self.prefs.isolated_cookies
+    }
+
+    /// R19: the cookie jar scope active for requests in this workspace.
+    pub fn cookie_scope(&self) -> CookieScope {
+        if self.prefs.isolated_cookies {
+            CookieScope::Project(self.collection.id.clone())
+        } else {
+            CookieScope::Shared
+        }
+    }
+
+    /// R19: toggles per-project cookie jar isolation in the reader's workspace
+    /// preferences (without clearing cookies in either jar).
+    pub fn set_isolated_cookies(&mut self, isolated: bool, cx: &mut Context<Self>) {
+        if self.prefs.isolated_cookies != isolated {
+            self.prefs.isolated_cookies = isolated;
+            self.sync_cookie_scope(cx);
+            self.save_prefs(cx);
+            cx.notify();
+        }
+    }
+
+    fn sync_cookie_scope(&mut self, cx: &mut Context<Self>) {
+        let scope = self.cookie_scope();
+        self.sender.cookie_scope = scope.clone();
+        for api in self.kept.values() {
+            api.update(cx, |api, _| api.set_cookie_scope(scope.clone()));
+        }
+    }
+
     /// #61: reads the project's environments again: they changed.
     pub fn refresh_environments(&mut self, cx: &mut Context<Self>) {
         let call = self.sender.storage.variables().environments(self.collection.id.clone());
@@ -1700,6 +1735,7 @@ impl WorkspaceState {
         sender.environment = self.current_environment().cloned();
         sender.secrets = self.secrets();
         sender.runtime = self.runtime_values();
+        sender.cookie_scope = self.cookie_scope();
         sender
     }
 
@@ -2924,6 +2960,7 @@ impl WorkspaceState {
                         prefs.pinned = pinned;
                     }
                     this.prefs = prefs;
+                    this.sync_cookie_scope(cx);
                     this.sync_api(cx);
                     if on_server {
                         this.save_prefs(cx);
@@ -5374,6 +5411,7 @@ mod tests {
             tokens: Default::default(),
             secrets: Default::default(),
             runtime: Vec::new(),
+            cookie_scope: CookieScope::Shared,
         }
     }
 
@@ -9554,5 +9592,69 @@ mod tests {
             assert!(!unsynced(&state, cx));
             assert!(told.borrow().is_empty());
         }
+    }
+
+    #[gpui_kit::test]
+    async fn isolated_cookies_pref_updates_scope_and_keeps_project_jar_on_disable(cx: &mut TestAppContext) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let state = open(&storage, collection.clone(), cx);
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            assert!(!state.isolated_cookies());
+            assert_eq!(state.cookie_scope(), CookieScope::Shared);
+        });
+
+        storage
+            .cookies()
+            .put(
+                CookieScope::Project(collection.id.clone()),
+                vec![cyberapi_core::cookie::Cookie {
+                    name: "sid".into(),
+                    value: "kept".into(),
+                    domain: "api.test".into(),
+                    path: "/".into(),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .expect("put isolated");
+
+        state.update(cx, |state, cx| state.set_isolated_cookies(true, cx));
+        cx.run_until_parked();
+        state.read_with(cx, |state, cx| {
+            assert!(state.isolated_cookies());
+            assert_eq!(state.cookie_scope(), CookieScope::Project(collection.id.clone()));
+            assert_eq!(
+                state.run_sender(cx).cookie_scope,
+                CookieScope::Project(collection.id.clone())
+            );
+        });
+        assert!(
+            storage
+                .prefs()
+                .workspace(collection.id.clone())
+                .await
+                .expect("prefs")
+                .isolated_cookies
+        );
+
+        state.update(cx, |state, cx| state.set_isolated_cookies(false, cx));
+        cx.run_until_parked();
+        state.read_with(cx, |state, cx| {
+            assert!(!state.isolated_cookies());
+            assert_eq!(state.cookie_scope(), CookieScope::Shared);
+            assert_eq!(state.run_sender(cx).cookie_scope, CookieScope::Shared);
+        });
+        assert_eq!(
+            storage
+                .cookies()
+                .list(CookieScope::Project(collection.id.clone()))
+                .await
+                .expect("project jar preserved")
+                .len(),
+            1
+        );
     }
 }

@@ -235,6 +235,7 @@ mod tests {
                 tokens: Default::default(),
                 secrets: Default::default(),
                 runtime: Vec::new(),
+                cookie_scope: Default::default(),
             };
             let step = |id: &str| RunStep {
                 api: ItemId::new(id),

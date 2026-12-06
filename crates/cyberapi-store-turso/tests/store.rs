@@ -250,7 +250,7 @@ fn the_tauri_apps_old_environments_table_gives_way() {
     );
     assert_eq!(
         raw_text(&path, "SELECT value FROM cyberapi_meta WHERE key = 'schema_version'"),
-        ["7"]
+        [cyberapi_store_turso::SCHEMA_VERSION.to_string()]
     );
     assert_eq!(named(&path), ["dev"]);
     assert_eq!(raw_text(&path, "SELECT value FROM legacy_environments"), ["http://old"]);
@@ -507,4 +507,78 @@ fn outline_survives_small_caller_stack() {
         })
         .expect("spawn small stack thread");
     handle.join().expect("small stack caller thread should finish cleanly");
+}
+
+#[test]
+fn migrating_v7_preserves_shared_cookies_and_isolates_projects() {
+    use cyberapi_core::cookie::{Cookie, CookieScope};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("v7.db");
+    // Simulate a schema-v7 database whose `cookies` table has only `(key, doc)`.
+    raw(
+        &path,
+        &[
+            "CREATE TABLE cyberapi_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL DEFAULT '')",
+            "CREATE TABLE api_collections (id TEXT PRIMARY KEY NOT NULL, name TEXT DEFAULT '', description TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', revision INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE api_folders (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, children TEXT DEFAULT '', name TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE api_settings (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, name TEXT DEFAULT '', category TEXT DEFAULT '', setting TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE variables (id TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, collection TEXT NOT NULL, name TEXT DEFAULT '', value TEXT DEFAULT '', enabled TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE versions (id TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE top_orders (collection TEXT PRIMARY KEY NOT NULL, items TEXT NOT NULL DEFAULT '')",
+            "CREATE TABLE prefs (scope TEXT PRIMARY KEY NOT NULL, doc TEXT NOT NULL DEFAULT '{}')",
+            "CREATE TABLE responses (id TEXT NOT NULL, collection TEXT NOT NULL, api TEXT NOT NULL, doc TEXT NOT NULL, created_at TEXT NOT NULL)",
+            "CREATE TABLE cookies (key TEXT PRIMARY KEY NOT NULL, doc TEXT NOT NULL)",
+            "CREATE TABLE server_copies (collection TEXT PRIMARY KEY NOT NULL, account TEXT NOT NULL, base INTEGER, unsynced INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE folder_settings (folder TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, settings TEXT NOT NULL)",
+            "CREATE TABLE project_settings (collection TEXT PRIMARY KEY NOT NULL, settings TEXT NOT NULL)",
+            "CREATE TABLE environments (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "CREATE TABLE variable_environments (variable TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, environment TEXT NOT NULL)",
+            "INSERT INTO cyberapi_meta (key, value) VALUES ('schema_version', '7')",
+            r#"INSERT INTO cookies (key, doc) VALUES ('api.test	/	sid', '{"name":"sid","value":"legacy-shared","domain":"api.test","path":"/","expires":null,"secure":false,"httpOnly":false,"hostOnly":true}')"#,
+        ],
+    );
+
+    let storage = open(&path).storage();
+    pollster::block_on(async {
+        let proj = storage
+            .collections()
+            .create(NewCollection {
+                name: "Shop".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create project");
+        let shared = storage
+            .cookies()
+            .list(CookieScope::Shared)
+            .await
+            .expect("shared cookies");
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].value, "legacy-shared");
+
+        storage
+            .cookies()
+            .put(
+                CookieScope::Project(proj.id.clone()),
+                vec![Cookie {
+                    name: "sid".into(),
+                    value: "proj-only".into(),
+                    domain: "api.test".into(),
+                    path: "/".into(),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .expect("put project cookie");
+        let shared_after = storage.cookies().list(CookieScope::Shared).await.expect("shared still");
+        assert_eq!(shared_after[0].value, "legacy-shared");
+        let proj_cookies = storage
+            .cookies()
+            .list(CookieScope::Project(proj.id))
+            .await
+            .expect("project cookies");
+        assert_eq!(proj_cookies.len(), 1);
+        assert_eq!(proj_cookies[0].value, "proj-only");
+    });
 }

@@ -219,6 +219,7 @@ impl Machine {
             tokens: Default::default(),
             secrets: Default::default(),
             runtime: Vec::new(),
+            cookie_scope: Default::default(),
         }
     }
 

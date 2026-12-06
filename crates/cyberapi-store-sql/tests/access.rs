@@ -416,26 +416,80 @@ async fn rules(variable: &str) {
         .expect("prefs");
     assert_eq!(bob.prefs().app().await.expect("prefs").theme, ThemeMode::System);
 
-    // So are cookie jars.
+    // So are cookie jars (both shared and per-project).
+    use cyberapi_core::cookie::CookieScope;
+    let project_scope = CookieScope::Project(id.clone());
     alice
         .cookies()
-        .put(vec![cyberapi_core::cookie::Cookie {
-            name: "sid".into(),
-            value: "alice".into(),
-            domain: "api.test".into(),
-            path: "/".into(),
-            ..Default::default()
-        }])
+        .put(
+            CookieScope::Shared,
+            vec![cyberapi_core::cookie::Cookie {
+                name: "sid".into(),
+                value: "alice".into(),
+                domain: "api.test".into(),
+                path: "/".into(),
+                ..Default::default()
+            }],
+        )
         .await
         .expect("cookies");
-    assert_eq!(alice.cookies().list().await.expect("cookies").len(), 1);
-    assert!(bob.cookies().list().await.expect("cookies").is_empty());
-    bob.cookies().clear().await.expect("clear his own");
-    assert_eq!(alice.cookies().list().await.expect("cookies").len(), 1);
+    alice
+        .cookies()
+        .put(
+            project_scope.clone(),
+            vec![cyberapi_core::cookie::Cookie {
+                name: "sid".into(),
+                value: "alice-proj".into(),
+                domain: "api.test".into(),
+                path: "/".into(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .expect("alice project cookies");
+    bob.cookies()
+        .put(
+            project_scope.clone(),
+            vec![cyberapi_core::cookie::Cookie {
+                name: "sid".into(),
+                value: "bob-proj".into(),
+                domain: "api.test".into(),
+                path: "/".into(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .expect("teammate project cookies are his own");
+    not_found(dave.cookies().list(project_scope.clone()).await, Entity::Collection);
+    assert_eq!(
+        alice.cookies().list(CookieScope::Shared).await.expect("cookies").len(),
+        1
+    );
+    assert!(
+        bob.cookies()
+            .list(CookieScope::Shared)
+            .await
+            .expect("cookies")
+            .is_empty()
+    );
+    assert_eq!(
+        alice.cookies().list(project_scope.clone()).await.expect("alice proj")[0].value,
+        "alice-proj"
+    );
+    assert_eq!(
+        bob.cookies().list(project_scope.clone()).await.expect("bob proj")[0].value,
+        "bob-proj"
+    );
+    bob.cookies().clear(CookieScope::Shared).await.expect("clear his own");
+    assert_eq!(
+        alice.cookies().list(CookieScope::Shared).await.expect("cookies").len(),
+        1
+    );
 
     // Deleting the project takes every account's state of it.
     alice.collections().delete(id.clone()).await.expect("delete");
     not_found(carol.prefs().workspace(id.clone()).await, Entity::Collection);
+    not_found(bob.cookies().list(project_scope).await, Entity::Collection);
     assert_eq!(role(&dave, &id).await, None);
 }
 

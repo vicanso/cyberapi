@@ -9,7 +9,7 @@
 use crate::sql::{self, Dialect};
 use crate::{SqlStore, db, new_id, now, rows};
 use cyberapi_core::access::{CollectionRole, TeamRole, effective_role};
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::environments::reordered;
 use cyberapi_core::import::{ImportItem, assign_ids};
 use cyberapi_core::model::{
@@ -842,6 +842,11 @@ impl CollectionStore for Scoped {
                     .await
                     .map_err(db)?;
             }
+            sqlx::query(this.dialect.sql(sql::COOKIES_DELETE_COLLECTION))
+                .bind(id.as_str().to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             sqlx::query(this.dialect.sql(sql::COLLECTION_DELETE))
                 .bind(id.as_str().to_string())
                 .execute(&mut *tx)
@@ -1943,11 +1948,16 @@ fn cookie_key(domain: &str, path: &str, name: &str) -> String {
 
 /// The account's own: no project, so no role to work out.
 impl CookieStore for Scoped {
-    fn list(&self) -> StoreFuture<Vec<Cookie>> {
-        self.run(|this| async move {
+    fn list(&self, scope: CookieScope) -> StoreFuture<Vec<Cookie>> {
+        self.run(move |this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            if let Some(collection) = scope.project() {
+                this.require(&mut conn, collection, CollectionRole::Viewer).await?;
+            }
             let found = sqlx::query(this.dialect.sql(sql::COOKIES_OF))
                 .bind(this.account())
-                .fetch_all(&this.pool)
+                .bind(scope.collection_str().to_string())
+                .fetch_all(&mut *conn)
                 .await
                 .map_err(db)?;
             let mut cookies: Vec<Cookie> = found
@@ -1959,15 +1969,20 @@ impl CookieStore for Scoped {
         })
     }
 
-    fn put(&self, cookies: Vec<Cookie>) -> StoreFuture<()> {
-        self.run(|this| async move {
+    fn put(&self, scope: CookieScope, cookies: Vec<Cookie>) -> StoreFuture<()> {
+        self.run(move |this| async move {
             let at = now();
             let mut tx = this.pool.begin().await.map_err(db)?;
+            if let Some(collection) = scope.project() {
+                this.require(&mut tx, collection, CollectionRole::Viewer).await?;
+            }
+            let col = scope.collection_str().to_string();
             for cookie in cookies {
                 let key = cookie_key(&cookie.domain, &cookie.path, &cookie.name);
                 if cookie.is_expired(at) {
                     sqlx::query(this.dialect.sql(sql::COOKIE_DELETE))
                         .bind(this.account())
+                        .bind(col.clone())
                         .bind(key)
                         .execute(&mut *tx)
                         .await
@@ -1975,6 +1990,7 @@ impl CookieStore for Scoped {
                 } else {
                     sqlx::query(this.dialect.pick(&sql::COOKIE_UPSERT))
                         .bind(this.account())
+                        .bind(col.clone())
                         .bind(key)
                         .bind(serde_json::to_string(&cookie).map_err(db)?)
                         .execute(&mut *tx)
@@ -1986,23 +2002,33 @@ impl CookieStore for Scoped {
         })
     }
 
-    fn delete(&self, domain: String, path: String, name: String) -> StoreFuture<()> {
-        self.run(|this| async move {
+    fn delete(&self, scope: CookieScope, domain: String, path: String, name: String) -> StoreFuture<()> {
+        self.run(move |this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            if let Some(collection) = scope.project() {
+                this.require(&mut conn, collection, CollectionRole::Viewer).await?;
+            }
             sqlx::query(this.dialect.sql(sql::COOKIE_DELETE))
                 .bind(this.account())
+                .bind(scope.collection_str().to_string())
                 .bind(cookie_key(&domain, &path, &name))
-                .execute(&this.pool)
+                .execute(&mut *conn)
                 .await
                 .map_err(db)?;
             Ok(())
         })
     }
 
-    fn clear(&self) -> StoreFuture<()> {
-        self.run(|this| async move {
+    fn clear(&self, scope: CookieScope) -> StoreFuture<()> {
+        self.run(move |this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            if let Some(collection) = scope.project() {
+                this.require(&mut conn, collection, CollectionRole::Viewer).await?;
+            }
             sqlx::query(this.dialect.sql(sql::COOKIES_CLEAR))
                 .bind(this.account())
-                .execute(&this.pool)
+                .bind(scope.collection_str().to_string())
+                .execute(&mut *conn)
                 .await
                 .map_err(db)?;
             Ok(())

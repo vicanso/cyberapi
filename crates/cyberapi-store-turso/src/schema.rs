@@ -143,6 +143,21 @@ const MIGRATIONS: &[&[&str]] = &[
         )",
         "CREATE INDEX IF NOT EXISTS variable_environments_collection ON variable_environments (collection)",
     ],
+    // 8: per-project cookie jar isolation (R19): scope cookies by
+    // `collection` (`''` for the shared jar across projects).
+    &[
+        "CREATE TABLE IF NOT EXISTS cookies_v2 (
+            collection TEXT NOT NULL DEFAULT '',
+            key TEXT NOT NULL,
+            doc TEXT NOT NULL,
+            PRIMARY KEY (collection, key)
+        )",
+        "INSERT OR IGNORE INTO cookies_v2 (collection, key, doc)
+            SELECT '', key, doc FROM cookies",
+        "DROP TABLE cookies",
+        "ALTER TABLE cookies_v2 RENAME TO cookies",
+        "CREATE INDEX IF NOT EXISTS cookies_collection ON cookies (collection)",
+    ],
 ];
 
 /// Migration 7's named environments (#61): also what the repair of the old

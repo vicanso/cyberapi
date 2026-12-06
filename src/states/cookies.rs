@@ -1,13 +1,13 @@
-//! The reader's cookie jar, as its dialog edits it (M9).
+//! The reader's cookie jar, as its dialog edits it (M9 / R19).
 //!
 //! A cookie's value is saved 300 ms after the last key, its expiry at once
 //! (F9.6); adding (F9.5), removing and clearing (F9.7) are immediate. The
-//! jar is read when the dialog opens: what requests add meanwhile shows the
-//! next time.
+//! jar is read when the dialog opens or switches scope: what requests add
+//! meanwhile shows the next time.
 
 use super::{Load, run_store};
 use cyberapi_core::Timestamp;
-use cyberapi_core::cookie::Cookie;
+use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_store::{Storage, StoreError};
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use std::collections::HashMap;
@@ -29,15 +29,17 @@ pub enum CookiesEvent {
 
 pub struct CookiesState {
     storage: Storage,
+    scope: CookieScope,
     cookies: Vec<Cookie>,
     load: Load,
     saving: HashMap<CookieKey, Task<()>>,
+    load_gen: u64,
 }
 
 impl EventEmitter<CookiesEvent> for CookiesState {}
 
 impl CookiesState {
-    pub fn new(storage: Storage, cx: &mut Context<Self>) -> Self {
+    pub fn new(storage: Storage, scope: CookieScope, cx: &mut Context<Self>) -> Self {
         // A value still waiting when the dialog goes is saved then.
         cx.on_release(|this, cx| {
             let waiting: Vec<Cookie> = this
@@ -47,7 +49,7 @@ impl CookiesState {
                 .cloned()
                 .collect();
             if !waiting.is_empty() {
-                let call = this.storage.cookies().put(waiting);
+                let call = this.storage.cookies().put(this.scope.clone(), waiting);
                 cx.background_spawn(async move {
                     if let Err(error) = call.await {
                         tracing::warn!(%error, "a cookie could not be saved");
@@ -59,12 +61,46 @@ impl CookiesState {
         .detach();
         let mut state = Self {
             storage,
+            scope,
             cookies: Vec::new(),
             load: Load::Loading,
             saving: HashMap::new(),
+            load_gen: 0,
         };
         state.reload(cx);
         state
+    }
+
+    pub fn scope(&self) -> &CookieScope {
+        &self.scope
+    }
+
+    /// R19: flushes pending value edits to the previous scope before loading
+    /// the newly chosen jar.
+    pub fn set_scope(&mut self, scope: CookieScope, cx: &mut Context<Self>) {
+        if self.scope == scope {
+            return;
+        }
+        let waiting: Vec<Cookie> = self
+            .cookies
+            .iter()
+            .filter(|cookie| self.saving.contains_key(&key_of(cookie)))
+            .cloned()
+            .collect();
+        self.saving.clear();
+        if !waiting.is_empty() {
+            let previous = self.scope.clone();
+            run_store(cx, self.storage.cookies().put(previous, waiting), |_, result, cx| {
+                if let Err(error) = result {
+                    cx.emit(CookiesEvent::Failed(error));
+                }
+            });
+        }
+        self.scope = scope;
+        self.cookies.clear();
+        self.load = Load::Loading;
+        self.reload(cx);
+        cx.notify();
     }
 
     pub fn cookies(&self) -> &[Cookie] {
@@ -76,7 +112,13 @@ impl CookiesState {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        run_store(cx, self.storage.cookies().list(), |this, result, cx| {
+        self.load_gen += 1;
+        let expected_gen = self.load_gen;
+        let scope = self.scope.clone();
+        run_store(cx, self.storage.cookies().list(scope), move |this, result, cx| {
+            if this.load_gen != expected_gen {
+                return;
+            }
             match result {
                 Ok(cookies) => {
                     this.cookies = cookies;
@@ -93,12 +135,18 @@ impl CookiesState {
 
     /// F9.5: replaces a cookie with the same domain, path and name.
     pub fn add(&mut self, cookie: Cookie, cx: &mut Context<Self>) {
+        let scope = self.scope.clone();
         run_store(
             cx,
-            self.storage.cookies().put(vec![cookie]),
-            |this, result, cx| match result {
-                Ok(()) => this.reload(cx),
-                Err(error) => cx.emit(CookiesEvent::Failed(error)),
+            self.storage.cookies().put(scope.clone(), vec![cookie]),
+            move |this, result, cx| {
+                if this.scope != scope {
+                    return;
+                }
+                match result {
+                    Ok(()) => this.reload(cx),
+                    Err(error) => cx.emit(CookiesEvent::Failed(error)),
+                }
             },
         );
     }
@@ -112,11 +160,16 @@ impl CookiesState {
         }
         cookie.value = value;
         let key = key.clone();
+        let scope = self.scope.clone();
         let task = cx.spawn({
             let key = key.clone();
             async move |this, cx| {
                 cx.background_executor().timer(SAVE_DELAY).await;
-                let _ = this.update(cx, |this, cx| this.save(&key, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if this.scope == scope {
+                        this.save(&key, cx);
+                    }
+                });
             }
         });
         self.saving.insert(key, task);
@@ -142,14 +195,20 @@ impl CookiesState {
         let expired = cookie
             .expires
             .is_some_and(|at| at <= Timestamp::from_utc(jiff::Timestamp::now()));
+        let scope = self.scope.clone();
         run_store(
             cx,
-            self.storage.cookies().put(vec![cookie]),
-            move |this, result, cx| match result {
-                // An expiry in the past removed it.
-                Ok(()) if expired => this.reload(cx),
-                Ok(()) => {}
-                Err(error) => cx.emit(CookiesEvent::Failed(error)),
+            self.storage.cookies().put(scope.clone(), vec![cookie]),
+            move |this, result, cx| {
+                if this.scope != scope {
+                    return;
+                }
+                match result {
+                    // An expiry in the past removed it.
+                    Ok(()) if expired => this.reload(cx),
+                    Ok(()) => {}
+                    Err(error) => cx.emit(CookiesEvent::Failed(error)),
+                }
             },
         );
     }
@@ -161,7 +220,7 @@ impl CookiesState {
         let (domain, path, name) = key.clone();
         run_store(
             cx,
-            self.storage.cookies().delete(domain, path, name),
+            self.storage.cookies().delete(self.scope.clone(), domain, path, name),
             |_, result, cx| {
                 if let Err(error) = result {
                     cx.emit(CookiesEvent::Failed(error));
@@ -175,7 +234,7 @@ impl CookiesState {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.saving.clear();
         self.cookies.clear();
-        run_store(cx, self.storage.cookies().clear(), |_, result, cx| {
+        run_store(cx, self.storage.cookies().clear(self.scope.clone()), |_, result, cx| {
             if let Err(error) = result {
                 cx.emit(CookiesEvent::Failed(error));
             }

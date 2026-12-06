@@ -552,6 +552,8 @@ search = "Search names, domains or values"
 no_match = "No cookie has “%{keyword}”"
 title = "Cookies"
 hint = "Kept from every response and sent with every request they match, in all projects."
+hint_project = "Kept from every response and sent with every request in this project alone. The shared jar across other projects is left alone."
+isolate_project = "Isolate cookies to this project"
 name = "Name"
 value = "Value"
 domain = "Domain"
@@ -567,6 +569,7 @@ bad_expires = "Write the expiry as YYYY-MM-DD HH:MM:SS, or leave it empty for a 
 clear = "Clear all"
 clear_title = "Clear every cookie?"
 clear_description = "Every cookie of every site goes."
+clear_project_description = "Every cookie kept for this project goes; the shared jar is left intact."
 
 [settings]
 auto_backup = "Back up every day"
