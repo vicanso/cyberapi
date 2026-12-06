@@ -429,7 +429,7 @@ Query、路径参数和请求头的类型、必填、format 和枚举。已完�
 | 批次 | 编号 | 功能 | 规模 | 数据模型 | 依赖 | 状态 |
 |---|---|---|---|---|---|---|
 | 0 | PERF-17 | 网页版体积预算与 CI 检查 | S | 不变 | — | 已完成 |
-| 0 | A5-spike | Boa 原型验证（不合并依赖） | S | 不变 | — | 待做 |
+| 0 | A5-spike | Boa 原型验证（不合并依赖） | S | 不变 | — | 已完成 |
 | 0 | DIST-1 | 安装渠道：Homebrew tap、winget、Scoop | S | 不变 | — | 待做 |
 | 0 | R4 | 环境颜色 | S | +1 | — | 待做 |
 | 0 | R19 | Cookie 可按项目隔离 | S–M | 不变（Cookie 表加列） | — | 待做 |
@@ -459,12 +459,11 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 #### A5-spike Boa 原型验证
 
-- 默认：在临时分支或临时 crate 里把 `boa_engine` 编到 `wasm32-unknown-unknown`，**不合并进 main 的依赖**。量出下面四项，写进 A5 的设计文档：
-  1. 网页版 `.wasm.zst` 的增量；
-  2. 新建一个执行环境（Context）、执行一段百行脚本的耗时，桌面和 wasm 各测一次；
-  3. 怎样限制一次执行：wasm 里没有线程，不能靠另一个线程计时打断。确认 Boa 的 `RuntimeLimits`（循环次数、递归深度）、堆大小或其他中断手段，能否做到“限时间、限内存”；
-  4. 用 Rust 实现后注入给脚本的 MD5 / SHA-1 / SHA-256 / SHA-512 / HMAC / Base64，能否按 crypto-js 的调用方式工作（如 `CryptoJS.HmacSHA256(msg, key).toString(CryptoJS.enc.Hex)`）。
-- 默认：体积增量吃掉了 PERF-17 预算的余量，或者第 3 项做不到时，停下来报告维护者，不要自行更换引擎。
+- 已完成（2026-12-06，未合并进 `main` 依赖，详见证据 [scripts-design.md](./scripts-design.md) §1）：
+  1. **网页版 `.wasm.zst` 增量**：`boa_engine 0.22.0`（`default-features = false, features = ["js"]`）+ `CryptoJS` 垫片使 `cyberapi_web_bg.wasm` 从 `26,423,819` 增至 `29,779,685` bytes（`+3,355,866` bytes），`.wasm.zst` 从 `7,841,059` 增至 `8,566,237` bytes（`+725,178` bytes / `+708.18 KiB`，`+9.25%`），占用了 `PERF-17` 10% 余量（`784,105` bytes）的 92.5%，仅余 `58,927` bytes；第 3 批正式实现 `A5` 时大概率需维护者确认上调预算；
+  2. **105 行脚本耗时**（200 次运行）：原生 `--release` Context 创建 `0.443 ms`（P95 `0.825 ms`）+ 脚本 eval `0.353 ms`（P95 `0.372 ms`）；wasm32（Node v24）Context 创建 `1.036 ms`（P95 `2.625 ms`）+ 脚本 eval `0.880 ms`（P95 `1.064 ms`）；
+  3. **沙箱限制**：`RuntimeLimits` 可拦死循环、`String.repeat` 与无限递归，但 `loop_iteration_limit` 按单帧计数（存在跨帧放大），且 `RuntimeLimits` 与 `HostHooks::max_buffer_size` 不限制普通 JS 字符串拼接倍增（22 次循环可分配 32 MiB+ 字符串）和单次灾难性正则回溯（24 个 `a` 耗时 `283.91 ms` / wasm `707.23 ms`）；已给出第 3 批应对方案（bridge 侧短生命周期沙箱子进程 + 网页侧 Web Worker 可终止执行）待维护者审阅；
+  4. **`CryptoJS` 兼容**：基于 Rust `NativeFunction`（复用现有 `md-5` / `sha1` / `sha2` / `hmac` / `base64`）+ `WordArray` 包装，已验证 `MD5` / `SHA1` / `SHA256` / `SHA512` / `HmacSHA256` 与 `enc.Hex` / `enc.Base64` / `enc.Utf8.parse` 全部通过标准测试向量。
 
 #### DIST-1 安装渠道
 
