@@ -134,6 +134,7 @@ On the desktop, back up and restore in the same format as the earlier Tauri app.
 - The server keeps the last 50 versions of a project, taken before each sync. An editor restores one from **Versions…**. The copy that was replaced is kept too, so a restore can be undone.
 - Compare a version with now, or with the version after it (*0.4.1*): folders and APIs added, removed, renamed, moved or edited, and variables and environments that changed. Open an edited API to see where its request differs.
 - When configured on the server (*0.7.1*), projects are mirrored one-way to a Git repository in YAML directory format without ever affecting sync; failed pushes mark revisions as **Mirror not pushed** in **Versions…** and catch up automatically.
+- Project **Notification channels** (*0.7.1*, shared with scheduled monitors) send a summary when a server project syncs changes (who synced, plus added / removed / modified / moved counts, without secret or variable values) and a deep link to compare that version over Webhook, Feishu, DingTalk, WeCom, or Slack.
 - When the server is set up for OpenID Connect (*0.4.1*), the sign-in page and the desktop offer single sign-on. An invited account whose name is that person's email is linked on the first sign-in. The password still works.
 
 ## AI assistants

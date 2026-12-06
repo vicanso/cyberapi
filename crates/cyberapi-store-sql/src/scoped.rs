@@ -345,24 +345,39 @@ impl Scoped {
     /// empty one — a project made to be uploaded into — is not kept.
     /// G4: `current` as it is, kept as a version unless it is empty; what
     /// it is, for what replaces it to be told apart from it.
-    async fn keep_version(&self, conn: &mut AnyConnection, current: &Collection) -> Result<ProjectConfig, StoreError> {
+    async fn keep_version(
+        &self,
+        conn: &mut AnyConnection,
+        current: &Collection,
+    ) -> Result<(ProjectConfig, Option<String>, String), StoreError> {
         let collection = &current.id;
         let config = self
             .config_of(conn, collection, current.name.clone(), current.description.clone())
             .await?;
-        if config.is_empty() {
-            return Ok(config);
-        }
-        let by = sqlx::query(self.dialect.sql(sql::ACCOUNT_INFO))
+        let (by, actor) = match sqlx::query(self.dialect.sql(sql::ACCOUNT_INFO))
             .bind(self.account())
             .fetch_optional(&mut *conn)
             .await
             .map_err(db)?
-            .map(|row| rows::text(&row, 1))
-            .transpose()?
-            .unwrap_or_default();
+        {
+            Some(row) => {
+                let name = rows::text(&row, 1)?;
+                let display = rows::text(&row, 2)?;
+                let actor = if display.trim().is_empty() {
+                    name.clone()
+                } else {
+                    display
+                };
+                (name, actor)
+            }
+            None => (String::new(), String::new()),
+        };
+        if config.is_empty() {
+            return Ok((config, None, actor));
+        }
+        let version_id = new_id();
         sqlx::query(self.dialect.sql(sql::VERSION_INSERT))
-            .bind(new_id())
+            .bind(version_id.clone())
             .bind(collection.as_str().to_string())
             .bind(current.revision as i64)
             .bind(now().to_rfc3339())
@@ -387,7 +402,7 @@ impl Scoped {
                 .await
                 .map_err(db)?;
         }
-        Ok(config)
+        Ok((config, Some(version_id), actor))
     }
 
     async fn tree_frame(
@@ -1234,7 +1249,7 @@ impl TreeStore for Scoped {
                 });
             }
             // G4: what it was, kept before it is replaced.
-            let before = this.keep_version(&mut tx, &current).await?;
+            let (before, version_id, actor) = this.keep_version(&mut tx, &current).await?;
             let id = collection.as_str().to_string();
             // PERF-7: only an id the project did not have may be another
             // project's; asked one at a time, a sync of a big project asked
@@ -1395,17 +1410,30 @@ impl TreeStore for Scoped {
                 ..Default::default()
             };
             this.write_change(&mut tx, &collection, &top).await?;
+            let synced_at = now();
             sqlx::query(this.dialect.sql(sql::COLLECTION_UPDATE))
                 .bind(config.name.clone())
                 .bind(config.description.clone())
-                .bind(now().to_rfc3339())
+                .bind(synced_at.to_rfc3339())
                 .bind(id)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
             let next_revision = current.revision + 1;
+            let summary = cyberapi_core::versions::changes(&before, &config).summary();
             crate::git_mirror::enqueue_with_config(&this, &mut tx, &collection, next_revision, &config).await?;
             tx.commit().await.map_err(db)?;
+            if !summary.is_empty() {
+                this.store.notify_project_synced(crate::ProjectSyncEvent {
+                    collection,
+                    project_name: config.name,
+                    actor,
+                    revision: next_revision,
+                    version_id,
+                    synced_at,
+                    summary,
+                });
+            }
             Ok(next_revision)
         })
     }

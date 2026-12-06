@@ -236,6 +236,12 @@ impl Bridge {
             .map_err(|err| err.to_string())
     }
 
+    /// R16a: awaits all spawned project-sync webhook notifications (for tests).
+    #[doc(hidden)]
+    pub async fn flush_notifications(&self) {
+        self.inner.monitors.flush_notifications().await;
+    }
+
     /// Turns single sign-on on. The three of issuer, client id and client
     /// secret come together; a blank one counts as unset. Call this before
     /// the bridge is shared.

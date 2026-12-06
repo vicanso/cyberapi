@@ -7,7 +7,9 @@ use cyberapi_core::model::HttpMethod;
 use cyberapi_core::prefs::Timeouts;
 use cyberapi_core::send::PreparedRequest;
 use cyberapi_core::version;
+use cyberapi_core::versions::{ProjectChangeAlert, format_project_change_alert};
 use cyberapi_http::{HttpEngine, SendFuture, Watch};
+use cyberapi_store_sql::{ProjectSyncEvent, SqlStore};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -63,6 +65,56 @@ pub(crate) async fn send_webhook(engine: &dyn HttpEngine, url: &str, payload: &V
         return Err(format!("webhook answered HTTP {}", exchange.status));
     }
     Ok(())
+}
+
+/// Delivers R16a project-sync notifications to all enabled channels subscribing
+/// to project changes (`on_project_change`). Never blocks or fails the sync.
+pub(crate) async fn send_project_sync_notifications(
+    store: &SqlStore,
+    counted_engine: &CountedEngine,
+    public_url: Option<&str>,
+    event: ProjectSyncEvent,
+) {
+    let channels = match store.project_channels(&event.collection).await {
+        Ok(channels) => channels,
+        Err(error) => {
+            tracing::warn!(collection = %event.collection, %error, "failed loading project notification channels");
+            return;
+        }
+    };
+    let targets: Vec<_> = channels
+        .into_iter()
+        .filter(|ch| ch.enabled && ch.on_project_change)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let compare_url = public_url.map(|base| match event.version_id.as_deref() {
+        Some(vid) => format!("{base}/#project={}&version={vid}", event.collection),
+        None => format!("{base}/#project={}&version=latest", event.collection),
+    });
+    let alert = ProjectChangeAlert {
+        project_id: &event.collection,
+        project_name: &event.project_name,
+        actor: &event.actor,
+        revision: event.revision,
+        version_id: event.version_id.as_deref(),
+        synced_at: event.synced_at,
+        summary: event.summary,
+        compare_url: compare_url.as_deref(),
+    };
+    for channel in targets {
+        let payload = format_project_change_alert(&alert, channel.kind);
+        if let Err(error) = send_webhook(counted_engine, &channel.url, &payload).await {
+            tracing::warn!(
+                collection = %event.collection,
+                channel = %channel.id,
+                revision = event.revision,
+                %error,
+                "project change webhook failed"
+            );
+        }
+    }
 }
 
 /// Resolves the external base URL used in monitor/project-change notification

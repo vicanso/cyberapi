@@ -572,10 +572,11 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - 运行弹窗结束后可以打开运行记录；现有的导出 JUnit / HTML 也能从运行记录里导。
   - 实现摘要：`crates/cyberapi-core/src/run_record.rs`（`RunRecord`、`RunTrigger`、`RunStepRecord`、`CheckRecord`、`sanitize_text` 先打码再按 UTF-8 边界截断 1 KB、`report_cases`、`compare_runs`），`RunRecordStore` + 一致性检查（`MemoryStore` / `TursoStore` 迁移 v9 / `SqlStore` `0015_run_records.sql` + `add_monitor_run` / `BridgeStore` `Call::Runs*`），`RunState` 自动落库、`RunRecordsState`、`src/views/workspace/run_records_dialog.rs` 与 `run_records_compare.rs`；`cargo test --all`、`make check-web`、`make test-sql` 与隔离桌面 Retina 双主题中英文截图验证通过。
 
-#### R16a 项目变更通知
+#### R16a 项目变更通知（**已完成**）
 
 - 已定：服务器项目同步成功后，往项目的通知渠道发一条消息（如“张三同步了 3 处修改”），附上历史版本对比的链接；复用 G7 的通知渠道。接口上的评论和 @提及不做。
 - 默认：每个渠道可以分别勾选“监控”和“项目变更”。消息里按 G8 的对比给出新增、删除、修改、移动的数量。一次同步发一条，不合并。不经过同步的写入（读者的设置、响应历史）不通知。
+- 实现摘要：`crates/cyberapi-core/src/versions.rs`（`ChangeSummary`、`ProjectChanges::summary`、`ProjectChangeAlert` 与 5 种渠道格式的 `format_project_change_alert`），`cyberapi-store-sql`（`ProjectSyncEvent`、`MonitorRunner::on_project_synced`、`Scoped::keep_version`/`replace` 提交后触发，保留 `saved_by` 不变且非同步写入与无改动提交不通知），`cyberapi-bridge`（`notify::send_project_sync_notifications` 全局并发受控 Webhook 发送与 `--public-url` 版本对比深链接、`MonitorService::flush_notifications` 与 PostgreSQL + MySQL / E2E 集成测试），`src/this_build.rs`（`#project=…&version=<id|latest>` 深链接）与 `src/views/workspace/{versions_dialog,monitors/mod,palette}.rs`（直达历史版本对比、`历史版本…` 内**通知渠道…**快捷按钮与命令面板入口）；双语文档、SQL/E2E、隔离 UI 截图与双端门禁验证通过。
 
 ### 第 3 批
 

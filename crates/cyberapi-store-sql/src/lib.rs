@@ -22,7 +22,7 @@ pub use directory::Passwords;
 pub use git_mirror::{CompletedMirrorJob, GitMirrorJob};
 pub use leader::{LeaderGuard, LeaderKey};
 pub use monitor_crypto::parse_monitor_key;
-pub use monitors::{ClaimedMonitor, MonitorRow, MonitorRunner};
+pub use monitors::{ClaimedMonitor, MonitorRow, MonitorRunner, ProjectSyncEvent};
 pub use sql::Dialect;
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};

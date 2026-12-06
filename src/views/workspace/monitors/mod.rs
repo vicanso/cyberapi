@@ -29,7 +29,13 @@ use rust_i18n::t;
 
 /// Opens the project's scheduled monitors and notification channels dialog.
 pub fn open_monitors_dialog(workspace: Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
+    open_monitors_dialog_at(workspace, MonitorsTab::Monitors, window, cx);
+}
+
+/// Opens the project's scheduled monitors dialog focused on `tab`.
+pub fn open_monitors_dialog_at(workspace: Entity<WorkspaceState>, tab: MonitorsTab, window: &mut Window, cx: &mut App) {
     let monitors = cx.new(|cx| MonitorsState::new(workspace.clone(), cx));
+    monitors.update(cx, |s, cx| s.set_tab(tab, cx));
     let view = cx.new(|cx| MonitorsView::new(workspace, monitors, window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog

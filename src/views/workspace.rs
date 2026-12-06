@@ -600,8 +600,8 @@ impl WorkspaceView {
                 crate::this_build::DeepLink::RunRecord { monitor, run, .. } => {
                     run_records_dialog::open_run_records_dialog(ws, run, monitor, window, cx);
                 }
-                crate::this_build::DeepLink::Version { .. } => {
-                    versions_dialog::open_versions_dialog(ws, window, cx);
+                crate::this_build::DeepLink::Version { version, .. } => {
+                    versions_dialog::open_versions_dialog_at(ws, version, window, cx);
                 }
             });
         }

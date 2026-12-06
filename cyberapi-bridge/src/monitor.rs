@@ -2,7 +2,7 @@
 //! OAuth handling, secret-masked run recording, and state-change alerts.
 
 use crate::in_flight::InFlight;
-use crate::notify::{CountedEngine, send_webhook};
+use crate::notify::{CountedEngine, send_project_sync_notifications, send_webhook};
 use cyberapi_core::cookie::CookieScope;
 use cyberapi_core::monitor::{
     CronSchedule, DEFAULT_MIN_INTERVAL_SECS, DEFAULT_MONITOR_RUN_LIMIT, MonitorAlert, MonitorHealth,
@@ -20,7 +20,7 @@ use cyberapi_core::{CollectionId, Timestamp, inherit, version};
 use cyberapi_http::HttpEngine;
 use cyberapi_service::{RunStep, Sender, SleepFn, StepResult, Tokens, run_with_options};
 use cyberapi_store::{MemoryStore, NewCollection, Refusal, StoreError, StoreFuture};
-use cyberapi_store_sql::{ClaimedMonitor, LeaderKey, MonitorRunner, SqlStore, parse_monitor_key};
+use cyberapi_store_sql::{ClaimedMonitor, LeaderKey, MonitorRunner, ProjectSyncEvent, SqlStore, parse_monitor_key};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -72,6 +72,7 @@ pub(crate) struct MonitorService {
     engine: Arc<dyn HttpEngine>,
     in_flight: Arc<InFlight>,
     public_url: Option<String>,
+    pending_notifications: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 impl MonitorService {
@@ -86,6 +87,25 @@ impl MonitorService {
             engine,
             in_flight,
             public_url,
+            pending_notifications: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub(crate) async fn flush_notifications(&self) {
+        loop {
+            let pending = {
+                let mut guard = self
+                    .pending_notifications
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut *guard)
+            };
+            if pending.is_empty() {
+                break;
+            }
+            for handle in pending {
+                let _ = handle.await;
+            }
         }
     }
 }
@@ -94,6 +114,27 @@ impl MonitorRunner for MonitorService {
     fn run_now(&self, _collection: CollectionId, id: String) -> StoreFuture<RunRecord> {
         let this = self.clone();
         Box::pin(async move { execute_monitor(&this, &id, now_utc()).await })
+    }
+
+    fn on_project_synced(&self, event: ProjectSyncEvent) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let store = self.store.clone();
+        let counted = CountedEngine {
+            engine: self.engine.clone(),
+            in_flight: self.in_flight.clone(),
+        };
+        let public_url = self.public_url.clone();
+        let handle = rt.spawn(async move {
+            send_project_sync_notifications(&store, &counted, public_url.as_deref(), event).await;
+        });
+        let mut guard = self
+            .pending_notifications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|h| !h.is_finished());
+        guard.push(handle);
     }
 }
 

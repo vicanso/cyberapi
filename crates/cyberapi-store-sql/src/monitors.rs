@@ -4,6 +4,7 @@
 use crate::monitor_crypto::{decrypt_secret, encrypt_secret};
 use crate::scoped::Scoped;
 use crate::{SqlStore, db, new_id, now, rows, sql};
+use cyberapi_core::Timestamp;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::monitor::{
     ChannelInput, ChannelKind, CronSchedule, DEFAULT_MIN_INTERVAL_SECS, DEFAULT_MONITOR_RUN_LIMIT, Monitor,
@@ -12,7 +13,8 @@ use cyberapi_core::monitor::{
 use cyberapi_core::run_record::RunRecord;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::ProjectConfig;
-use cyberapi_core::{AccountId, CollectionId, EnvironmentId, ItemId, Timestamp, VariableId};
+use cyberapi_core::versions::ChangeSummary;
+use cyberapi_core::{AccountId, CollectionId, EnvironmentId, ItemId, VariableId};
 use cyberapi_store::rules::required_name;
 use cyberapi_store::{Entity, MonitorStore, Refusal, StoreError, StoreFuture};
 use sqlx::{AnyConnection, Row as _};
@@ -20,9 +22,23 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 
-/// Bridge callback invoked by `MonitorStore::trigger` (`Run now`).
+/// Event emitted after a non-empty server project sync commits (R16a).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSyncEvent {
+    pub collection: CollectionId,
+    pub project_name: String,
+    pub actor: String,
+    pub revision: u64,
+    pub version_id: Option<String>,
+    pub synced_at: Timestamp,
+    pub summary: ChangeSummary,
+}
+
+/// Bridge callback invoked by `MonitorStore::trigger` (`Run now`) and R16a sync events.
 pub trait MonitorRunner: Send + Sync {
     fn run_now(&self, collection: CollectionId, id: String) -> StoreFuture<RunRecord>;
+
+    fn on_project_synced(&self, _event: ProjectSyncEvent) {}
 }
 
 #[derive(Clone)]
@@ -622,10 +638,17 @@ impl SqlStore {
         self
     }
 
-    /// Registers the bridge's immediate monitor runner (`Run now`).
+    /// Registers the bridge's immediate monitor runner (`Run now`) and sync notifier.
     pub fn set_monitor_runner(&self, runner: Arc<dyn MonitorRunner>) {
         if let Ok(mut slot) = self.monitors.runner.write() {
             *slot = Some(runner);
+        }
+    }
+
+    pub(crate) fn notify_project_synced(&self, event: ProjectSyncEvent) {
+        let runner = self.monitors.runner.read().ok().and_then(|slot| slot.clone());
+        if let Some(runner) = runner {
+            runner.on_project_synced(event);
         }
     }
 

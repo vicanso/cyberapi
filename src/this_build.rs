@@ -62,7 +62,7 @@ pub(crate) fn parse_deep_link_hash(hash: &str) -> Option<DeepLink> {
     }
     version.map(|v| DeepLink::Version {
         collection,
-        version: Some(v),
+        version: (v != "latest").then_some(v),
     })
 }
 
@@ -1473,6 +1473,13 @@ mod tests {
             Some(DeepLink::Version {
                 collection: CollectionId::new("01PROJ"),
                 version: Some("01VER".into()),
+            })
+        );
+        assert_eq!(
+            parse_deep_link_hash("#project=01PROJ&version=latest"),
+            Some(DeepLink::Version {
+                collection: CollectionId::new("01PROJ"),
+                version: None,
             })
         );
     }

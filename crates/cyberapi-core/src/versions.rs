@@ -6,8 +6,11 @@
 //! API's request is compared line by line as [`request_text`] writes it.
 
 use crate::model::{HttpMethod, HttpRequest, VariableCategory};
+use crate::monitor::ChannelKind;
 use crate::sync::ProjectConfig;
-use crate::{EnvironmentId, ItemId};
+use crate::{CollectionId, EnvironmentId, ItemId, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// What became of something both versions could have.
@@ -64,10 +67,136 @@ pub struct ProjectChanges {
     pub reordered: bool,
 }
 
+/// Counts of G8 changes produced by a single server project sync (R16a).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSummary {
+    pub added: usize,
+    pub removed: usize,
+    pub modified: usize,
+    pub moved: usize,
+    pub total: usize,
+}
+
+impl ChangeSummary {
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+}
+
 impl ProjectChanges {
     /// Nothing changed.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Aggregates item, variable, environment, and project metadata changes into R16a counts.
+    pub fn summary(&self) -> ChangeSummary {
+        let mut added = 0usize;
+        let mut removed = 0usize;
+        let mut modified = 0usize;
+        let mut moved = 0usize;
+        let all = self
+            .items
+            .iter()
+            .map(|item| &item.change)
+            .chain(self.variables.iter().map(|var| &var.change))
+            .chain(self.environments.iter().map(|env| &env.change));
+        for change in all {
+            match change {
+                Change::Added => added += 1,
+                Change::Removed => removed += 1,
+                Change::Changed {
+                    renamed_from,
+                    moved: is_moved,
+                    edited,
+                } => {
+                    if *is_moved {
+                        moved += 1;
+                    }
+                    if *edited || renamed_from.is_some() {
+                        modified += 1;
+                    }
+                }
+            }
+        }
+        modified +=
+            usize::from(self.renamed_from.is_some()) + usize::from(self.description) + usize::from(self.settings);
+        moved += usize::from(self.reordered);
+        ChangeSummary {
+            added,
+            removed,
+            modified,
+            moved,
+            total: added + removed + modified + moved,
+        }
+    }
+}
+
+/// Server-project sync summary delivered to notification channels (R16a).
+#[derive(Clone, Debug)]
+pub struct ProjectChangeAlert<'a> {
+    pub project_id: &'a CollectionId,
+    pub project_name: &'a str,
+    pub actor: &'a str,
+    pub revision: u64,
+    pub version_id: Option<&'a str>,
+    pub synced_at: Timestamp,
+    pub summary: ChangeSummary,
+    pub compare_url: Option<&'a str>,
+}
+
+/// Formats an R16a project sync notification payload for each [`ChannelKind`].
+pub fn format_project_change_alert(alert: &ProjectChangeAlert<'_>, kind: ChannelKind) -> Value {
+    if kind == ChannelKind::Webhook {
+        return json!({
+            "event": "project.synced",
+            "project": { "id": alert.project_id, "name": alert.project_name },
+            "actor": alert.actor,
+            "revision": alert.revision,
+            "versionId": alert.version_id,
+            "syncedAt": alert.synced_at.to_rfc3339(),
+            "summary": {
+                "total": alert.summary.total,
+                "added": alert.summary.added,
+                "removed": alert.summary.removed,
+                "modified": alert.summary.modified,
+                "moved": alert.summary.moved,
+            },
+            "url": alert.compare_url,
+        });
+    }
+
+    let unit = if alert.summary.total == 1 { "change" } else { "changes" };
+    let mut lines = vec![
+        format!(
+            "[CyberAPI] {} synced {} {} in {} (r{})",
+            alert.actor, alert.summary.total, unit, alert.project_name, alert.revision
+        ),
+        format!(
+            "Changes: +{} added, -{} removed, ~{} modified, ->{} moved",
+            alert.summary.added, alert.summary.removed, alert.summary.modified, alert.summary.moved
+        ),
+    ];
+    if let Some(url) = alert.compare_url {
+        lines.push(format!("Compare: {url}"));
+    }
+    let text = lines.join("\n");
+    match kind {
+        ChannelKind::Slack => json!({ "text": text }),
+        ChannelKind::Feishu => json!({ "msg_type": "text", "content": { "text": text } }),
+        ChannelKind::DingTalk => json!({
+            "msgtype": "markdown",
+            "markdown": {
+                "title": format!("[CyberAPI] {} (r{})", alert.project_name, alert.revision),
+                "text": text,
+            }
+        }),
+        ChannelKind::WeCom => json!({
+            "msgtype": "markdown",
+            "markdown": { "content": text }
+        }),
+        ChannelKind::Webhook => Value::Null,
     }
 }
 
@@ -555,5 +684,124 @@ mod tests {
         assert!(text.lines().all(|line| line.len() < 200), "no long line");
         assert!(text.contains("definitions: 100000 characters, sha256 "), "{text}");
         assert!(text.contains("--- message ---\n{\n    \"id\": \"7\"\n}"), "{text}");
+    }
+
+    #[test]
+    fn change_summary_counts_items_vars_envs_metadata_and_reorder() {
+        assert!(changes(&old(), &old()).summary().is_empty());
+
+        let mut new = old();
+        new.name = "shop-v2".into();
+        new.description = "Updated description".into();
+        new.settings.public_docs = true;
+        new.apis.push(api("a-health", "health", "/health"));
+        new.apis.retain(|a| a.id != ItemId::new("a-login"));
+        if let Some(one) = new.apis.iter_mut().find(|a| a.id == ItemId::new("a-one")) {
+            one.request.uri = "/v2/users/{id}".into();
+        }
+        new.folders[0].children.retain(|id| *id != ItemId::new("a-one"));
+        new.top_order = vec!["f-users".into(), "a-one".into(), "a-health".into()];
+        new.variables.push(variable("v-key", "API_KEY", "secret-val"));
+        new.environments[0].name = "develop".into();
+
+        let summary = changes(&old(), &new).summary();
+        assert!(!summary.is_empty());
+        // Added: a-health, v-key => 2
+        // Removed: a-login => 1
+        // Modified: project name, description, settings, a-one, env dev=>develop => 5
+        // Moved: a-one => 1
+        assert_eq!(summary.added, 2);
+        assert_eq!(summary.removed, 1);
+        assert_eq!(summary.modified, 5);
+        assert_eq!(summary.moved, 1);
+        assert_eq!(summary.total, 9);
+
+        let mut reordered = old();
+        reordered.folders[0].children.reverse();
+        let reorder_summary = changes(&old(), &reordered).summary();
+        assert_eq!(
+            reorder_summary,
+            ChangeSummary {
+                added: 0,
+                removed: 0,
+                modified: 0,
+                moved: 1,
+                total: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn format_project_change_alert_covers_every_channel_kind_without_secrets() {
+        let project_id = CollectionId::new("01PROJ00000000000000000001");
+        let alert = ProjectChangeAlert {
+            project_id: &project_id,
+            project_name: "Orders API",
+            actor: "Ann Chen",
+            revision: 7,
+            version_id: Some("01VER00000000000000000006"),
+            synced_at: Timestamp::parse_lenient("2026-12-06T08:00:00Z"),
+            summary: ChangeSummary {
+                added: 2,
+                removed: 1,
+                modified: 3,
+                moved: 1,
+                total: 7,
+            },
+            compare_url: Some(
+                "https://api.example.com/#project=01PROJ00000000000000000001&version=01VER00000000000000000006",
+            ),
+        };
+
+        let webhook = format_project_change_alert(&alert, ChannelKind::Webhook);
+        assert_eq!(webhook["event"], "project.synced");
+        assert_eq!(webhook["actor"], "Ann Chen");
+        assert_eq!(webhook["revision"], 7);
+        assert_eq!(webhook["versionId"], "01VER00000000000000000006");
+        assert_eq!(webhook["summary"]["total"], 7);
+        assert_eq!(
+            webhook["url"],
+            "https://api.example.com/#project=01PROJ00000000000000000001&version=01VER00000000000000000006"
+        );
+
+        let slack = format_project_change_alert(&alert, ChannelKind::Slack);
+        let slack_text = slack["text"].as_str().expect("slack text");
+        assert!(slack_text.contains("Ann Chen synced 7 changes in Orders API (r7)"));
+        assert!(slack_text.contains("+2 added, -1 removed, ~3 modified, ->1 moved"));
+        assert!(slack_text.contains("Compare: https://api.example.com/"));
+
+        let feishu = format_project_change_alert(&alert, ChannelKind::Feishu);
+        assert_eq!(feishu["msg_type"], "text");
+        assert!(feishu["content"]["text"].as_str().expect("feishu").contains("(r7)"));
+
+        let ding = format_project_change_alert(&alert, ChannelKind::DingTalk);
+        assert_eq!(ding["msgtype"], "markdown");
+        assert_eq!(ding["markdown"]["title"], "[CyberAPI] Orders API (r7)");
+
+        let wecom = format_project_change_alert(&alert, ChannelKind::WeCom);
+        assert_eq!(wecom["msgtype"], "markdown");
+        assert!(
+            wecom["markdown"]["content"]
+                .as_str()
+                .expect("wecom")
+                .contains("Ann Chen")
+        );
+
+        let no_url = ProjectChangeAlert {
+            version_id: None,
+            compare_url: None,
+            summary: ChangeSummary {
+                added: 1,
+                removed: 0,
+                modified: 0,
+                moved: 0,
+                total: 1,
+            },
+            ..alert
+        };
+        let singular = format_project_change_alert(&no_url, ChannelKind::Slack);
+        let s_text = singular["text"].as_str().expect("text");
+        assert!(s_text.contains("Ann Chen synced 1 change in Orders API (r7)"));
+        assert!(!s_text.contains("Compare:"));
     }
 }

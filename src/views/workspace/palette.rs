@@ -58,6 +58,7 @@ enum Command {
     Run,
     RunRecords,
     Monitors,
+    NotificationChannels,
     LoadTest,
     Recent,
     Variables,
@@ -78,6 +79,7 @@ impl Command {
             Self::Run => t!("run.project"),
             Self::RunRecords => t!("run_records.open"),
             Self::Monitors => t!("monitors.open"),
+            Self::NotificationChannels => t!("palette.notification_channels"),
             Self::LoadTest => t!("load.menu"),
             Self::Recent => t!("recent.open"),
             Self::Variables => t!("palette.variables"),
@@ -99,6 +101,7 @@ impl Command {
             Self::Run => Icons::Play,
             Self::RunRecords => Icons::ListTree,
             Self::Monitors => Icons::Monitor,
+            Self::NotificationChannels => Icons::Send,
             Self::LoadTest => Icons::Gauge,
             Self::Recent => Icons::Clock,
             Self::Variables => Icons::Globe,
@@ -215,7 +218,7 @@ impl PaletteView {
             }
             commands.extend([Command::Run, Command::RunRecords]);
             if workspace.read(cx).keeps_monitors(cx) {
-                commands.push(Command::Monitors);
+                commands.extend([Command::Monitors, Command::NotificationChannels]);
             }
             commands.extend([Command::Recent, Command::Variables, Command::Projects]);
         }
@@ -332,6 +335,9 @@ impl PaletteView {
                     super::run_records_dialog::open_run_records_dialog(state, None, None, window, cx)
                 }
                 (Command::Monitors, _, Some(state)) => super::monitors::open_monitors_dialog(state, window, cx),
+                (Command::NotificationChannels, _, Some(state)) => {
+                    super::monitors::open_monitors_dialog_at(state, crate::states::MonitorsTab::Channels, window, cx)
+                }
                 (Command::LoadTest, _, Some(state)) => {
                     let target = {
                         let workspace = state.read(cx);

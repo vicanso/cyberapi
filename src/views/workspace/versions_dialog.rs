@@ -11,8 +11,9 @@
 
 use super::project_diff::ProjectDiffView;
 use crate::i18n;
-use crate::states::WorkspaceState;
+use crate::states::{MonitorsTab, WorkspaceState};
 use crate::views::inline_confirm::inline_confirm;
+use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -25,8 +26,18 @@ use rust_i18n::t;
 
 /// Opens the list, reading it again.
 pub fn open_versions_dialog(workspace: Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
+    open_versions_dialog_at(workspace, None, window, cx);
+}
+
+/// Opens the list and, when `initial_version` is given, compares that snapshot automatically once loaded.
+pub fn open_versions_dialog_at(
+    workspace: Entity<WorkspaceState>,
+    initial_version: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     workspace.update(cx, |workspace, cx| workspace.load_versions(cx));
-    let view = cx.new(|cx| VersionsView::new(workspace, cx));
+    let view = cx.new(|cx| VersionsView::new(workspace, initial_version, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title(t!("versions.title").to_string())
@@ -49,6 +60,8 @@ struct VersionsView {
     confirming: Option<String>,
     /// G8: the version compared, in place of the list.
     comparing: Option<Comparing>,
+    /// R16a: deep-link version id to open directly into comparison once versions load.
+    pending_compare: Option<String>,
     _observe: Subscription,
 }
 
@@ -63,12 +76,23 @@ struct Comparing {
 }
 
 impl VersionsView {
-    fn new(workspace: Entity<WorkspaceState>, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&workspace, |_, _, cx| cx.notify());
+    fn new(workspace: Entity<WorkspaceState>, pending_compare: Option<String>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&workspace, |this, ws, cx| {
+            if let Some(versions_res) = ws.read(cx).versions()
+                && let Some(id) = this.pending_compare.take()
+                && let Ok(list) = versions_res
+                && list.iter().any(|v| v.id == id)
+            {
+                this.compare(id, true, cx);
+                return;
+            }
+            cx.notify();
+        });
         Self {
             workspace,
             confirming: None,
             comparing: None,
+            pending_compare,
             _observe: observe,
         }
     }
@@ -219,6 +243,8 @@ impl Render for VersionsView {
         let note = |text: String| div().py_6().text_sm().text_color(muted).child(text).into_any_element();
         let workspace = self.workspace.read(cx);
         let can_restore = workspace.editable() && !workspace.unsynced();
+        let keeps_channels = workspace.keeps_monitors(cx);
+        let ws_channels = self.workspace.clone();
         let hint = if !workspace.editable() {
             t!("versions.hint_viewer")
         } else if workspace.unsynced() {
@@ -349,7 +375,42 @@ impl Render for VersionsView {
         crate::views::dialog_body(
             v_flex()
                 .gap_2()
-                .child(div().text_xs().text_color(muted).child(hint.to_string()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(hint.to_string()),
+                        )
+                        .when(keeps_channels, |row| {
+                            let ws = ws_channels.clone();
+                            row.child(
+                                Button::new("versions-open-channels")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icons::Send)
+                                    .label(t!("versions.channels_button").to_string())
+                                    .on_click(move |_, window, cx| {
+                                        let ws = ws.clone();
+                                        window.close_dialog(cx);
+                                        window.defer(cx, move |window, cx| {
+                                            super::monitors::open_monitors_dialog_at(
+                                                ws,
+                                                MonitorsTab::Channels,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .id("versions-list")
