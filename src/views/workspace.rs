@@ -12,6 +12,7 @@ mod docs_editor;
 mod event_stream;
 mod find_replace_dialog;
 mod import_dialog;
+mod import_dir_preview;
 mod import_report_dialog;
 mod load_charts;
 mod load_dialog;
@@ -20,6 +21,7 @@ mod move_dialog;
 mod palette;
 mod pins;
 mod production_confirm;
+mod project_diff;
 mod project_title;
 mod prompt_dialog;
 mod recent_dialog;
@@ -273,7 +275,7 @@ fn new_item(
     );
 }
 
-pub use import_dialog::{open_import_dialog, open_import_project_dialog};
+pub use import_dialog::{ProjectImportSource, open_import_dialog, open_import_project_dialog};
 pub use import_report_dialog::open_import_report_dialog;
 pub use palette::{
     OpenPalette, ROOT_CONTEXT, bind_keys as bind_palette_keys, bind_mac_page_keys as bind_palette_mac_page_keys,
@@ -352,6 +354,90 @@ fn deliver_export(name: String, text: String, window: &mut Window, cx: &mut App)
     window
         .spawn(cx, async move |cx| {
             let saved = saving.await;
+            let _ = cx.update(|window, cx| {
+                let note = match saved {
+                    Ok(path) => Notification::success(t!("export.saved", path = path).to_string()),
+                    Err(message) => Notification::error(message),
+                };
+                window.push_notification(note, cx);
+            });
+        })
+        .detach();
+}
+
+/// F6 / B12: posts a 10-second undo notification, retiring any previous one.
+fn push_undo_notice(
+    state: &Entity<WorkspaceState>,
+    count: u64,
+    text: String,
+    button_id: &'static str,
+    undo: fn(&mut WorkspaceState, u64, &mut Context<WorkspaceState>),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let weak = state.downgrade();
+    let note = Notification::info(text)
+        .id1::<UndoDelete>(ElementId::Integer(count))
+        .action(move |_, _, _| {
+            let weak = weak.clone();
+            Button::new(button_id)
+                .small()
+                .label(t!("undo.undo").to_string())
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |state, cx| undo(state, count, cx));
+                    window.remove_notification1::<UndoDelete>(ElementId::Integer(count), cx);
+                })
+        });
+    // Only the last destructive change is undone: retire the previous notice (BUG-9).
+    window.remove_notification1::<UndoDelete>(ElementId::Integer(count.saturating_sub(1)), cx);
+    window.push_notification(note, cx);
+    let weak = state.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = cx.update(|window, cx| {
+                let _ = weak.update(cx, |state, _| state.forget_undo(count));
+                window.remove_notification1::<UndoDelete>(ElementId::Integer(count), cx);
+            });
+        })
+        .detach();
+}
+
+/// B12: writes a YAML directory export on desktop, or downloads a `.zip` archive on web.
+fn deliver_dir_export(slug: String, files: std::sync::Arc<Vec<(String, String)>>, window: &mut Window, cx: &mut App) {
+    if !crate::this_build::picks_directories() {
+        let name = format!("{slug}.cyberapi.zip");
+        let saving = cx.background_spawn(async move {
+            let bytes = cyberapi_service::dir_zip::pack_dir_zip(&files)?;
+            crate::this_build::save_to_downloads(&name, &bytes)
+        });
+        window
+            .spawn(cx, async move |cx| {
+                let saved = saving.await;
+                let _ = cx.update(|window, cx| {
+                    let note = match saved {
+                        Ok(path) => Notification::success(t!("export.saved", path = path).to_string()),
+                        Err(message) => Notification::error(message),
+                    };
+                    window.push_notification(note, cx);
+                });
+            })
+            .detach();
+        return;
+    }
+    let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let saved = cx
+                .background_spawn(async move { crate::this_build::write_dir_export(&dir, &slug, &files) })
+                .await;
             let _ = cx.update(|window, cx| {
                 let note = match saved {
                     Ok(path) => Notification::success(t!("export.saved", path = path).to_string()),
@@ -534,6 +620,27 @@ impl WorkspaceView {
                 WorkspaceEvent::ExportReady { name, text } => {
                     deliver_export(name.clone(), text.clone(), window, cx);
                 }
+                WorkspaceEvent::DirExportReady { slug, files } => {
+                    deliver_dir_export(slug.clone(), files.clone(), window, cx);
+                }
+                WorkspaceEvent::DirectoryImported { apis, folders, undo } => {
+                    let summary = i18n::imported_notice(*apis, *folders, None);
+                    if let Some(count) = *undo {
+                        let text = t!("undo.dir_imported", summary = summary).to_string();
+                        this.undo_notice = Some(count);
+                        push_undo_notice(
+                            this_state,
+                            count,
+                            text,
+                            "undo-dir-import",
+                            WorkspaceState::undo_dir_import,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        window.push_notification(Notification::success(summary), cx);
+                    }
+                }
                 WorkspaceEvent::ApiConfig(config) => {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(config.clone()));
                     window.push_notification(Notification::success(t!("workspace.config_copied").to_string()), cx);
@@ -615,35 +722,18 @@ impl WorkspaceView {
                         t!("undo.deleted_history", name = name)
                     } else {
                         t!("undo.deleted", name = name)
-                    };
-                    // BUG-24: not of a project left since.
-                    let state = this_state.downgrade();
-                    let note = Notification::info(text.to_string())
-                        .id1::<UndoDelete>(ElementId::Integer(count))
-                        .action(move |_, _, _| {
-                            let state = state.clone();
-                            Button::new("undo-delete")
-                                .small()
-                                .label(t!("undo.undo").to_string())
-                                .on_click(move |_, window, cx| {
-                                    let _ = state.update(cx, |state, cx| state.undo_delete(count, cx));
-                                    window.remove_notification1::<UndoDelete>(ElementId::Integer(count), cx);
-                                })
-                        });
+                    }
+                    .to_string();
                     this.undo_notice = Some(count);
-                    // Only the last delete is undone: the one before's notice
-                    // goes, so its button does not seem to (BUG-9).
-                    window.remove_notification1::<UndoDelete>(ElementId::Integer(count.saturating_sub(1)), cx);
-                    window.push_notification(note, cx);
-                    let state = this_state.downgrade();
-                    cx.spawn_in(window, async move |_, cx| {
-                        cx.background_executor().timer(UNDO_FOR).await;
-                        let _ = state.update(cx, |state, _| state.forget_undo(count));
-                        let _ = cx.update(|window, cx| {
-                            window.remove_notification1::<UndoDelete>(ElementId::Integer(count), cx)
-                        });
-                    })
-                    .detach();
+                    push_undo_notice(
+                        this_state,
+                        count,
+                        text,
+                        "undo-delete",
+                        WorkspaceState::undo_delete,
+                        window,
+                        cx,
+                    );
                 }
                 // F15: undone from the notice, for a while.
                 WorkspaceEvent::Replaced {

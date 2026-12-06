@@ -29,6 +29,11 @@ pub use merge::merge_changes;
 pub use error::{Entity, Refusal, StoreError};
 pub use memory::MemoryStore;
 
+/// Generates a new ULID string for client-side ID regeneration (`B12`).
+pub fn new_ulid() -> String {
+    ulid::Ulid::generate().to_string()
+}
+
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
 use cyberapi_core::backup::Backup;
 use cyberapi_core::cookie::{Cookie, CookieScope};

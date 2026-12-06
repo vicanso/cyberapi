@@ -1,0 +1,445 @@
+use super::*;
+use crate::assertions::{Assertion, Extraction, Op, Subject};
+use crate::auth::{Auth, KeyPlace};
+use crate::environments::EnvironmentColor;
+use crate::model::{ContentType, Example, FolderSettings, HttpMethod, HttpRequest, ImportSource, KvParam};
+use crate::prefs::{HttpVersion, RequestSettings, Timeouts};
+use serde_json::{Map, json};
+
+fn sample_project() -> (CollectionId, ProjectConfig) {
+    let cid = CollectionId::new("01JTESTCOLLECTION0000000001");
+    let env_prod = EnvironmentId::new("01JENVPROD0000000000000001");
+    let env_staging = EnvironmentId::new("01JENVSTAG0000000000000002");
+
+    let var_shared = VariableId::new("01JVARSHARED00000000000001");
+    let var_secret = VariableId::new("01JVARSECRET00000000000002");
+    let var_prod_host = VariableId::new("01JVARPRODHST0000000000003");
+    let var_custom = VariableId::new("01JVARCUSTOM00000000000004");
+    let var_header = VariableId::new("01JVARHEADER00000000000005");
+
+    let folder_users = ItemId::new("01JFOLDUSERS00000000000001");
+    let folder_dup_a = ItemId::new("01JFOLDDUPLA00000000000002");
+    let folder_dup_b = ItemId::new("01JFOLDDUPLB00000000000003");
+
+    let api_login = ItemId::new("01JAPILOGIN000000000000001");
+    let api_users_list = ItemId::new("01JAPIUSRLST00000000000002");
+    let api_dup_a = ItemId::new("01JAPIDUPLAA00000000000003");
+    let api_dup_b = ItemId::new("01JAPIDUPLBB00000000000004");
+    let api_reserved_root = ItemId::new("01JAPICBRAPI00000000000005");
+
+    let mut extra = Map::new();
+    extra.insert("zFutureField".into(), json!({ "b": 2, "a": 1 }));
+    extra.insert(
+        "preRequestScript".into(),
+        json!("console.log('hi')\nconsole.log('bye')"),
+    );
+
+    let mut env_colors = BTreeMap::new();
+    env_colors.insert(env_staging.clone(), EnvironmentColor::Blue);
+
+    let config = ProjectConfig {
+        name: "Orders & Auth".into(),
+        description: "Core service endpoints.\r\nSecond line.".into(),
+        folders: vec![
+            Folder {
+                id: folder_users.clone(),
+                collection: cid.clone(),
+                name: "Users 用户".into(),
+                children: vec![api_users_list.clone(), folder_dup_a.clone(), folder_dup_b.clone()],
+                settings: FolderSettings {
+                    auth: Auth::Bearer {
+                        token: "{{TOKEN}}".into(),
+                    },
+                    headers: vec![KvParam {
+                        key: "X-Folder".into(),
+                        value: "users".into(),
+                        enabled: true,
+                        description: "Tag header".into(),
+                        ..Default::default()
+                    }],
+                    description: "User management\r\nLine two".into(),
+                    variables: vec![KvParam {
+                        key: "SCOPE".into(),
+                        value: "admin".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    source: Some("https://example.com/users.yaml".into()),
+                },
+                ..Default::default()
+            },
+            Folder {
+                id: folder_dup_a.clone(),
+                collection: cid.clone(),
+                name: "Same Name".into(),
+                children: vec![api_dup_a.clone()],
+                settings: FolderSettings::default(),
+                ..Default::default()
+            },
+            Folder {
+                id: folder_dup_b.clone(),
+                collection: cid.clone(),
+                name: "Same Name".into(),
+                children: vec![api_dup_b.clone()],
+                settings: FolderSettings::default(),
+                ..Default::default()
+            },
+        ],
+        apis: vec![
+            ApiSetting {
+                id: api_login.clone(),
+                collection: cid.clone(),
+                name: "Login / Auth".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "{{BASE}}/login".into(),
+                    content_type: ContentType::Json,
+                    body: "{\r\n  \"user\": \"alice\",\r\n  \"pass\": \"{{PASS}}\"\r\n}".into(),
+                    description: "Multiline request notes\nwith two lines".into(),
+                    query: vec![KvParam {
+                        key: "verbose".into(),
+                        value: "1".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    headers: vec![KvParam {
+                        key: "X-Trace".into(),
+                        value: "true".into(),
+                        enabled: false,
+                        description: "Trace toggle".into(),
+                        schema_type: "boolean".into(),
+                        required: Some(false),
+                        format: String::new(),
+                        schema_enum: vec!["true".into(), "false".into()],
+                    }],
+                    variables: vec![KvParam {
+                        key: "ROLE".into(),
+                        value: "reader".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    auth: Auth::ApiKey {
+                        name: "X-Key".into(),
+                        value: "{{API_KEY}}".into(),
+                        place: KeyPlace::Header,
+                    },
+                    settings: RequestSettings {
+                        timeouts: Timeouts {
+                            connect: 1500,
+                            write: 0,
+                            read: 5000,
+                        },
+                        follow_redirects: Some(false),
+                        accept_invalid_certs: Some(true),
+                        http_version: Some(HttpVersion::Http2),
+                    },
+                    assertions: vec![Assertion {
+                        enabled: true,
+                        subject: Subject::Status,
+                        target: String::new(),
+                        op: Op::Equals,
+                        expected: "200".into(),
+                        imported: false,
+                    }],
+                    extractions: vec![Extraction {
+                        enabled: true,
+                        name: "TOKEN".into(),
+                        subject: Subject::Json,
+                        target: "$.token".into(),
+                    }],
+                    request_schema: Some("{\n  \"type\": \"object\"\n}".into()),
+                    examples: vec![Example {
+                        name: "ok".into(),
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: "{\n  \"token\": \"abc\"\n}".into(),
+                    }],
+                    extra,
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: api_users_list.clone(),
+                collection: cid.clone(),
+                name: "_folder".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "{{BASE}}/users".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: api_dup_a.clone(),
+                collection: cid.clone(),
+                name: "Fetch Item".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "{{BASE}}/a".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: api_dup_b.clone(),
+                collection: cid.clone(),
+                name: "Fetch Item".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "{{BASE}}/b".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: api_reserved_root.clone(),
+                collection: cid.clone(),
+                name: "cyberapi".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "{{BASE}}/health".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ],
+        top_order: vec![folder_users.clone(), api_login.clone(), api_reserved_root.clone()],
+        variables: vec![
+            Variable {
+                id: var_shared,
+                collection: cid.clone(),
+                category: VariableCategory::Environment,
+                name: "BASE".into(),
+                value: "https://shared.example.com".into(),
+                enabled: true,
+                environment: None,
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+            Variable {
+                id: var_secret.clone(),
+                collection: cid.clone(),
+                category: VariableCategory::Environment,
+                name: "API_KEY".into(),
+                value: "super-secret-do-not-export".into(),
+                enabled: true,
+                environment: None,
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+            Variable {
+                id: var_header,
+                collection: cid.clone(),
+                category: VariableCategory::GlobalRequestHeader,
+                name: "X-Client".into(),
+                value: "cyberapi".into(),
+                enabled: true,
+                environment: None,
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+            Variable {
+                id: var_prod_host,
+                collection: cid.clone(),
+                category: VariableCategory::Environment,
+                name: "BASE".into(),
+                value: "https://prod.example.com".into(),
+                enabled: true,
+                environment: Some(env_prod.clone()),
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+            Variable {
+                id: var_custom,
+                collection: cid.clone(),
+                category: VariableCategory::Custom,
+                name: "TENANT".into(),
+                value: "acme".into(),
+                enabled: false,
+                environment: Some(env_staging.clone()),
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+        ],
+        settings: ProjectSettings {
+            auth: Auth::None,
+            secret_variables: vec![var_secret],
+            source: Some(ImportSource {
+                url: "https://example.com/openapi.yaml".into(),
+                folder: Some(folder_users),
+            }),
+            protected_environments: vec![env_prod.clone()],
+            environment_colors: env_colors,
+            public_docs: true,
+        },
+        environments: vec![
+            Environment {
+                id: env_prod,
+                collection: cid.clone(),
+                name: "Prod".into(),
+                ..Default::default()
+            },
+            Environment {
+                id: env_staging,
+                collection: cid.clone(),
+                name: "Staging".into(),
+                ..Default::default()
+            },
+        ],
+    };
+    (cid, config)
+}
+
+#[test]
+fn export_is_deterministic_masks_secrets_and_round_trips() {
+    let (id, config) = sample_project();
+    let first = export_dir(&id, &config);
+    let second = export_dir(&id, &config);
+    assert_eq!(first, second, "directory export must be byte-identical across runs");
+
+    // Secrets are never written in plaintext; line endings are normalized to `\n` and use `|`.
+    for (path, content) in &first {
+        assert!(!content.contains('\r'), "{path} must normalize CR/CRLF");
+        assert!(
+            !content.contains("super-secret-do-not-export"),
+            "{path} leaked a secret"
+        );
+    }
+    let login_file = first
+        .iter()
+        .find(|(path, _)| path.ends_with("login-auth.yaml"))
+        .expect("login-auth.yaml present");
+    assert!(
+        login_file.1.contains("body: |") || login_file.1.contains("body: |-"),
+        "expected literal block scalar in:\n{}",
+        login_file.1
+    );
+    assert!(
+        first.iter().any(|(p, _)| p == ROOT_FILE),
+        "cyberapi.yaml should exist at root"
+    );
+    // Reserved root file names never overwrite `cyberapi.yaml` or `_folder.yaml`.
+    assert!(
+        first.iter().any(|(p, _)| p.starts_with("cyberapi-01JAPICB")),
+        "reserved api name should get id8 suffix: {:#?}",
+        first.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
+    assert!(
+        first.iter().any(|(p, _)| p.ends_with("/_folder-01JAPIUS.yaml")),
+        "reserved _folder api name should get id8 suffix"
+    );
+
+    let parsed = parse_dir(&first).expect("round-trip parse");
+    assert_eq!(parsed.id, id);
+
+    // Expected config matches original except secret value stripped to `""` and `\r\n` -> `\n`.
+    let mut expected = config.clone();
+    expected.description = "Core service endpoints.\nSecond line.".into();
+    expected.folders[0].settings.description = "User management\nLine two".into();
+    expected.apis[0].request.body = "{\n  \"user\": \"alice\",\n  \"pass\": \"{{PASS}}\"\n}".into();
+    expected.variables[1].value.clear();
+    expected.folders.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    expected.apis.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    assert_eq!(parsed.config, expected);
+
+    // Input file order from filesystem/zip must not change parsed ProjectConfig.
+    let reversed: Vec<(String, String)> = first.into_iter().rev().collect();
+    let parsed_rev = parse_dir(&reversed).expect("reversed file order parses identically");
+    assert_eq!(parsed_rev, parsed);
+}
+
+#[test]
+fn parsing_ignores_filenames_and_respects_order_and_nested_zip_prefix() {
+    let (id, config) = sample_project();
+    let exported = export_dir(&id, &config);
+
+    // Rename every non-meta filename and directory while keeping `id` and `order`, and wrap under `my-export/`.
+    let mut renamed = Vec::new();
+    for (path, content) in exported {
+        let new_path = if path == ROOT_FILE {
+            format!("my-export/{ROOT_FILE}")
+        } else if path.ends_with(&format!("/{FOLDER_FILE}")) {
+            format!("my-export/{path}")
+        } else if path.ends_with(".yaml") {
+            let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            if dir.is_empty() {
+                format!("my-export/renamed-{}.yaml", renamed.len())
+            } else {
+                format!("my-export/{dir}/renamed-{}.yaml", renamed.len())
+            }
+        } else {
+            path
+        };
+        renamed.push((new_path, content));
+    }
+    renamed.push(("my-export/.git/config".into(), "ignored".into()));
+    renamed.push(("__MACOSX/cyberapi.yaml".into(), "ignored".into()));
+
+    let parsed = parse_dir(&renamed).expect("renamed files with wrapper prefix parse cleanly");
+    assert_eq!(parsed.id, id);
+    assert_eq!(parsed.config.top_order, config.top_order);
+    let users_id = &config.folders[0].id;
+    let parsed_users = parsed
+        .config
+        .folders
+        .iter()
+        .find(|f| &f.id == users_id)
+        .expect("users folder");
+    assert_eq!(parsed_users.children, config.folders[0].children);
+}
+
+#[test]
+fn rejects_newer_format_version() {
+    let root = format!(
+        "version: {}\nid: 01JTESTCOLLECTION0000000001\nname: Future\n",
+        crate::version::MODEL + 1
+    );
+    let err = parse_dir(&[(ROOT_FILE.into(), root)]).expect_err("newer version must fail");
+    assert_eq!(
+        err,
+        DirFormatError::NewerVersion {
+            found: crate::version::MODEL + 1,
+            supported: crate::version::MODEL
+        }
+    );
+}
+
+#[test]
+fn remap_ids_regenerates_all_ids_and_preserves_references() {
+    let (_, config) = sample_project();
+    let mut seq = 1u32;
+    let remapped = remap_ids(&config, || {
+        let id = format!("01JREMAPPED{seq:015}");
+        seq += 1;
+        id
+    });
+
+    assert_ne!(remapped.folders[0].id, config.folders[0].id);
+    assert_ne!(remapped.apis[0].id, config.apis[0].id);
+    assert_ne!(remapped.environments[0].id, config.environments[0].id);
+    assert_ne!(remapped.variables[0].id, config.variables[0].id);
+
+    assert!(remapped.top_order.contains(&remapped.folders[0].id));
+    assert_eq!(
+        remapped.settings.source.as_ref().and_then(|s| s.folder.as_ref()),
+        Some(&remapped.folders[0].id)
+    );
+    assert_eq!(
+        remapped.settings.protected_environments,
+        vec![remapped.environments[0].id.clone()]
+    );
+    assert_eq!(
+        remapped.settings.environment_colors.get(&remapped.environments[1].id),
+        Some(&EnvironmentColor::Blue)
+    );
+    assert_eq!(
+        remapped.settings.secret_variables,
+        vec![remapped.variables[1].id.clone()]
+    );
+    let remapped_prod_var = remapped
+        .variables
+        .iter()
+        .find(|v| v.name == "BASE" && v.environment.is_some())
+        .expect("remapped prod variable");
+    assert_eq!(remapped_prod_var.environment, Some(remapped.environments[0].id.clone()));
+}

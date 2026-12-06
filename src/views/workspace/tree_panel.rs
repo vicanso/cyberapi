@@ -954,22 +954,25 @@ fn export_menu(
         window,
         cx,
         move |menu, _, _| {
-            ExportFormat::ALL.iter().fold(menu, |menu, format| {
-                let (state, folder, format) = (state.clone(), folder.clone(), *format);
-                let label = match format {
-                    ExportFormat::CyberApi => t!("export.as_cyberapi"),
-                    ExportFormat::Postman => t!("export.as_postman"),
-                    ExportFormat::OpenApi => t!("export.as_openapi"),
-                    ExportFormat::Har => t!("export.as_har"),
-                    ExportFormat::Http => t!("export.as_http"),
-                    ExportFormat::Html => t!("export.as_html"),
-                    ExportFormat::Markdown => t!("export.as_markdown"),
-                };
-                menu.item(
-                    PopupMenuItem::new(label.to_string())
-                        .on_click(move |_, window, cx| export(&state, folder.clone(), format, window, cx)),
-                )
-            })
+            ExportFormat::for_folder(folder.is_some())
+                .iter()
+                .fold(menu, |menu, format| {
+                    let (state, folder, format) = (state.clone(), folder.clone(), *format);
+                    let label = match format {
+                        ExportFormat::CyberApi => t!("export.as_cyberapi"),
+                        ExportFormat::Directory => t!("export.as_directory"),
+                        ExportFormat::Postman => t!("export.as_postman"),
+                        ExportFormat::OpenApi => t!("export.as_openapi"),
+                        ExportFormat::Har => t!("export.as_har"),
+                        ExportFormat::Http => t!("export.as_http"),
+                        ExportFormat::Html => t!("export.as_html"),
+                        ExportFormat::Markdown => t!("export.as_markdown"),
+                    };
+                    menu.item(
+                        PopupMenuItem::new(label.to_string())
+                            .on_click(move |_, window, cx| export(&state, folder.clone(), format, window, cx)),
+                    )
+                })
         },
     )
 }

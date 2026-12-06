@@ -12,6 +12,7 @@
 mod report;
 
 use clap::{Parser, Subcommand};
+use cyberapi_core::dir_format::{ROOT_FILE, parse_dir};
 use cyberapi_core::import::{self, ImportBundle};
 use cyberapi_core::inherit;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
@@ -21,6 +22,7 @@ use cyberapi_core::template::{Answers, BaseDir, Env, EnvReader, FileReader};
 use cyberapi_core::tree::{ItemKind, Tree};
 use cyberapi_core::{ItemId, version};
 use cyberapi_http::{NativeEngine, TargetPolicy};
+use cyberapi_service::dir_zip::{MAX_ZIP_ENTRIES, MAX_ZIP_TOTAL_BYTES, unpack_dir_zip};
 use cyberapi_service::{RunStep, Sender, StepResult};
 use cyberapi_store::{MemoryStore, NewCollection};
 use std::collections::HashMap;
@@ -51,8 +53,9 @@ enum Command {
 
 #[derive(clap::Args)]
 struct RunArgs {
-    /// The project: CyberAPI's own export, a Postman collection, an
-    /// Insomnia export, an OpenAPI document, a Bruno or Hoppscotch file…
+    /// The project: a CyberAPI YAML directory (or zip), CyberAPI's JSON
+    /// export, a Postman collection, an Insomnia export, an OpenAPI document,
+    /// a Bruno or Hoppscotch file…
     file: PathBuf,
     /// Runs only the folder of this path (`users/admin`) or id.
     #[arg(long)]
@@ -162,6 +165,97 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn read_dir_yaml(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            if kind.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !lower.ends_with(".yaml") && !lower.ends_with(".yml") {
+                continue;
+            }
+            if files.len() >= MAX_ZIP_ENTRIES {
+                return Err(format!(
+                    "too many YAML files under {} (max {MAX_ZIP_ENTRIES})",
+                    root.display()
+                ));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            total_bytes = total_bytes.saturating_add(text.len());
+            if total_bytes > MAX_ZIP_TOTAL_BYTES {
+                return Err(format!("YAML files under {} exceed size limit", root.display()));
+            }
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push((rel, text));
+        }
+    }
+    Ok(files)
+}
+
+fn load_project(path: &Path) -> Result<(ProjectConfig, PathBuf), String> {
+    if path.is_dir() {
+        let files = read_dir_yaml(path)?;
+        let parsed = parse_dir(&files).map_err(|error| format!("{}: {error}", path.display()))?;
+        return Ok((parsed.config, path.to_path_buf()));
+    }
+    if path.file_name().and_then(|name| name.to_str()) == Some(ROOT_FILE)
+        && let Some(parent) = path.parent()
+    {
+        let files = read_dir_yaml(parent)?;
+        let parsed = parse_dir(&files).map_err(|error| format!("{}: {error}", path.display()))?;
+        return Ok((parsed.config, parent.to_path_buf()));
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let is_zip = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        || bytes.starts_with(b"PK\x03\x04");
+    let base = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    if is_zip {
+        let files = unpack_dir_zip(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        let parsed = parse_dir(&files).map_err(|error| format!("{}: {error}", path.display()))?;
+        return Ok((parsed.config, base));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| format!("{}: not valid UTF-8", path.display()))?;
+    let mut config: ProjectConfig = rules::project(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    // CyberAPI's own export says no name: the file's.
+    if config.name.trim().is_empty() {
+        config.name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "CyberAPI".into());
+    }
+    Ok((config, base))
+}
+
 /// The folder `wanted` names: its id, or its path of names from the top.
 fn folder(tree: &Tree, wanted: &str) -> Option<ItemId> {
     let id = ItemId::new(wanted);
@@ -183,17 +277,7 @@ fn folder(tree: &Tree, wanted: &str) -> Option<ItemId> {
 
 /// Runs it; whether every send held, or why it could not run.
 async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, String> {
-    let text = read(&args.file)?;
-    let mut config: ProjectConfig =
-        rules::project(&text).map_err(|error| format!("{}: {error}", args.file.display()))?;
-    // CyberAPI's own export says no name: the file's.
-    if config.name.trim().is_empty() {
-        config.name = args
-            .file
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "CyberAPI".into());
-    }
+    let (mut config, base) = load_project(&args.file)?;
     // An environment file's own environment, the last one's.
     let mut from_file = None;
     for file in &args.env_files {
@@ -276,11 +360,6 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
             inherited: inherit::inherited(&tree_data, &api.id),
         })
         .collect();
-    let base = args
-        .file
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
     let sender = Sender {
         storage,
         engine: Arc::new(NativeEngine::new(handle, TargetPolicy::Anywhere).with_proxies()),
@@ -366,4 +445,74 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         }
     }
     Ok(held == results.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyberapi_core::CollectionId;
+    use cyberapi_core::dir_format::export_dir;
+    use cyberapi_core::model::{ApiSetting, Folder, HttpMethod, HttpRequest};
+    use cyberapi_service::dir_zip::pack_dir_zip;
+
+    #[test]
+    fn cli_loads_b12_directory_cyberapi_yaml_and_zip_preserving_ids_and_base() {
+        let cid = CollectionId::new("01JCLICOL00000000000000001");
+        let fid = ItemId::new("01JCLIFLD00000000000000001");
+        let aid = ItemId::new("01JCLIAPI00000000000000001");
+        let config = ProjectConfig {
+            name: "CLI Dir Project".into(),
+            folders: vec![Folder {
+                id: fid.clone(),
+                collection: cid.clone(),
+                name: "users".into(),
+                children: vec![aid.clone()],
+                ..Default::default()
+            }],
+            apis: vec![ApiSetting {
+                id: aid.clone(),
+                collection: cid.clone(),
+                name: "list".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "https://example.com/users".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            top_order: vec![fid.clone()],
+            ..Default::default()
+        };
+
+        let files = export_dir(&cid, &config);
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (rel, content) in &files {
+            let full = dir.path().join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).expect("mkdir");
+            }
+            std::fs::write(&full, content).expect("write");
+        }
+        // Non-YAML assets and hidden `.git/` files must be ignored by `load_project`.
+        std::fs::create_dir_all(dir.path().join("fixtures")).expect("mkdir fixtures");
+        std::fs::write(dir.path().join("fixtures/body.json"), r#"{"ok":true}"#).expect("write fixture");
+        std::fs::create_dir_all(dir.path().join(".git")).expect("mkdir .git");
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+
+        let (loaded, base) = load_project(dir.path()).expect("load directory");
+        assert_eq!(base, dir.path());
+        assert_eq!(loaded.name, "CLI Dir Project");
+        assert_eq!(loaded.apis[0].id, aid);
+        assert_eq!(folder(&Tree::build(&loaded.tree()), "users"), Some(fid.clone()));
+
+        let (loaded_via_root, root_base) = load_project(&dir.path().join(ROOT_FILE)).expect("load cyberapi.yaml");
+        assert_eq!(root_base, dir.path());
+        assert_eq!(loaded_via_root, loaded);
+
+        let zip_path = dir.path().join("export.zip");
+        std::fs::write(&zip_path, pack_dir_zip(&files).expect("pack")).expect("write zip");
+        let (loaded_zip, zip_base) = load_project(&zip_path).expect("load zip");
+        assert_eq!(zip_base, dir.path());
+        assert_eq!(loaded_zip, loaded);
+    }
 }

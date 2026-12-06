@@ -2,11 +2,13 @@
 //! import it under a folder or on the top level — or, from the projects
 //! page, as a new project (#65).
 
+use super::import_dir_preview::{self, DirImportTarget, LoadedDirImport};
 use crate::states::WorkspaceState;
 use crate::this_build;
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::ItemId;
 use cyberapi_core::import::{self, Format, ImportBundle};
+use cyberapi_core::sync::ProjectConfig;
 use cyberapi_core::tree::TreeData;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -207,35 +209,80 @@ pub fn open_import_dialog(
             environment: state.environments().into_iter().map(|v| (v.name, v.value)).collect(),
         })
     });
-    let import = move |bundle, again: Option<bool>, _: &mut Window, cx: &mut App| {
-        let _ = state.update(cx, |state, cx| match again {
-            Some(update) => state.import_again(parent.clone(), bundle, update, cx),
-            None => state.import(parent.clone(), bundle, cx),
+    let dir_target = if parent.is_none() {
+        state.upgrade().map(|ws| {
+            let read = ws.read(cx);
+            DirImportTarget::Workspace {
+                state: state.clone(),
+                collection_id: read.collection().id.clone(),
+                is_server_copy: read.syncs(),
+                local_item_count: read.local_members().len(),
+            }
+        })
+    } else {
+        None
+    };
+    let import = move |outcome: ImportOutcome, _: &mut Window, cx: &mut App| {
+        let _ = state.update(cx, |state, cx| match outcome {
+            ImportOutcome::Bundle {
+                bundle,
+                again: Some(update),
+            } => state.import_again(parent.clone(), *bundle, update, cx),
+            ImportOutcome::Bundle { bundle, again: None } => state.import(parent.clone(), *bundle, cx),
+            ImportOutcome::Dir(config) => state.apply_dir_import(*config, cx),
         });
     };
-    open(t!("import.dialog_title").to_string(), Rc::new(import), into, window, cx);
-}
-
-/// #65: what is imported becomes a new project; `import` names and makes it.
-pub fn open_import_project_dialog(
-    import: impl Fn(ImportBundle, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let import = move |bundle, _: Option<bool>, window: &mut Window, cx: &mut App| import(bundle, window, cx);
     open(
-        t!("import.project_title").to_string(),
+        t!("import.dialog_title").to_string(),
         Rc::new(import),
-        None,
+        into,
+        dir_target,
         window,
         cx,
     );
 }
 
-/// What the dialog does with the bundle the text holds, and whether it is
-/// imported again (B3): `Some` when the project has some of its APIs,
-/// `true` to update them.
-type OnImport = Rc<dyn Fn(ImportBundle, Option<bool>, &mut Window, &mut App)>;
+/// #65 / B12: what becomes a new project when imported from the dashboard.
+#[derive(Clone)]
+pub enum ProjectImportSource {
+    Bundle(Box<ImportBundle>),
+    Dir(Box<ProjectConfig>),
+}
+
+/// #65: what is imported becomes a new project; `import` names and makes it.
+pub fn open_import_project_dialog(
+    import: impl Fn(ProjectImportSource, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let import = move |outcome: ImportOutcome, window: &mut Window, cx: &mut App| {
+        let source = match outcome {
+            ImportOutcome::Bundle { bundle, .. } => ProjectImportSource::Bundle(bundle),
+            ImportOutcome::Dir(config) => ProjectImportSource::Dir(config),
+        };
+        import(source, window, cx);
+    };
+    open(
+        t!("import.project_title").to_string(),
+        Rc::new(import),
+        None,
+        Some(DirImportTarget::NewProject),
+        window,
+        cx,
+    );
+}
+
+enum ImportOutcome {
+    Bundle {
+        bundle: Box<ImportBundle>,
+        again: Option<bool>,
+    },
+    Dir(Box<ProjectConfig>),
+}
+
+/// What the dialog does with the bundle or directory configuration, and
+/// whether a bundle is imported again (B3).
+type OnImport = Rc<dyn Fn(ImportOutcome, &mut Window, &mut App)>;
 
 /// The dialog's text and what it would import.
 struct ImportView {
@@ -256,6 +303,9 @@ struct ImportView {
     /// the default, so a later import follows added and removed fields
     /// and descriptions the source now gives.
     into: Option<Arc<MergeInto>>,
+    dir_target: Option<DirImportTarget>,
+    dir_loaded: Option<LoadedDirImport>,
+    dir_loading: Option<Task<()>>,
     known: usize,
     matched_uris: Vec<String>,
     lost: usize,
@@ -275,7 +325,12 @@ struct ImportView {
 }
 
 impl ImportView {
-    fn new(into: Option<Arc<MergeInto>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        into: Option<Arc<MergeInto>>,
+        dir_target: Option<DirImportTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let editor = cx.new(|cx| {
             crate::views::fix_editor_search(cx);
             EditorState::new(window, cx)
@@ -303,6 +358,9 @@ impl ImportView {
             error: None,
             address: None,
             into,
+            dir_target,
+            dir_loaded: None,
+            dir_loading: None,
             known: 0,
             matched_uris: Vec::new(),
             lost: 0,
@@ -491,6 +549,16 @@ impl ImportView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
+            let wants_dir = this
+                .read_with(cx, |this, _| {
+                    this.dir_target.is_some() && import_dir_preview::is_dir_import_file(&path)
+                })
+                .unwrap_or(false);
+            if wants_dir {
+                let parsed = cx.background_spawn(async move { import_dir_preview::load_file_project(&path) });
+                let _ = this.update_in(cx, |this, window, cx| this.start_dir_load(parsed, window, cx));
+                return;
+            }
             let read = cx.background_spawn(async move { this_build::read_text(&path) }).await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(text) => {
@@ -505,12 +573,129 @@ impl ImportView {
         })
         .detach();
     }
+
+    fn pick_directory(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let parsed = cx.background_spawn(async move { import_dir_preview::load_directory_project(&dir) });
+            let _ = this.update_in(cx, |this, window, cx| this.start_dir_load(parsed, window, cx));
+        })
+        .detach();
+    }
+
+    fn pick_zip(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = this_build::pick_zip_bytes();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(answer)) = picked.await else { return };
+            match answer {
+                Ok(bytes) => {
+                    let parsed = cx.background_spawn(async move {
+                        import_dir_preview::unpack_and_parse_zip("archive.cyberapi.zip".into(), &bytes)
+                    });
+                    let _ = this.update_in(cx, |this, window, cx| this.start_dir_load(parsed, window, cx));
+                }
+                Err(message) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.error = Some(message);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_dir_load(
+        &mut self,
+        parsed: Task<Result<(String, cyberapi_core::dir_format::DirProject), String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.dir_target.clone() else {
+            return;
+        };
+        self.error = None;
+        self.dir_loading = Some(cx.spawn_in(window, async move |this, cx| {
+            let raw = parsed.await;
+            let result = import_dir_preview::finish_dir_load(raw, target, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.dir_loading = None;
+                match result {
+                    Ok(loaded) => {
+                        this.error = None;
+                        this.dir_loaded = Some(loaded);
+                    }
+                    Err(message) => {
+                        this.dir_loaded = None;
+                        this.error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_dir_picker_button(&self, id: &'static str, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        self.dir_target.as_ref()?;
+        let loading = self.dir_loading.is_some();
+        let button = if this_build::picks_directories() {
+            Button::new(id)
+                .outline()
+                .small()
+                .loading(loading)
+                .label(t!("import.choose_directory").to_string())
+                .on_click(cx.listener(Self::pick_directory))
+        } else {
+            Button::new(id)
+                .outline()
+                .small()
+                .loading(loading)
+                .label(t!("import.choose_zip").to_string())
+                .on_click(cx.listener(Self::pick_zip))
+        };
+        Some(gpui_kit::IntoElement::into_any_element(button))
+    }
 }
 
 impl Render for ImportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let (danger, warning) = (cx.theme().danger, cx.theme().warning);
+        let (muted, danger, warning) = (cx.theme().muted_foreground, cx.theme().danger, cx.theme().warning);
+        if let Some(loaded) = &self.dir_loaded {
+            let actions = gpui_kit::IntoElement::into_any_element(
+                h_flex()
+                    .gap_2()
+                    .when_some(self.render_dir_picker_button("import-dir-again", cx), |row, btn| {
+                        row.child(btn)
+                    })
+                    .child(
+                        Button::new("import-dir-back")
+                            .outline()
+                            .small()
+                            .label(t!("import.dir_back_to_text").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dir_loaded = None;
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+            return v_flex()
+                .gap_2()
+                .child(import_dir_preview::render_preview(loaded, actions, cx))
+                .when_some(self.error.clone(), |this, message| {
+                    this.child(div().text_sm().text_color(danger).child(message))
+                });
+        }
+        let dir_button = self.render_dir_picker_button("import-dir", cx);
+        let dir_loading = self.dir_loading.is_some();
         let held = self.held.as_ref().map(|text| {
             t!(
                 "import.held",
@@ -546,6 +731,9 @@ impl Render for ImportView {
                             .gap_0p5()
                             .text_xs()
                             .when_some(held, |this, held| this.child(div().text_color(muted).child(held)))
+                            .when(dir_loading && self.found.is_none(), |this| {
+                                this.child(div().text_color(muted).child(t!("import.dir_loading").to_string()))
+                            })
                             .map(|this| match &self.found {
                                 Some(Ok(found)) => this.child(div().text_color(muted).child(found.clone())),
                                 Some(Err(why)) => this.child(div().text_color(danger).child(why.clone())),
@@ -587,6 +775,7 @@ impl Render for ImportView {
                                         })),
                                 )
                             })
+                            .when_some(dir_button, |this, button| this.child(button))
                             .when(this_build::reads_files(), |this| {
                                 this.child(
                                     Button::new("import-file")
@@ -671,13 +860,20 @@ impl Render for ImportView {
     }
 }
 
-fn open(title: String, import: OnImport, into: Option<Arc<MergeInto>>, window: &mut Window, cx: &mut App) {
+fn open(
+    title: String,
+    import: OnImport,
+    into: Option<Arc<MergeInto>>,
+    dir_target: Option<DirImportTarget>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     // F10.1: the clipboard, read because the reader asked to import, and
     // asked for now, while that click still counts as theirs: a page may
     // read it only then, through the browser, which may ask the reader
     // first. A page's synchronous read is always empty.
     let clipboard = cx.read_from_clipboard_async();
-    let view = cx.new(|cx| ImportView::new(into, window, cx));
+    let view = cx.new(|cx| ImportView::new(into, dir_target, window, cx));
     let filling = view.downgrade();
     window
         .spawn(cx, async move |cx| {
@@ -699,6 +895,11 @@ fn open(title: String, import: OnImport, into: Option<Arc<MergeInto>>, window: &
         let submit = {
             let (view, import) = (view.clone(), import.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let dir_config = view.read(cx).dir_loaded.as_ref().map(|loaded| loaded.effective.clone());
+                if let Some(config) = dir_config {
+                    import(ImportOutcome::Dir(Box::new(config)), window, cx);
+                    return true;
+                }
                 let (text, again, source, into_folder) = {
                     let view = view.read(cx);
                     (
@@ -715,7 +916,14 @@ fn open(title: String, import: OnImport, into: Option<Arc<MergeInto>>, window: &
                         } else {
                             bundle.source = source;
                         }
-                        import(bundle, again, window, cx);
+                        import(
+                            ImportOutcome::Bundle {
+                                bundle: Box::new(bundle),
+                                again,
+                            },
+                            window,
+                            cx,
+                        );
                         true
                     }
                     // Why shows under the text already (`describe`).
@@ -737,340 +945,5 @@ fn open(title: String, import: OnImport, into: Option<Arc<MergeInto>>, window: &
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::component::Root;
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, ClipboardItem, Focusable as _, TestAppContext, size};
-    use std::sync::Arc;
-
-    /// Answers `/spec` with a collection, anything else with a 404.
-    struct Specs;
-
-    impl cyberapi_http::HttpEngine for Specs {
-        fn send(&self, request: cyberapi_http::PreparedRequest) -> cyberapi_http::SendFuture {
-            let found = request.url.ends_with("/spec");
-            Box::pin(async move {
-                Ok(cyberapi_core::response::Exchange {
-                    status: if found { 200 } else { 404 },
-                    body: if found {
-                        big_collection(2).into_bytes()
-                    } else {
-                        Vec::new()
-                    },
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    /// An import view in a window, the app's state behind it; and how to
-    /// paste into its editor.
-    fn opened(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ImportView>) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::states::AppStore::init(
-                cyberapi_store::MemoryStore::new().storage(),
-                Arc::new(Specs),
-                Default::default(),
-                crate::Extras::default(),
-                cx,
-            );
-        });
-        let mut view = None;
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(720.), px(480.)), |window, cx| {
-                let import = cx.new(|cx| ImportView::new(None, window, cx));
-                view = Some(import.clone());
-                Root::new(import, window, cx)
-            })
-            .into();
-        (window, view.expect("built"))
-    }
-
-    fn paste_into(window: AnyWindowHandle, view: &Entity<ImportView>, text: &str, cx: &mut TestAppContext) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-        cx.update_window(window, |_, window, cx| {
-            view.read(cx).editor.read(cx).focus_handle(cx).focus(window, cx);
-            window.render_frame(cx);
-            window.press("secondary-v", cx);
-        })
-        .expect("the window is open");
-        cx.run_until_parked();
-    }
-
-    /// B3: going into a project, the dialog counts the APIs it has already
-    /// — the same method to the same path — and updates them unless the
-    /// reader picks adding only the new ones.
-    #[gpui_kit::test]
-    async fn the_apis_a_project_has_are_counted(cx: &mut TestAppContext) {
-        let (window, _) = opened(cx);
-        let tree = TreeData {
-            apis: vec![cyberapi_core::model::ApiSetting {
-                id: "a-0".into(),
-                name: "api 0".into(),
-                request: cyberapi_core::model::HttpRequest {
-                    uri: "{{HOST}}/0/".into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let into = Arc::new(MergeInto {
-            tree,
-            parent: None,
-            environment: Vec::new(),
-        });
-        let mut view = None;
-        cx.update_window(window, |_, window, cx| {
-            view = Some(cx.new(|cx| ImportView::new(Some(into), window, cx)));
-        })
-        .expect("the window is open");
-        let view = view.expect("made");
-        // The collection's `api 0` goes to `https://a.test/0/x…`: another path.
-        let text = big_collection(1).replace("https://a.test/0/", "https://a.test/0");
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| view.fill(text, window, cx))
-        })
-        .expect("the window is open");
-        cx.run_until_parked();
-        let (known, update) = cx.read(|cx| (view.read(cx).known, view.read(cx).update));
-        assert_eq!((known, update), (0, true), "another path; updating stays the default");
-        let text = big_collection(1).replace(&"x".repeat(80), "");
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| view.fill(text, window, cx))
-        })
-        .expect("the window is open");
-        cx.run_until_parked();
-        let (known, update) = cx.read(|cx| (view.read(cx).known, view.read(cx).update));
-        assert_eq!(
-            (known, update),
-            (1, true),
-            "the same path; updated unless add-only is picked"
-        );
-
-        // #84: when the project's variable resolves to a different host than
-        // the imported `.http` file's `@host`, it is not counted as known.
-        let tree_with_host = TreeData {
-            apis: vec![cyberapi_core::model::ApiSetting {
-                id: "a-echo".into(),
-                name: "echo".into(),
-                request: cyberapi_core::model::HttpRequest {
-                    uri: "{{SwagTest}}/echo".into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let into_with_env = Arc::new(MergeInto {
-            tree: tree_with_host,
-            parent: None,
-            environment: vec![("SwagTest".into(), "http://127.0.0.1:8765".into())],
-        });
-        let mut view2 = None;
-        cx.update_window(window, |_, window, cx| {
-            view2 = Some(cx.new(|cx| ImportView::new(Some(into_with_env), window, cx)));
-        })
-        .expect("the window is open");
-        let view2 = view2.expect("made");
-        let same_host_http = "@host = http://127.0.0.1:8765\n\n### Echo\nGET {{host}}/echo\n";
-        cx.update_window(window, |_, window, cx| {
-            view2.update(cx, |view, cx| view.fill(same_host_http.into(), window, cx))
-        })
-        .expect("the window is open");
-        cx.run_until_parked();
-        let (known, uris) = cx.read(|cx| (view2.read(cx).known, view2.read(cx).matched_uris.clone()));
-        assert_eq!(known, 1);
-        assert_eq!(
-            uris,
-            ["GET {{SwagTest}}/echo (http://127.0.0.1:8765/echo) → {{host}}/echo (http://127.0.0.1:8765/echo)"]
-        );
-
-        let other_host_http = "@host = http://other.example:9999\n\n### Echo\nGET {{host}}/echo\n";
-        cx.update_window(window, |_, window, cx| {
-            view2.update(cx, |view, cx| view.fill(other_host_http.into(), window, cx))
-        })
-        .expect("the window is open");
-        cx.run_until_parked();
-        let (known, uris) = cx.read(|cx| (view2.read(cx).known, view2.read(cx).matched_uris.clone()));
-        assert_eq!(known, 0, "different resolved host is not matched");
-        assert!(uris.is_empty());
-    }
-
-    /// B3: an address says what Fetch does, and Fetch puts what it holds in
-    /// its place; one that gives nothing says why.
-    #[gpui_kit::test]
-    async fn an_address_is_fetched(cx: &mut TestAppContext) {
-        let (window, view) = opened(cx);
-        paste_into(window, &view, "https://specs.test/spec", cx);
-        cx.read(|cx| {
-            let view = view.read(cx);
-            assert_eq!(view.address.as_deref(), Some("https://specs.test/spec"));
-            assert_eq!(view.found, Some(Ok(t!("import.fetch_hint").to_string())));
-        });
-        let fetch = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| {
-                view.update(cx, |view, cx| view.fetch(window, cx))
-            })
-            .expect("the window is open");
-            cx.run_until_parked();
-        };
-        fetch(cx);
-        cx.read(|cx| {
-            let view = view.read(cx);
-            assert_eq!(view.text(cx).as_ref(), big_collection(2));
-            assert!(view.address.is_none());
-            assert!(
-                matches!(&view.found, Some(Ok(found)) if found.contains("Postman")),
-                "{:?}",
-                view.found
-            );
-            // B7: kept as the project's source unless the reader says not.
-            assert_eq!(view.source().as_deref(), Some("https://specs.test/spec"));
-            assert_eq!(view.source_choice(), Some(t!("source.remember").to_string()));
-        });
-        view.update(cx, |view, _| view.remember = false);
-        cx.read(|cx| assert_eq!(view.read(cx).source(), None));
-
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| view.fill(String::new(), window, cx))
-        })
-        .expect("the window is open");
-        cx.read(|cx| assert_eq!(view.read(cx).source_choice(), None, "a text not fetched has no source"));
-        paste_into(window, &view, "https://specs.test/gone", cx);
-        fetch(cx);
-        cx.read(|cx| {
-            let view = view.read(cx);
-            assert_eq!(
-                view.text(cx).as_ref(),
-                "https://specs.test/gone",
-                "what was there stays"
-            );
-            assert!(
-                view.error.as_deref().is_some_and(|error| error.contains("404")),
-                "{:?}",
-                view.error
-            );
-        });
-    }
-
-    /// F10.1: a command or a JSON document fills the dialog; anything else
-    /// leaves it empty for the reader.
-    #[test]
-    fn only_what_imports_fills_the_dialog() {
-        assert_eq!(importable("  curl https://a.test \n"), "curl https://a.test");
-        assert_eq!(importable(r#"{"item":[]}"#), "{\n    \"item\": []\n}");
-        assert_eq!(importable("hello"), "");
-        assert_eq!(importable("{ not json }"), "");
-        // YAML only when it is an API description (#59).
-        let openapi = "openapi: 3.0.1\ninfo:\n  title: Pets\npaths: {}";
-        assert_eq!(importable(&format!("\n{openapi}\n")), openapi);
-        assert_eq!(importable("name: tree\nage: 3"), "");
-        // B5: Bruno's files, its own text or OpenCollection's YAML.
-        let bru = "meta {\n  name: a\n}\n\nget {\n  url: https://a.test\n}";
-        assert_eq!(importable(&format!("{bru}\n")), bru);
-        let collection = "opencollection: 1.0.0\ninfo:\n  name: Shop\nitems: []";
-        assert_eq!(importable(collection), collection);
-        assert_eq!(importable(""), "");
-        // A character of several bytes across the fourth: no panic.
-        assert_eq!(importable("新建接口"), "");
-        assert_eq!(importable("cu新"), "");
-        // B3: an address, to fetch from.
-        assert_eq!(
-            importable(" https://a.test/openapi.yaml\n"),
-            "https://a.test/openapi.yaml"
-        );
-        assert_eq!(importable("HTTP://a.test/x"), "HTTP://a.test/x");
-        assert_eq!(importable("see https://a.test"), "");
-        assert_eq!(importable("https://a.test/a b"), "");
-        assert_eq!(importable("ftp://a.test/x"), "");
-    }
-
-    /// A document too big to show whole is kept as it came, not indented
-    /// to twice its size; one that is no JSON still fills nothing.
-    #[test]
-    fn a_big_document_stays_as_it_came() {
-        let big = format!(r#"{{"item":[{}]}}"#, vec![r#"{"name":"a"}"#; HELD_ABOVE / 10].join(","));
-        assert!(big.len() > HELD_ABOVE);
-        assert_eq!(importable(&format!(" {big}\n")), big);
-        let broken = format!("{}}}", &big[..big.len() - 2]);
-        assert_eq!(importable(&broken), "");
-    }
-
-    /// The editor shows the start of a held text, cut on a character.
-    #[test]
-    fn a_held_text_shows_its_start() {
-        let text = "新".repeat(HELD_SHOWN);
-        let shown = shown_start(&text);
-        assert!(shown.len() <= HELD_SHOWN && shown.len() > HELD_SHOWN - 3);
-        assert!(text.starts_with(shown));
-        assert_eq!(shown_start("short"), "short");
-    }
-
-    /// A Postman collection of `apis` requests, too big for the editor.
-    fn big_collection(apis: usize) -> String {
-        let items: Vec<String> = (0..apis)
-            .map(|n| {
-                format!(
-                    r#"{{"name":"api {n}","request":{{"method":"GET","url":{{"raw":"https://a.test/{n}/{}"}}}}}}"#,
-                    "x".repeat(80)
-                )
-            })
-            .collect();
-        format!(
-            r#"{{"info":{{"name":"big","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}},"item":[{}]}}"#,
-            items.join(",")
-        )
-    }
-
-    /// A big paste is held: the editor shows its start and what imports is
-    /// all of it. Anything pasted while a text is held takes its place, and
-    /// a small paste into the editor is still the editor's own.
-    #[gpui_kit::test]
-    async fn a_big_paste_is_held_beside_the_editor(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let mut view = None;
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(720.), px(480.)), |window, cx| {
-                let import = cx.new(|cx| ImportView::new(None, window, cx));
-                view = Some(import.clone());
-                Root::new(import, window, cx)
-            })
-            .into();
-        let view = view.expect("built");
-        let paste = |text: &str, cx: &mut TestAppContext| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
-            cx.update_window(window, |_, window, cx| {
-                view.read(cx).editor.read(cx).focus_handle(cx).focus(window, cx);
-                window.render_frame(cx);
-                window.press("secondary-v", cx);
-            })
-            .expect("the window is open");
-            cx.run_until_parked();
-        };
-        let big = big_collection(3000);
-        assert!(big.len() > HELD_ABOVE);
-        paste(&big, cx);
-        cx.read(|cx| {
-            let view = view.read(cx);
-            assert_eq!(view.text(cx).as_ref(), big, "the whole text imports");
-            let shown = view.editor.read(cx).value();
-            assert!(shown.len() <= HELD_SHOWN && big.starts_with(shown.as_ref()));
-            assert!(matches!(view.found, Some(Ok(_))), "described: {:?}", view.found);
-        });
-
-        paste("curl https://a.test", cx);
-        cx.read(|cx| {
-            let view = view.read(cx);
-            assert!(view.held.is_none());
-            assert_eq!(view.text(cx).as_ref(), "curl https://a.test");
-        });
-
-        // The caret is at the start of the text it replaced.
-        paste("curl https://b.test\n", cx);
-        let text = cx.read(|cx| view.read(cx).text(cx));
-        assert_eq!(text.as_ref(), "curl https://b.test\ncurl https://a.test");
-    }
-}
+#[path = "import_dialog_tests.rs"]
+mod tests;

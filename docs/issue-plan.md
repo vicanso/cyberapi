@@ -434,7 +434,7 @@ Query、路径参数和请求头的类型、必填、format 和枚举。已完�
 | 0 | R4 | 环境颜色 | S | +1 | — | 已完成 |
 | 0 | R19 | Cookie 可按项目隔离 | S–M | 不变（Cookie 表加列） | — | 已完成 |
 | 0 | — | 更正上文 R8 的状态（已完成） | — | — | — | 已改 |
-| 1 | B12 | 目录格式：导出、按 id 导回、命令行直接运行 | M | 不变 | — | 待做 |
+| 1 | B12 | 目录格式：导出、按 id 导回、命令行直接运行 | M | 不变 | — | 已完成 |
 | 1 | G9 | bridge 端 git 镜像（单向） | M | 不变（服务器加表或列） | B12 | 待做 |
 | 2 | G7 | 定时监控（含监控凭据、通知渠道） | M–L | 不变（服务器加表） | — | 待做 |
 | 2 | A12 | 运行记录（手动运行与监控共用） | M | 不变（加表） | 与 G7 一起做 | 待做 |
@@ -491,6 +491,10 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 #### B12 目录格式
 
+- 已完成（2026-12-06）：
+  - 核心与服务：`crates/cyberapi-core/src/dir_format/`（`cyberapi.yaml`、`_folder.yaml`、`<slug>.yaml`，确定性键序、`order` 排序、`\n` + `|` 块标量、`extra` 排序、`secret: true` 脱敏、高于 `MODEL` 拒绝、`remap_ids`）与 `ExportFormat::Directory`（仅项目导出可见，目录菜单除外）；`crates/cyberapi-service/src/dir_zip.rs`（`.cyberapi.zip` 双端打包/解包，4096 项 / 64 MiB 限制）；`crates/cyberapi-cli` 直接运行目录、`cyberapi.yaml` 与 `.zip`。
+  - 状态与界面：`WorkspaceState`（本地 10 秒撤销与服务器工作副本 / `LocalItems` 保留）、`DashboardState::create_from_dir`、`ProjectDiffView`（与 G8 共用）及 `import_dir_preview` / `import_dialog`（同 ID 精确对齐预览、跨项目重新生成 ID 副本预览、桌面目录读写与网页 `.zip` 导入导出）；中英文文案内置 `locales/{en,zh-CN}.toml` 及 `docs/IMPORT*.md` / `docs/CHECKS*.md` / `docs/FEATURES*.md`。
+  - 体积门禁实测（`make web-release && ./scripts/wasm-size.sh`）：`cyberapi-web/www/wasm/cyberapi_web_bg.wasm` `27,188,653` bytes（25.93 MiB），`.wasm.zst` `7,971,433` bytes（7.60 MiB），低于 `8,625,164` bytes 预算（余量 `653,731` bytes）。
 - 已定：
   - 这是 CyberAPI 自己的格式：一个接口一个 YAML 文件，目录结构照搬接口树；每个项目、目录、接口、环境、变量都写上它的 ULID。
   - 导回时按 id 精确对齐、整份覆盖。先给出完整的预览（新增、删除、改名、移动、改了内容），复用历史版本对比（G8）的界面；确认后才写入。**不**用上文“重新导入”那套按方法和路径匹配、保留读者的值的规则。
@@ -521,7 +525,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - 选项（名字实施时照现有选项的风格定）：仓库地址、分支（默认 `main`）、凭据（HTTPS 令牌或 SSH 私钥文件）、提交者的名字和邮箱、可选的团队 / 项目白名单（不填＝全部）。
   - 不用 force push。远端有别人的提交时，先拉取，在它上面只改本项目的子目录再提交；仍然失败，就按“镜像未推送”处理。
   - 待定：用哪个 git 库实现。运行镜像是 distroless，里面没有 `git` 可执行文件，只能用库。先调研 `gix` 的推送能力，不够再考虑 `git2`（静态链接 libgit2），把结论报给维护者后再动手。
-  - 待定：Helm 的 `replicaCount` 可以大于 1。多个 bridge 实例时只能有一个在推送，建议用数据库锁选出（PostgreSQL advisory lock / MySQL `GET_LOCK`），与 G7 的调度共用这套机制。
+  - 已定：Helm 的 `replicaCount` 可以大于 1。多个 bridge 实例时只能有一个在推送，使用数据库顾问锁选出（PostgreSQL advisory lock / MySQL `GET_LOCK`），与 G7 的调度共用这套机制。
   - “镜像未推送”的标记存在服务器上（历史版本表加列，或新建一张表）。迁移只追加，跑 `make test-sql`。
 - 文档：`docs/DEPLOY*.md` 两种语言、`deploy/helm/cyberapi` 的 values 和模板，跑 `make helm-lint`。
 

@@ -27,6 +27,8 @@ use crate::tree::{Tree, TreeData};
 pub enum ExportFormat {
     /// This app's own: everything comes back on import.
     CyberApi,
+    /// B12: YAML directory (zip on web) with per-item files and exact ULIDs.
+    Directory,
     /// B2.
     Postman,
     /// B1.
@@ -42,7 +44,18 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::CyberApi,
+        Self::Directory,
+        Self::Postman,
+        Self::OpenApi,
+        Self::Har,
+        Self::Http,
+        Self::Html,
+        Self::Markdown,
+    ];
+
+    pub const FOLDER: [Self; 7] = [
         Self::CyberApi,
         Self::Postman,
         Self::OpenApi,
@@ -51,6 +64,10 @@ impl ExportFormat {
         Self::Html,
         Self::Markdown,
     ];
+
+    pub fn for_folder(is_folder: bool) -> &'static [Self] {
+        if is_folder { &Self::FOLDER } else { &Self::ALL }
+    }
 }
 
 /// An item to export, in the tree's order.

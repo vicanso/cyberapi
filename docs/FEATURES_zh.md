@@ -101,7 +101,7 @@
 
 接口的“说明”标签页写它做什么、列出字段（路径参数、Query 和请求头带上类型、是否必填、format 和枚举，*0.4.1*）、保存响应示例，并支持一键**复制 Markdown**。服务器项目的在线接口文档是浏览器里的同一份说明（支持窄屏自适应），桌面版和网页版也可以将项目或目录一键导出为单文件 `.html` 或 `.md` 离线文档。默认仍要登录。在首页的「编辑项目」里打开**公开预览**：知道地址的人就能不登录查看，密钥仍然打码。关掉之后又要登录。保存后跟项目的其他修改一起同步，同步到服务器之后才生效。新建的服务器项目在同一个窗口里勾上，创建时就生效。没打开这个开关时，未登录打开会先到登录页，登录后再回到文档。断言对着当前响应边改边查。**运行…**按树的顺序发送一个目录或整个项目，`cyberapi-cli run` 在终端或 CI 里做同样的事。桌面版还可以压测一个接口，实时展示耗时直方图与吞吐趋势图并导出 JSON / HTML 报告。
 
-[检查、说明和运行](./CHECKS_zh.md)：字段和 Schema、断言、示例、运行、命令行、压测。
+[检查、说明和运行](./CHECKS_zh.md)：字段和 Schema、断言、示例、运行、在命令行直接运行项目或 YAML 目录、压测。
 
 ## Cookie
 
@@ -111,7 +111,7 @@
 
 粘贴 cURL 即新建接口。任何请求都能复制为 cURL、HTTPie、JavaScript `fetch`、Node axios、Python `requests`、PHP Guzzle、Go `net/http`、Rust reqwest、Java 或 C# `HttpClient`、Swift `URLSession`。
 
-可导入 Postman、Insomnia、Hoppscotch、Thunder Client、Yaak、Apidog、Bruno、Swagger 2 / OpenAPI 3、HAR、`.http` 文件和 cURL。Postman、Bruno、Insomnia 和 Apidog 里常见的测试与后置脚本会按模式转为原生断言与提取（转不了的语句追加到接口说明）。重新导入时默认更新已有的接口，并保留你填写的值；如果有未转换的脚本、不认识的模板或不支持的认证与请求体没能原样带进来，导入后会给出导入报告。项目或目录也可导出为 CyberAPI 格式、Postman 集合 v2.1、OpenAPI 3（YAML）、HAR 1.2、`.http` 文件或独立 HTML / Markdown 文档。项目或目录可以记住来源地址，以后再同步。
+可导入 Postman、Insomnia、Hoppscotch、Thunder Client、Yaak、Apidog、Bruno、Swagger 2 / OpenAPI 3、HAR、`.http` 文件和 cURL。Postman、Bruno、Insomnia 和 Apidog 里常见的测试与后置脚本会按模式转为原生断言与提取（转不了的语句追加到接口说明）。重新导入时默认更新已有的接口，并保留你填写的值；如果有未转换的脚本、不认识的模板或不支持的认证与请求体没能原样带进来，导入后会给出导入报告。项目或目录可导出为 CyberAPI JSON、Postman 集合 v2.1、OpenAPI 3（YAML）、HAR 1.2、`.http` 文件或独立 HTML / Markdown 文档，整个项目还支持导出为适合 Git 管理的确定性 CyberAPI YAML 目录（网页版为 `.cyberapi.zip`），并在预览差异后按 ID 导回。项目或目录可以记住来源地址，以后再同步。
 
 [导入与导出](./IMPORT_zh.md)：格式、更新时保留什么、导出。[从来源同步](./SOURCE_zh.md)：绑定的文档，包括定时同步——跟文档走，参数值和密钥留下。
 

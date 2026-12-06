@@ -64,7 +64,7 @@
 cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 ```
 
-- 文件可以是 CyberAPI 自己的导出，或任何应用能导入的格式。
+- 输入可以是 CyberAPI 自己的 JSON 导出、CyberAPI YAML 目录（或其 `cyberapi.yaml` / `.cyberapi.zip`），或任何应用能导入的格式；直接运行目录时，其中的相对路径按该目录根目录解析。
 - 每个请求结束就打印一行。`--delay-ms`、`--retries`、`--bail` 和弹窗里的间隔、重试、遇失败即停对应。`--junit` 写 JUnit XML，`--html` 写 HTML 报告。
 - 有没通过的就以非零退出码结束。
 

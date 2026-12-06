@@ -971,6 +971,73 @@ impl ServerCopy {
             shared.persist().await
         })
     }
+
+    /// B12: returns the full working copy configuration (including full request
+    /// bodies) so diff preview before directory import compares real bodies.
+    pub fn full_config(&self, server: &Storage) -> StoreFuture<ProjectConfig> {
+        let shared = self.shared.clone();
+        let server = server.clone();
+        Box::pin(async move {
+            if !shared.logs_ops() {
+                return Ok(shared.tree().config(shared.collection.clone()).await?.config);
+            }
+            let at = server.tree().config(shared.collection.clone()).await?;
+            let mut config = shared.local().restore(at.config);
+            let changes = shared.changes().clone();
+            apply_changes(&mut config, &changes)?;
+            Ok(config)
+        })
+    }
+
+    /// B12: replaces this working copy with `incoming` (e.g. from a YAML
+    /// directory import), keeping `LocalItems` intact and marking the copy
+    /// unsynced for the next server sync.
+    pub fn replace_working(&self, collection: Collection, incoming: ProjectConfig) -> StoreFuture<ProjectConfig> {
+        let shared = self.shared.clone();
+        Box::pin(async move {
+            let current = shared.tree().config(shared.collection.clone()).await?.config;
+            let (updated_collection, merged) = {
+                let mut local = shared.local();
+                local.keep(&current);
+                let syncable = local.syncable(&incoming);
+                let merged = local.restore(syncable);
+                local.keep(&merged);
+                shared.keep_local(&local);
+                let updated = Collection {
+                    name: merged.name.clone(),
+                    description: merged.description.clone(),
+                    ..collection
+                };
+                (updated, merged)
+            };
+            match &shared.keeper {
+                Keeper::Page { working, .. } => {
+                    *shared.legacy() = true;
+                    shared.changes().ops.clear();
+                    working.hold(updated_collection, merged)?;
+                }
+                Keeper::Desktop { local, .. } => {
+                    local.tree().replace(shared.collection.clone(), merged, None).await?;
+                }
+            }
+            let held = shared.tree().config(shared.collection.clone()).await?.config;
+            let unsynced = {
+                let mut local = shared.local();
+                local.keep(&held);
+                shared.keep_local(&local);
+                local.unsynced(&held).unwrap_or(true)
+            };
+            {
+                let mut marks = shared.marks();
+                marks.landed += 1;
+                marks.unsynced = unsynced;
+                marks.kept = true;
+            }
+            shared.persist().await?;
+            let _ = shared.news.unbounded_send(());
+            Ok(held)
+        })
+    }
 }
 
 /// How [`ServerCopy::resume`] left a page's draft.

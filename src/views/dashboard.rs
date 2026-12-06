@@ -2,6 +2,7 @@
 //! projects. The data and the changes belong to `DashboardState`; this draws
 //! them and forwards what the reader asks for.
 
+use super::workspace::ProjectImportSource;
 use crate::i18n;
 use crate::states::{AppStore, DashboardEvent, DashboardState, Load, ProjectSourceEdit, ServerStatus};
 use crate::views::group_dialog::open_group_dialog;
@@ -14,7 +15,6 @@ use cyberapi_core::access::CollectionRole;
 use cyberapi_core::collection::{SortOrder, group_names, group_of, grouped};
 use cyberapi_core::directory::Team;
 use cyberapi_core::format::{Ago, ago};
-use cyberapi_core::import::ImportBundle;
 use cyberapi_core::model::{Collection, ImportSource};
 use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS, WorkspacePrefs};
 use cyberapi_core::{CollectionId, TeamId, Timestamp};
@@ -222,11 +222,11 @@ impl DashboardView {
     /// #65: paste or pick a collection, then name the project it makes.
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let then = move |bundle: ImportBundle, window: &mut Window, cx: &mut App| {
+        let then = move |import: ProjectImportSource, window: &mut Window, cx: &mut App| {
             // Once the import dialog has closed: a page draws one dialog.
             let view = view.clone();
             window.defer(cx, move |window, cx| {
-                let _ = view.update(cx, |this, cx| this.open_editor_for(None, Some(bundle), window, cx));
+                let _ = view.update(cx, |this, cx| this.open_editor_for(None, Some(import), window, cx));
             });
         };
         super::workspace::open_import_project_dialog(then, window, cx);
@@ -240,7 +240,7 @@ impl DashboardView {
     fn open_editor_for(
         &mut self,
         existing: Option<Collection>,
-        import: Option<ImportBundle>,
+        import: Option<ProjectImportSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1323,7 +1323,7 @@ fn team_field(team: &Rc<RefCell<Option<TeamId>>>, cx: &App) -> Option<AnyElement
 pub(crate) struct ProjectEditorView {
     state: Entity<DashboardState>,
     existing: Option<Collection>,
-    import: Option<ImportBundle>,
+    import: Option<ProjectImportSource>,
     pub(crate) name: Entity<InputState>,
     pub(crate) description: Entity<InputState>,
     name_missing: bool,
@@ -1350,13 +1350,14 @@ impl ProjectEditorView {
     pub(crate) fn new(
         state: Entity<DashboardState>,
         existing: Option<Collection>,
-        import: Option<ImportBundle>,
+        import: Option<ProjectImportSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let default_name = match (&existing, &import) {
             (Some(collection), _) => collection.name.clone(),
-            (None, Some(import)) => import.name.clone().unwrap_or_default(),
+            (None, Some(ProjectImportSource::Bundle(bundle))) => bundle.name.clone().unwrap_or_default(),
+            (None, Some(ProjectImportSource::Dir(config))) => config.name.clone(),
             (None, None) => String::new(),
         };
         let name = cx.new(|cx| {
@@ -1364,15 +1365,27 @@ impl ProjectEditorView {
                 .placeholder(t!("dashboard.name_placeholder").to_string())
                 .default_value(default_name)
         });
+        let default_description = match (&existing, &import) {
+            (Some(collection), _) => collection.description.clone(),
+            (None, Some(ProjectImportSource::Dir(config))) => config.description.clone(),
+            _ => String::new(),
+        };
         let description = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("common.optional").to_string())
-                .default_value(existing.as_ref().map(|c| c.description.clone()).unwrap_or_default())
+                .default_value(default_description)
         });
         let initial_source = import
             .as_ref()
-            .and_then(|bundle| bundle.source.clone())
+            .and_then(|source| match source {
+                ProjectImportSource::Bundle(bundle) => bundle.source.clone(),
+                ProjectImportSource::Dir(config) => config.settings.source.as_ref().map(|source| source.url.clone()),
+            })
             .unwrap_or_default();
+        let existing_public_docs = match &import {
+            Some(ProjectImportSource::Dir(config)) => config.settings.public_docs,
+            _ => false,
+        };
         let source = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("https://api.example.com/openapi.json")
@@ -1440,7 +1453,7 @@ impl ProjectEditorView {
             existing_prefs: WorkspacePrefs::default(),
             want_auto_sync: None,
             want_sync_interval: None,
-            existing_public_docs: false,
+            existing_public_docs,
             want_public_docs: None,
             public_loaded,
             _subscriptions: subscriptions,
@@ -1523,17 +1536,23 @@ impl ProjectEditorView {
                 Some(source_edit),
                 cx,
             ),
-            None => state.create_with_source(
-                NewCollection {
+            None => {
+                let input = NewCollection {
                     name: name_value,
                     description: description_value,
                     owner,
                     id: None,
-                },
-                import,
-                Some(source_edit),
-                cx,
-            ),
+                };
+                match import {
+                    Some(ProjectImportSource::Bundle(bundle)) => {
+                        state.create_with_source(input, Some(*bundle), Some(source_edit), cx);
+                    }
+                    Some(ProjectImportSource::Dir(config)) => {
+                        state.create_from_dir(input, *config, Some(source_edit), cx);
+                    }
+                    None => state.create_with_source(input, None, Some(source_edit), cx),
+                }
+            }
         });
         true
     }
@@ -1544,7 +1563,10 @@ impl Render for ProjectEditorView {
         let (warning, muted) = (cx.theme().warning, cx.theme().muted_foreground);
         let creating = self.existing.is_none();
         let holds = self.import.as_ref().map(|import| {
-            let (apis, folders) = import.counts();
+            let (apis, folders) = match import {
+                ProjectImportSource::Bundle(bundle) => bundle.counts(),
+                ProjectImportSource::Dir(config) => (config.apis.len(), config.folders.len()),
+            };
             t!(
                 "dashboard.import_holds",
                 apis = i18n::counted("workspace.api", apis),

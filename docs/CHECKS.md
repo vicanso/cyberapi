@@ -64,7 +64,7 @@ A row can require the answer to match one example kept on the API: the status an
 cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 ```
 
-- The file is CyberAPI's own export, or anything the app imports.
+- The input can be CyberAPI's own JSON export, a CyberAPI YAML directory (or its `cyberapi.yaml` / `.cyberapi.zip`), or anything the app imports. When running a directory, relative `file://` paths resolve against that directory root.
 - Each send is printed as it ends. `--delay-ms`, `--retries` and `--bail` match the dialog. `--junit` writes JUnit XML. `--html` writes an HTML report.
 - The exit code is non-zero when something did not hold.
 

@@ -3,6 +3,7 @@
 //! the browser run the same code.
 
 pub mod backup;
+pub mod dir_zip;
 pub mod graphql_ws;
 pub mod grpc_stream;
 mod load;

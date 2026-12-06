@@ -2,6 +2,9 @@
 //! desktop and the browser differ in capability. Each is a pair of functions
 //! with one signature, the desktop's first.
 
+mod dir;
+pub use dir::{pick_zip_bytes, picks_directories, read_dir_yaml, write_dir_export};
+
 use crate::states::Installer;
 use cyberapi_core::ItemId;
 use cyberapi_core::template::FileReader;

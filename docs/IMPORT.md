@@ -10,7 +10,7 @@ Paste, pick a file, or fetch an address (the web version fetches through its ser
 
 | Source | What comes in |
 | --- | --- |
-| CyberAPI | The app's own export. |
+| CyberAPI | The app's own JSON export, or a **CyberAPI directory** (YAML tree on desktop, `.cyberapi.zip` on web). |
 | Postman | A collection. Saved responses become examples. An environment file becomes named environments. Item variables come in. Common `test` scripts convert to assertions and extractions. |
 | Insomnia | Requests, folder auth, sub-environments (including environment colors mapped to the palette). Common `afterResponseScript` assertions and variable sets convert. |
 | Hoppscotch | One collection, an "export all", or an environment. |
@@ -61,13 +61,24 @@ An update follows the import's address, parameters, path parameters and body fie
 
 New APIs go into folders of the same name. An environment variable that already has that name is not added again. An API you have open is rebuilt in the editor. A request the update does not change is not written.
 
+## Directory format (YAML)
+
+Choose **CyberAPI directory…** from a project's Export menu to write a deterministic, version-control-friendly YAML directory tree on the desktop, or download a `.cyberapi.zip` archive in the web version:
+
+- **Layout**: `cyberapi.yaml` at the root (recording format `version`, project ID, settings, environments, shared and per-environment variables, and root `order`), a subdirectory with `_folder.yaml` per folder (settings, folder variables, child `order`), and `<slug>.yaml` per API. Filenames are human-readable slugs; alignment and tree ordering follow the recorded ULIDs and `order` arrays.
+- **What is kept or omitted**: saves assertions, extractions, schemas, examples, environment colors, and production flags with `\n` line endings and literal `|` block scalars for multiline bodies/descriptions; secret variable values are omitted (names and `secret: true` flags are kept), and OAuth tokens and response history are not written.
+- **Re-importing by ID (with diff preview)**: pick **Choose directory…** (desktop; picking `cyberapi.yaml` or a `.zip` also opens directory preview) or **Choose zip…** (web) in the Import dialog. Instead of method+path merging, CyberAPI previews all additions, removals, renames, moves, environment/variable updates, and line-by-line API request diffs first:
+  - **Same project ID**: aligns by item ID and replaces the project whole on confirm. Local projects support 10-second undo; server projects replace the local working copy and mark it unsynced while leaving device-only `LocalItems` untouched.
+  - **Different project ID (or importing as a new project)**: regenerates all IDs as a copy before replacing or creating the project.
+  - Files with a `version` newer than this build supports are rejected with an upgrade message.
+
 ## Adding only what is new
 
 Choose this when the file should not touch APIs the project already has. Matching APIs stay as they are. The rest are added, into folders of the same name.
 
 ## Export
 
-Export an API, a folder or a project as CyberAPI's own file (project exports with auth, environment variables, environment colors or production flags preserve them cleanly on re-import, with secret values masked).
+Export an API, a folder or a project as CyberAPI's own JSON file, or export a whole project as a **CyberAPI directory…** (folder tree on desktop, `.cyberapi.zip` on web; project exports preserve auth, environment variables, environment colors and production flags cleanly on re-import, with secret values masked).
 
 A folder or a project can also be a Postman collection (v2.1), OpenAPI 3 YAML, a HAR 1.2 archive (`.har`), an HTTP file (`.http`), a standalone HTML documentation file (`.html`), or standalone Markdown documentation (`.md`):
 

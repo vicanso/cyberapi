@@ -59,6 +59,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tracing::warn;
 
+#[path = "workspace_dir.rs"]
+mod dir;
+
 /// F1: the most tabs open at once; opening one more closes the one shown
 /// longest ago. Each open tab's editor is kept, with its answers.
 pub const MAX_TABS: usize = 16;
@@ -153,6 +156,18 @@ pub enum WorkspaceEvent {
     FlushEditors,
     /// The project or a folder, once the requests it exports were read.
     ExportReady { name: String, text: String },
+    /// B12: exported YAML directory files (`slug` is the project's default folder/zip name).
+    DirExportReady {
+        slug: String,
+        files: Arc<Vec<(String, String)>>,
+    },
+    /// B12: project replaced whole from a YAML directory/zip import; `undo` holds
+    /// the notice count for 10-second undo on local projects.
+    DirectoryImported {
+        apis: usize,
+        folders: usize,
+        undo: Option<u64>,
+    },
     /// One API's record, for the clipboard, once its request was read.
     ApiConfig(String),
 }
@@ -348,6 +363,8 @@ pub struct WorkspaceState {
     /// F15: the last batch find-and-replace (`(count, originals)`), while it
     /// can be undone.
     replace_undo: Option<(u64, Vec<(ItemId, HttpRequest)>)>,
+    /// B12: the last directory replacement on a local project, while it can be undone.
+    dir_undo: Option<(u64, dir::DirUndo)>,
     /// F6: how many deletes the reader was told of: each one's number,
     /// never another's (BUG-9).
     deletes: u64,
@@ -503,6 +520,7 @@ impl WorkspaceState {
             versions: None,
             undo: None,
             replace_undo: None,
+            dir_undo: None,
             deletes: 0,
             copy,
             _poll: poll.filter(|_| !is_copy).map(|every| Self::poll(every, cx)),
@@ -4689,6 +4707,10 @@ impl WorkspaceState {
     /// reads its servers in the reader's environment.
     /// Reads the requests the export names, then tells the view.
     pub fn export_ready(&mut self, folder: Option<ItemId>, format: ExportFormat, cx: &mut Context<Self>) {
+        if format == ExportFormat::Directory {
+            self.export_dir_ready(cx);
+            return;
+        }
         let ids = self.apis_in(folder.as_ref());
         self.with_bodies(
             ids,
@@ -4712,7 +4734,7 @@ impl WorkspaceState {
                 .collect()
         };
         match format {
-            ExportFormat::CyberApi => (
+            ExportFormat::CyberApi | ExportFormat::Directory => (
                 format!("cyberapi-{name}.json"),
                 match folder {
                     None => cyberapi_core::import::export_project(&self.data, &name, &self.environment, &self.named),
@@ -5155,6 +5177,9 @@ impl WorkspaceState {
         }
         if self.replace_undo.as_ref().is_some_and(|(c, _)| *c == count) {
             self.replace_undo = None;
+        }
+        if self.dir_undo.as_ref().is_some_and(|(c, _)| *c == count) {
+            self.dir_undo = None;
         }
     }
 

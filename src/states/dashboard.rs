@@ -32,6 +32,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use tracing::warn;
 
+#[path = "dashboard_dir.rs"]
+mod dir;
+
 /// A project just made, and what to import into it.
 type Made = (Collection, Option<Arc<ImportBundle>>);
 

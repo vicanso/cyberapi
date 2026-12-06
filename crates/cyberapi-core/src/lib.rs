@@ -16,6 +16,7 @@ pub mod cookie;
 pub mod curl;
 pub mod diff;
 pub mod digest;
+pub mod dir_format;
 pub mod directory;
 pub mod environments;
 pub mod export;
