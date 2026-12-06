@@ -26,6 +26,7 @@ use cyberapi_core::model::{
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ApiHead, ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectOutline};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -623,6 +624,36 @@ fn secrets_scope(collection: &CollectionId) -> String {
     format!("secrets/{collection}")
 }
 
+/// A5 / ADR 0003: the reader's persisted session runtime variables.
+fn runtime_scope(collection: &CollectionId) -> String {
+    format!("runtime/{collection}")
+}
+
+fn decrypt_map_values<K: Ord>(map: &mut BTreeMap<K, String>, cipher: Option<&dyn ValueCipher>) {
+    let Some(cipher) = cipher else { return };
+    map.retain(|_, value| {
+        if value.is_empty() {
+            return true;
+        }
+        match cipher.decrypt(value) {
+            Some(plain) => {
+                *value = plain;
+                true
+            }
+            None => false,
+        }
+    });
+}
+
+fn encrypt_map_values<K>(map: &mut BTreeMap<K, String>, cipher: Option<&dyn ValueCipher>) {
+    let Some(cipher) = cipher else { return };
+    for value in map.values_mut() {
+        if !value.is_empty() {
+            *value = cipher.encrypt(value);
+        }
+    }
+}
+
 /// A stored document, or its defaults when there is none or it cannot be
 /// read: a reader's preferences are not worth failing a launch over.
 async fn read_doc<T: DeserializeOwned + Default>(conn: &Connection, scope: &str) -> Result<T, StoreError> {
@@ -924,7 +955,7 @@ impl CollectionStore for TursoStore {
             ] {
                 execute(&tx, sql, (id.as_str(),)).await?;
             }
-            for scope in [workspace_scope(&id), secrets_scope(&id)] {
+            for scope in [workspace_scope(&id), secrets_scope(&id), runtime_scope(&id)] {
                 execute(&tx, "DELETE FROM prefs WHERE scope = ?1", (scope,)).await?;
             }
             tx.commit().await.map_err(backend)
@@ -1695,36 +1726,36 @@ impl PrefStore for TursoStore {
             let conn = inner.conn.lock().await;
             require_collection(&conn, &collection).await?;
             let mut values: SecretValues = read_doc(&conn, &secrets_scope(&collection)).await?;
-            if let Some(cipher) = &inner.cipher {
-                values.0.retain(|_, value| {
-                    if value.is_empty() {
-                        return true;
-                    }
-                    match cipher.decrypt(value) {
-                        Some(plain) => {
-                            *value = plain;
-                            true
-                        }
-                        None => false,
-                    }
-                });
-            }
+            decrypt_map_values(&mut values.0, inner.cipher.as_deref());
             Ok(values)
         })
     }
 
     fn set_secret_values(&self, collection: CollectionId, mut values: SecretValues) -> StoreFuture<()> {
         self.run(move |inner, _| async move {
-            if let Some(cipher) = &inner.cipher {
-                for value in values.0.values_mut() {
-                    if !value.is_empty() {
-                        *value = cipher.encrypt(value);
-                    }
-                }
-            }
+            encrypt_map_values(&mut values.0, inner.cipher.as_deref());
             let conn = inner.conn.lock().await;
             require_collection(&conn, &collection).await?;
             write_doc(&conn, &secrets_scope(&collection), &values).await
+        })
+    }
+
+    fn runtime_values(&self, collection: CollectionId) -> StoreFuture<RuntimeValues> {
+        self.run(move |inner, _| async move {
+            let conn = inner.conn.lock().await;
+            require_collection(&conn, &collection).await?;
+            let mut values: RuntimeValues = read_doc(&conn, &runtime_scope(&collection)).await?;
+            decrypt_map_values(&mut values.0, inner.cipher.as_deref());
+            Ok(values)
+        })
+    }
+
+    fn set_runtime_values(&self, collection: CollectionId, mut values: RuntimeValues) -> StoreFuture<()> {
+        self.run(move |inner, _| async move {
+            encrypt_map_values(&mut values.0, inner.cipher.as_deref());
+            let conn = inner.conn.lock().await;
+            require_collection(&conn, &collection).await?;
+            write_doc(&conn, &runtime_scope(&collection), &values).await
         })
     }
 }
@@ -2295,6 +2326,10 @@ impl cyberapi_store::conformance::Probe for TursoStore {
                 (
                     "SELECT count(*) FROM prefs WHERE scope = ?1",
                     secrets_scope(&collection),
+                ),
+                (
+                    "SELECT count(*) FROM prefs WHERE scope = ?1",
+                    runtime_scope(&collection),
                 ),
             ] {
                 let count = query_one(&conn, sql, (key,), |row| rows::text(row, 0)).await?;

@@ -44,6 +44,10 @@ pub(crate) struct DirProjectSettings {
     pub source: Option<ImportSource>,
     #[serde(skip_serializing_if = "is_false")]
     pub public_docs: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
 }
 
 impl DirProjectSettings {
@@ -109,6 +113,10 @@ pub(crate) struct FolderDoc {
     pub variables: Vec<KvParam>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<ItemId>,
 }
@@ -142,6 +150,10 @@ pub(crate) struct ApiDoc {
     pub extractions: Vec<crate::assertions::Extraction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_schema: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<DirExample>,
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
@@ -307,6 +319,8 @@ pub(crate) fn doc_to_folder(collection: &CollectionId, doc: FolderDoc, children:
             description: doc.description,
             variables: doc.variables,
             source: doc.source,
+            pre_request_script: doc.pre_request_script,
+            post_response_script: doc.post_response_script,
         },
         created_at: Default::default(),
         updated_at: Default::default(),
@@ -322,6 +336,8 @@ pub(crate) fn folder_to_doc(folder: &Folder) -> FolderDoc {
         headers: normalize_kv_list(&folder.settings.headers),
         variables: normalize_kv_list(&folder.settings.variables),
         source: folder.settings.source.clone(),
+        pre_request_script: normalize_newlines(&folder.settings.pre_request_script),
+        post_response_script: normalize_newlines(&folder.settings.post_response_script),
         order: folder.children.clone(),
     }
 }
@@ -351,6 +367,8 @@ pub(crate) fn api_to_doc(api: &ApiSetting) -> ApiDoc {
             .collect(),
         extractions: request.extractions.clone(),
         request_schema: request.request_schema.as_deref().map(normalize_newlines),
+        pre_request_script: normalize_newlines(&request.pre_request_script),
+        post_response_script: normalize_newlines(&request.post_response_script),
         examples: request
             .examples
             .iter()
@@ -396,6 +414,8 @@ pub(crate) fn doc_to_api(collection: &CollectionId, doc: ApiDoc) -> ApiSetting {
                 .collect(),
             variables: doc.variables,
             request_schema: doc.request_schema.filter(|schema| !schema.trim().is_empty()),
+            pre_request_script: doc.pre_request_script,
+            post_response_script: doc.post_response_script,
             extra,
         },
         created_at: Default::default(),
@@ -479,5 +499,7 @@ pub(crate) fn assemble_project_settings(
         protected_environments,
         environment_colors,
         public_docs: settings.public_docs,
+        pre_request_script: settings.pre_request_script,
+        post_response_script: settings.post_response_script,
     }
 }

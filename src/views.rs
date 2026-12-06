@@ -19,6 +19,7 @@ mod mcp_dialog;
 mod name_dialog;
 mod password_dialog;
 mod pick;
+mod runtime_vars_section;
 mod server_section;
 mod settings;
 mod shortcuts_dialog;

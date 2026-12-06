@@ -11,10 +11,11 @@
 //! variables are the variables every environment shares.
 
 use super::lost::{self, Lost, ScriptPhase};
+use super::script;
 use super::{ImportBundle, ImportEnvironment, ImportItem, api, content_type_of, guess_content_type, kv};
 use crate::auth::{Auth, KeyPlace};
 use crate::graphql::GraphQlBody;
-use crate::model::{ContentType, FolderSettings, HttpMethod, KvParam};
+use crate::model::{ContentType, FolderSettings, HttpMethod, HttpRequest, KvParam};
 use crate::oauth::{ClientAuth, Grant, OAuth2};
 use serde_json::Value;
 
@@ -137,9 +138,27 @@ fn raw_pairs(text: &str) -> Vec<KvParam> {
         .collect()
 }
 
-fn collect_scripts(value: &Value, target: &str, lost: &mut Vec<Lost>) {
-    lost::push_script(lost, target, ScriptPhase::PreRequest, text(value, "preRequestScript"));
-    lost::push_script(lost, target, ScriptPhase::Test, text(value, "testScript"));
+fn collect_scripts(value: &Value, pre: &mut String, post: &mut String, target: &str, lost: &mut Vec<Lost>) {
+    script::apply_container_script(
+        pre,
+        post,
+        lost,
+        target,
+        ScriptPhase::PreRequest,
+        text(value, "preRequestScript"),
+    );
+    script::apply_container_script(pre, post, lost, target, ScriptPhase::Test, text(value, "testScript"));
+}
+
+fn collect_item_scripts(value: &Value, target: &str, built: &mut HttpRequest, lost: &mut Vec<Lost>) {
+    script::apply_script(
+        built,
+        lost,
+        target,
+        ScriptPhase::PreRequest,
+        text(value, "preRequestScript"),
+    );
+    script::apply_script(built, lost, target, ScriptPhase::Test, text(value, "testScript"));
 }
 
 /// An `auth` object as this app's; `None` for a kind it has no counterpart
@@ -233,7 +252,7 @@ fn request(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> ImportItem {
     if value.get("endpoint").is_none() && value.get("query").is_some_and(Value::is_string) {
         let (name, mut built) = api(text(value, "name"), "POST", &variables(text(value, "url")));
         let target = lost::join_path(prefix, &name);
-        collect_scripts(value, &target, lost);
+        collect_item_scripts(value, &target, &mut built, lost);
         built.headers = pairs(value.get("headers"));
         built.content_type = ContentType::GraphQl;
         built.body = GraphQlBody {
@@ -256,7 +275,7 @@ fn request(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> ImportItem {
         &variables(text(value, "endpoint")),
     );
     let target = lost::join_path(prefix, &name);
-    collect_scripts(value, &target, lost);
+    collect_item_scripts(value, &target, &mut built, lost);
     built.query.extend(pairs(value.get("params")));
     built.headers = pairs(value.get("headers"));
     if let Some(body) = value.get("body") {
@@ -323,10 +342,17 @@ fn request(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> ImportItem {
 fn folder(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> ImportItem {
     let name = text(value, "name").trim().to_string();
     let target = lost::join_path(prefix, &name);
-    collect_scripts(value, &target, lost);
+    let mut folder_settings = settings(value, &target, lost);
+    collect_scripts(
+        value,
+        &mut folder_settings.pre_request_script,
+        &mut folder_settings.post_response_script,
+        &target,
+        lost,
+    );
     ImportItem::Folder {
         name,
-        settings: settings(value, &target, lost),
+        settings: folder_settings,
         children: children(value, &target, lost),
     }
 }
@@ -399,7 +425,9 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
         Value::Array(collections) => collections.first().map(parse).unwrap_or_default(),
         // One: its contents, signing in and sending headers as the project.
         collection => {
-            collect_scripts(collection, "", &mut lost);
+            let mut root_pre = String::new();
+            let mut root_post = String::new();
+            collect_scripts(collection, &mut root_pre, &mut root_post, "", &mut lost);
             let own = settings(collection, "", &mut lost);
             let mut items = children(collection, "", &mut lost);
             // The project has no headers of its own to put them in: a
@@ -419,6 +447,8 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
                 items,
                 environment: collection_variables(collection),
                 auth: own.auth,
+                pre_request_script: root_pre,
+                post_response_script: root_post,
                 lost,
                 ..Default::default()
             }

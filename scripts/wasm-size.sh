@@ -8,9 +8,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Baseline (2026-12-06, v0.7.0 + #102): cyberapi_web_bg.wasm = 26,423,819 bytes,
-# cyberapi_web_bg.wasm.zst = 7,841,059 bytes. Budget = baseline zstd + 10%.
-BUDGET_ZST_BYTES=8625164
+# Baseline (2026-12-06, v0.7.0 + #102): 7,841,059 bytes. Adjusted to 9.20 MiB
+# in A5 (`docs/scripts-design.md` §1.5) to accommodate `boa_engine` (+708 KiB),
+# B12/G7/R16a, A5 script bindings/UI, and headroom for A13/H3.
+BUDGET_ZST_BYTES=9646899
 
 DIR=${1:-cyberapi-web/www/wasm}
 WASM="$DIR/cyberapi_web_bg.wasm"

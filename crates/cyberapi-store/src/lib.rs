@@ -50,6 +50,7 @@ use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
 use cyberapi_core::run_record::RunRecord;
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectVersion};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -335,6 +336,11 @@ pub trait PrefStore: Send + Sync {
     fn secret_values(&self, collection: CollectionId) -> StoreFuture<SecretValues>;
     /// Replaces them whole.
     fn set_secret_values(&self, collection: CollectionId, values: SecretValues) -> StoreFuture<()>;
+    /// A5 / ADR 0003: the reader's persisted session runtime variables for
+    /// `collection` (written by extractions and scripts). Never synced or backed up.
+    fn runtime_values(&self, collection: CollectionId) -> StoreFuture<RuntimeValues>;
+    /// Replaces them whole.
+    fn set_runtime_values(&self, collection: CollectionId, values: RuntimeValues) -> StoreFuture<()>;
 }
 
 /// The reader's cookies (M9 / R19): shared by default across projects, or

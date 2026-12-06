@@ -39,6 +39,7 @@ use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HISTORY_SIZES, HttpResponse, RECENT_LIMIT};
 use cyberapi_core::response::{StreamEnd, StreamInfo};
 use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord};
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ConfigAt, OutlineAt, ProjectChanges, ProjectConfig, ProjectVersion};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -277,6 +278,14 @@ pub enum Call {
         collection: CollectionId,
         values: SecretValues,
     },
+    /// A5 / ADR 0003: the account's persisted session runtime variables.
+    PrefsRuntimeValues {
+        collection: CollectionId,
+    },
+    PrefsSetRuntimeValues {
+        collection: CollectionId,
+        values: RuntimeValues,
+    },
     HistoryAdd {
         // Boxed: a response is far bigger than any other call.
         response: Box<HttpResponse>,
@@ -499,6 +508,8 @@ impl Call {
             | Self::PrefsSetOAuthTokens { .. }
             | Self::PrefsSecretValues { .. }
             | Self::PrefsSetSecretValues { .. }
+            | Self::PrefsRuntimeValues { .. }
+            | Self::PrefsSetRuntimeValues { .. }
             | Self::HistoryAdd { .. }
             | Self::HistoryList { .. }
             | Self::HistorySummaries { .. }
@@ -660,6 +671,14 @@ pub async fn dispatch(
         Call::PrefsSetOAuthTokens { tokens } => reply(prefs.set_oauth_tokens(tokens).await),
         Call::PrefsSecretValues { collection } => reply(prefs.secret_values(collection).await),
         Call::PrefsSetSecretValues { collection, values } => reply(prefs.set_secret_values(collection, values).await),
+        Call::PrefsRuntimeValues { collection } => reply(prefs.runtime_values(collection).await),
+        Call::PrefsSetRuntimeValues { collection, values } => {
+            let mut bounded = RuntimeValues::default();
+            for (key, value) in values.0 {
+                let _ = bounded.try_set(&key, value);
+            }
+            reply(prefs.set_runtime_values(collection, bounded).await)
+        }
         // D4: an account keeps no more than the settings offer.
         Call::HistoryAdd { response, keep } => {
             let keep = keep.clamp(*HISTORY_SIZES.start(), *HISTORY_SIZES.end());
@@ -1088,6 +1107,14 @@ impl PrefStore for BridgeStore {
     fn set_secret_values(&self, collection: CollectionId, values: SecretValues) -> StoreFuture<()> {
         self.call(Call::PrefsSetSecretValues { collection, values })
     }
+
+    fn runtime_values(&self, collection: CollectionId) -> StoreFuture<RuntimeValues> {
+        self.call(Call::PrefsRuntimeValues { collection })
+    }
+
+    fn set_runtime_values(&self, collection: CollectionId, values: RuntimeValues) -> StoreFuture<()> {
+        self.call(Call::PrefsSetRuntimeValues { collection, values })
+    }
 }
 
 impl HistoryStore for BridgeStore {
@@ -1513,6 +1540,64 @@ mod tests {
         assert!(!channel_create.changes_project());
         let json = serde_json::to_string(&channel_create).expect("json");
         assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), channel_create);
+
+        let rt_get = Call::PrefsRuntimeValues {
+            collection: "01JPROJ".into(),
+        };
+        assert!(!rt_get.changes_project());
+        let json = serde_json::to_string(&rt_get).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), rt_get);
+
+        let rt_set = Call::PrefsSetRuntimeValues {
+            collection: "01JPROJ".into(),
+            values: RuntimeValues(BTreeMap::from([("tok".into(), "abc".into())])),
+        };
+        assert!(!rt_set.changes_project());
+        let json = serde_json::to_string(&rt_set).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), rt_set);
+    }
+
+    #[test]
+    fn dispatch_clamps_oversized_runtime_values() {
+        use cyberapi_core::script::{MAX_RUNTIME_VAR_KEY_BYTES, MAX_RUNTIME_VAR_VALUE_BYTES};
+        use cyberapi_store::{MemoryStore, NewCollection};
+
+        struct NoopTransport;
+        impl Transport for NoopTransport {
+            fn post(
+                &self,
+                _: &'static str,
+                _: Vec<u8>,
+            ) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
+                Box::pin(async { Err("unused".into()) })
+            }
+        }
+
+        let store = MemoryStore::new().storage();
+        let noop = BridgeStore::new(Arc::new(NoopTransport));
+        let created = futures::executor::block_on(store.collections().create(NewCollection {
+            name: "Demo".into(),
+            ..Default::default()
+        }))
+        .expect("create");
+        let values = RuntimeValues(BTreeMap::from([
+            ("good".into(), "ok".into()),
+            ("bad_val".into(), "x".repeat(MAX_RUNTIME_VAR_VALUE_BYTES + 1)),
+            ("k".repeat(MAX_RUNTIME_VAR_KEY_BYTES + 1), "ok".into()),
+        ]));
+        let reply = futures::executor::block_on(dispatch(
+            &store,
+            &noop,
+            &noop,
+            &noop,
+            Call::PrefsSetRuntimeValues {
+                collection: created.id.clone(),
+                values,
+            },
+        ));
+        assert!(matches!(reply, Reply::Ok(_)));
+        let stored = futures::executor::block_on(store.prefs().runtime_values(created.id)).expect("read");
+        assert_eq!(stored, RuntimeValues(BTreeMap::from([("good".into(), "ok".into())])));
     }
 
     /// A bridge answering a watched send with these lines, then — when

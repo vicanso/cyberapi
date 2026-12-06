@@ -20,10 +20,10 @@ use std::time::Duration;
 /// What connecting came to.
 pub enum Connected {
     /// Open: send on it, hear from it, and [`keep`] it once it ends.
-    Open(LiveSocket),
+    Open(Box<LiveSocket>),
     /// It did not open: the server's answer, or why there was none, kept
     /// in the history.
-    Kept(HttpResponse),
+    Kept(Box<HttpResponse>),
 }
 
 /// An open connection.
@@ -87,7 +87,7 @@ pub async fn connect(
         ..Default::default()
     };
     if let Some(why) = no_token {
-        return Ok(Connected::Kept(kept(&sender, failed(why)).await));
+        return Ok(Connected::Kept(Box::new(kept(&sender, failed(why)).await)));
     }
     let opened = sender.engine.open_socket(prepared.clone()).await;
     let cookies_of = |headers: &[(String, String)]| Exchange {
@@ -98,7 +98,7 @@ pub async fn connect(
     match opened {
         Ok(Opened::Socket(socket)) => {
             keep_cookies(&sender, &cookies_of(&socket.headers), &http_url).await;
-            Ok(Connected::Open(LiveSocket {
+            Ok(Connected::Open(Box::new(LiveSocket {
                 status: socket.status,
                 headers: socket.headers.clone(),
                 outgoing: socket.outgoing,
@@ -113,7 +113,7 @@ pub async fn connect(
                     stats: socket.stats,
                     sent,
                 },
-            }))
+            })))
         }
         Ok(Opened::Refused(exchange)) => {
             keep_cookies(&sender, &exchange, &http_url).await;
@@ -132,9 +132,11 @@ pub async fn connect(
                 sent: Some(sent),
                 ..Default::default()
             };
-            Ok(Connected::Kept(kept(&sender, response).await))
+            Ok(Connected::Kept(Box::new(kept(&sender, response).await)))
         }
-        Err(error) => Ok(Connected::Kept(kept(&sender, failed(error.to_string())).await)),
+        Err(error) => Ok(Connected::Kept(Box::new(
+            kept(&sender, failed(error.to_string())).await,
+        ))),
     }
 }
 
@@ -293,6 +295,7 @@ mod tests {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: Default::default(),
+            scripts: Default::default(),
         };
         (storage, engine, sender, collection, api)
     }

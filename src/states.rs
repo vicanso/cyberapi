@@ -21,6 +21,7 @@ mod server;
 mod update;
 mod variables;
 mod workspace;
+mod workspace_runtime;
 
 pub use api::{ApiEvent, ApiState, GrpcDefinitions, remember_typed, typed_prompts};
 pub use app::{AppEvent, AppState, AppStore, Route};
@@ -39,6 +40,7 @@ pub use server::{ServerEvent, ServerState, ServerStatus, SignInFailure};
 pub use update::{Delivery, Installer, UpdateEvent, UpdateInfo, UpdatePhase, UpdateState};
 pub use variables::{VariablesEvent, VariablesState};
 pub use workspace::{ProducerSendResult, WorkspaceEvent, WorkspaceState};
+pub use workspace_runtime::RuntimeVarRow;
 
 use async_lock::Mutex;
 use cyberapi_store::{StoreError, StoreFuture};

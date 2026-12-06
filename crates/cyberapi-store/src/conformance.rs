@@ -22,6 +22,7 @@ use cyberapi_core::oauth::{KeptToken, KeptTokens};
 use cyberapi_core::prefs::{AppPrefs, HttpVersion, RequestSettings, ThemeMode, Timeouts, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HttpResponse, HttpStats};
 use cyberapi_core::run_record::{CheckKind, CheckRecord, RunRecord, RunStepRecord, RunTrigger, StepStatus};
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ProjectChanges, ProjectConfig, ProjectOp};
 use cyberapi_core::tree::{Placement, Tree, TreeData, TreeError};
@@ -60,6 +61,7 @@ pub async fn run(storage: &Storage, probe: &dyn Probe) {
     app_prefs_round_trip(storage).await;
     oauth_tokens_are_kept_whole(storage).await;
     secret_values_are_per_project(storage).await;
+    runtime_values_are_per_project(storage).await;
     workspace_prefs_are_per_collection(storage).await;
     history_keeps_the_newest(storage, probe).await;
     history_is_only_of_the_projects_apis(storage).await;
@@ -305,6 +307,18 @@ async fn deleting_a_collection_takes_its_content(storage: &Storage, probe: &dyn 
         )
         .await
         .expect("set secret values");
+    // A5 / ADR 0003: persisted session runtime values go with the project too.
+    storage
+        .prefs()
+        .set_runtime_values(
+            doomed.id.clone(),
+            RuntimeValues(std::collections::BTreeMap::from([(
+                "tok".to_string(),
+                "abc".to_string(),
+            )])),
+        )
+        .await
+        .expect("set runtime values");
     storage
         .history()
         .add(response(&doomed, &login.item.id, 0), HISTORY_LIMIT)
@@ -596,6 +610,8 @@ async fn requests_are_saved(storage: &Storage) {
         // What a newer version keeps in a request comes back as it went
         // (`docs/batch4-design.md` §2.1).
         extra: HttpRequest::from_json_lenient(r#"{"laterField": {"kept": [1, "two"]}}"#).extra,
+        pre_request_script: "pm.variables.set('pre', '1');".into(),
+        post_response_script: "pm.test('ok', () => pm.response.to.have.status(200));".into(),
     };
     let saved = storage
         .tree()
@@ -645,6 +661,8 @@ async fn settings_are_kept(storage: &Storage) {
         }],
         // B9: where it syncs its APIs from.
         source: Some("https://api.test/users/openapi.json".into()),
+        pre_request_script: "console.log('folder pre');".into(),
+        post_response_script: "console.log('folder post');".into(),
     };
     let set = tree
         .set_folder_settings(collection.id.clone(), users.item.id.clone(), settings.clone())
@@ -676,6 +694,8 @@ async fn settings_are_kept(storage: &Storage) {
         .collect(),
         // The online page can be opened without signing in.
         public_docs: true,
+        pre_request_script: "console.log('project pre');".into(),
+        post_response_script: "console.log('project post');".into(),
     };
     tree.set_project_settings(collection.id.clone(), project.clone())
         .await
@@ -1485,6 +1505,66 @@ async fn secret_values_are_per_project(storage: &Storage) {
     );
     not_found(
         prefs.secret_values(CollectionId::from("nowhere")).await,
+        Entity::Collection,
+    );
+}
+
+/// A5 / ADR 0003: a reader's persisted session runtime variables: per project,
+/// never touching project revision, surviving `clear_workspaces`, replaced whole.
+async fn runtime_values_are_per_project(storage: &Storage) {
+    let first = new_collection(storage, "runtime one").await;
+    let second = new_collection(storage, "runtime two").await;
+    let prefs = storage.prefs();
+    assert_eq!(
+        prefs.runtime_values(first.id.clone()).await.expect("runtime"),
+        RuntimeValues::default()
+    );
+    let values = RuntimeValues(std::collections::BTreeMap::from([
+        ("token".to_string(), "s3cret-tok".to_string()),
+        ("blank".to_string(), String::new()),
+    ]));
+    prefs
+        .set_runtime_values(first.id.clone(), values.clone())
+        .await
+        .expect("set");
+    assert_eq!(prefs.runtime_values(first.id.clone()).await.expect("runtime"), values);
+    assert_eq!(
+        prefs.runtime_values(second.id.clone()).await.expect("runtime"),
+        RuntimeValues::default(),
+        "per project"
+    );
+    let after_write = storage.collections().get(first.id.clone()).await.expect("get");
+    assert_eq!(
+        after_write.revision, first.revision,
+        "runtime values do not bump project revision"
+    );
+    prefs.clear_workspaces().await.expect("clear");
+    assert_eq!(
+        prefs.runtime_values(first.id.clone()).await.expect("runtime"),
+        values,
+        "clearing workspaces leaves runtime values"
+    );
+    let one = RuntimeValues(std::collections::BTreeMap::from([(
+        "blank".to_string(),
+        "x".to_string(),
+    )]));
+    prefs
+        .set_runtime_values(first.id.clone(), one.clone())
+        .await
+        .expect("set");
+    assert_eq!(
+        prefs.runtime_values(first.id).await.expect("runtime"),
+        one,
+        "replaced whole"
+    );
+    not_found(
+        prefs.runtime_values(CollectionId::from("nowhere")).await,
+        Entity::Collection,
+    );
+    not_found(
+        prefs
+            .set_runtime_values(CollectionId::from("nowhere"), RuntimeValues::default())
+            .await,
         Entity::Collection,
     );
 }

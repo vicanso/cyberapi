@@ -20,6 +20,7 @@ use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
 use cyberapi_core::run_record::RunRecord;
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ApiHead, ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectOutline};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -58,6 +59,8 @@ struct State {
     oauth_tokens: KeptTokens,
     /// D3, by project.
     secret_values: HashMap<CollectionId, SecretValues>,
+    /// A5 / ADR 0003, by project.
+    runtime_values: HashMap<CollectionId, RuntimeValues>,
     /// Oldest first.
     responses: Vec<HttpResponse>,
     /// A12: newest first (or append & reverse); stored oldest-first to match responses.
@@ -427,6 +430,7 @@ impl CollectionStore for MemoryStore {
             state.project_settings.remove(&id);
             state.workspaces.remove(&id);
             state.secret_values.remove(&id);
+            state.runtime_values.remove(&id);
             state.responses.retain(|response| response.collection != id);
             state.run_records.retain(|record| record.collection != id);
             state.cookies.retain(|(scope, _)| scope.project() != Some(&id));
@@ -890,6 +894,21 @@ impl PrefStore for MemoryStore {
             Ok(())
         })
     }
+
+    fn runtime_values(&self, collection: CollectionId) -> StoreFuture<RuntimeValues> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            Ok(state.runtime_values.get(&collection).cloned().unwrap_or_default())
+        })
+    }
+
+    fn set_runtime_values(&self, collection: CollectionId, values: RuntimeValues) -> StoreFuture<()> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            state.runtime_values.insert(collection, values);
+            Ok(())
+        })
+    }
 }
 
 impl State {
@@ -1225,6 +1244,7 @@ impl crate::conformance::Probe for MemoryStore {
                         .count()
                     + usize::from(state.workspaces.contains_key(&collection))
                     + usize::from(state.secret_values.contains_key(&collection))
+                    + usize::from(state.runtime_values.contains_key(&collection))
                     + state
                         .responses
                         .iter()

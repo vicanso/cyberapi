@@ -6,6 +6,7 @@
 use super::auth_editor::{AuthEditor, AuthFor};
 use super::import_dialog::address;
 use super::request_editor::{COMMON_HEADERS, HEADER_EXAMPLE};
+use super::scripts_editor::ScriptFields;
 use crate::states::WorkspaceState;
 use crate::views::kv_editor::{KvEditor, KvOptions};
 use crate::views::name_dialog::ok_button;
@@ -78,6 +79,8 @@ struct FolderSettingsView {
     headers: Entity<KvEditor>,
     /// D5.
     variables: Entity<KvEditor>,
+    /// A5: folder-level pre-request and post-response scripts.
+    scripts: Entity<ScriptFields>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,12 +118,15 @@ impl FolderSettingsView {
             let (auto_sync, interval) = self.effective_sync(url, cx);
             (url.to_string(), auto_sync, interval)
         });
+        let (pre_request_script, post_response_script) = self.scripts.read(cx).values(cx);
         let settings = FolderSettings {
             auth: self.auth.read(cx).auth(cx),
             headers: self.headers.read(cx).list(cx),
             description: self.description.read(cx).value().trim_end().to_string(),
             variables: self.variables.read(cx).list(cx),
             source,
+            pre_request_script,
+            post_response_script,
         };
         let id = self.id.clone();
         self.want_auto_sync = None;
@@ -247,6 +253,12 @@ impl Render for FolderSettingsView {
                 self.variables.clone(),
                 cx,
             ))
+            .child(section(
+                t!("editor.scripts").to_string(),
+                t!("folder_settings.scripts_hint").to_string(),
+                self.scripts.clone(),
+                cx,
+            ))
     }
 }
 
@@ -277,6 +289,16 @@ fn new_folder_settings_view(
         };
         // Used as they are, not evaluated (D5): no template hints (Q-4).
         KvEditor::new(&folder.settings.variables, options, window, cx)
+    });
+    let scripts = cx.new(|cx| {
+        ScriptFields::new(
+            folder.settings.pre_request_script.clone(),
+            folder.settings.post_response_script.clone(),
+            editable,
+            true,
+            window,
+            cx,
+        )
     });
     let description = cx.new(|cx| {
         let mut editor = EditorState::new(window, cx)
@@ -317,6 +339,7 @@ fn new_folder_settings_view(
             auth,
             headers,
             variables,
+            scripts,
             _subscriptions: subscriptions,
         }
     });
@@ -344,35 +367,75 @@ pub fn open_folder_settings(workspace: &Entity<WorkspaceState>, id: ItemId, wind
     });
 }
 
-/// #66: the project's auth, for the APIs and folders that inherit.
-pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
-    let editable = workspace.read(cx).editable();
+/// #66 / A5: the project's inherited auth and pre/post scripts.
+fn project_settings_editors(
+    workspace: &Entity<WorkspaceState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (bool, Entity<AuthEditor>, Entity<ScriptFields>) {
+    let (editable, pre, post) = {
+        let ws = workspace.read(cx);
+        let settings = ws.project_settings();
+        (
+            ws.editable(),
+            settings.pre_request_script.clone(),
+            settings.post_response_script.clone(),
+        )
+    };
     let auth = cx.new(|cx| AuthEditor::new(AuthFor::Project, workspace.clone(), window, cx));
+    let scripts = cx.new(|cx| ScriptFields::new(pre, post, editable, true, window, cx));
+    (editable, auth, scripts)
+}
+
+fn save_project_settings_editors(
+    workspace: &Entity<WorkspaceState>,
+    auth: &Entity<AuthEditor>,
+    scripts: &Entity<ScriptFields>,
+    cx: &mut App,
+) {
+    let (pre_request_script, post_response_script) = scripts.read(cx).values(cx);
+    // The rest of the project's settings stay (D3).
+    let settings = ProjectSettings {
+        auth: auth.read(cx).auth(cx),
+        pre_request_script,
+        post_response_script,
+        ..workspace.read(cx).project_settings().clone()
+    };
+    workspace.update(cx, |state, cx| state.set_project_settings(settings, cx));
+}
+
+pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
+    let (editable, auth, scripts) = project_settings_editors(workspace, window, cx);
     let workspace = workspace.downgrade();
     window.open_dialog(cx, move |dialog, _, cx| {
         let save = {
-            let (auth, workspace) = (auth.clone(), workspace.clone());
+            let (auth, scripts, workspace) = (auth.clone(), scripts.clone(), workspace.clone());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 if let Some(workspace) = workspace.upgrade() {
-                    // The rest of the project's settings stay (D3).
-                    let settings = ProjectSettings {
-                        auth: auth.read(cx).auth(cx),
-                        ..workspace.read(cx).project_settings().clone()
-                    };
-                    workspace.update(cx, |state, cx| state.set_project_settings(settings, cx));
+                    save_project_settings_editors(&workspace, &auth, &scripts, cx);
                 }
                 true
             }
         };
         dialog
             .title(t!("project_auth.title").to_string())
-            .w(px(600.))
-            .child(crate::views::dialog_body(section(
-                t!("editor.auth").to_string(),
-                t!("project_auth.hint").to_string(),
-                auth.clone(),
-                cx,
-            )))
+            .w(px(660.))
+            .child(crate::views::dialog_body(
+                v_flex()
+                    .gap_5()
+                    .child(section(
+                        t!("editor.auth").to_string(),
+                        t!("project_auth.hint").to_string(),
+                        auth.clone(),
+                        cx,
+                    ))
+                    .child(section(
+                        t!("editor.scripts").to_string(),
+                        t!("project_auth.scripts_hint").to_string(),
+                        scripts.clone(),
+                        cx,
+                    )),
+            ))
             .footer(footer("project-auth-save", editable, save))
             .on_ok(|_, _, _| false)
     });
@@ -521,6 +584,94 @@ mod tests {
         workspace.read_with(cx, |ws, _| {
             assert_eq!(ws.folder_source(&folder), None);
             assert!(!ws.auto_syncs_source("http://10.0.0.8/openapi.json"));
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn folder_and_project_scripts_save_without_clobbering_other_settings(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        let collection = pollster::block_on(storage.collections().create(NewCollection {
+            name: "p".into(),
+            ..Default::default()
+        }))
+        .expect("create");
+        let folder = pollster::block_on(
+            storage
+                .tree()
+                .create_folder(collection.id.clone(), None, "orders".into()),
+        )
+        .expect("folder")
+        .item
+        .id;
+        pollster::block_on(storage.tree().set_folder_settings(
+            collection.id.clone(),
+            folder.clone(),
+            FolderSettings {
+                description: "keep-folder-desc".into(),
+                ..Default::default()
+            },
+        ))
+        .expect("folder settings");
+        pollster::block_on(storage.tree().set_project_settings(
+            collection.id.clone(),
+            ProjectSettings {
+                public_docs: true,
+                ..Default::default()
+            },
+        ))
+        .expect("project settings");
+
+        let engine = Arc::new(CountingEngine(Arc::new(AtomicUsize::new(0))));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::init(storage, engine, AppPrefs::default(), Extras::default(), cx);
+        });
+        let workspace = cx.new(|cx| {
+            let sender = AppStore::global(cx).sender(cx);
+            WorkspaceState::new(sender, collection, cx)
+        });
+        cx.run_until_parked();
+
+        let mut folder_view = None;
+        let folder_id = folder.clone();
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(800.), px(600.)), |window, cx| {
+                let (_, _, built) = new_folder_settings_view(&workspace, folder_id, window, cx).expect("view");
+                folder_view = Some(built.clone());
+                let showing = cx.new(|_| Showing(built));
+                Root::new(showing, window, cx)
+            })
+            .into();
+        let folder_view = folder_view.expect("built");
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            folder_view.update(cx, |view, cx| {
+                view.scripts.update(cx, |scripts, cx| {
+                    scripts.set_values("pm.variables.set('f', '1');", "pm.test('ok', () => {});", window, cx);
+                });
+                assert!(view.save(cx));
+            });
+            let (_, auth, scripts) = project_settings_editors(&workspace, window, cx);
+            scripts.update(cx, |scripts, cx| {
+                scripts.set_values("pm.variables.set('p', '2');", "console.log('done');", window, cx);
+            });
+            save_project_settings_editors(&workspace, &auth, &scripts, cx);
+        })
+        .expect("window");
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |ws, _| {
+            let saved_folder = ws.folder(&folder).expect("folder");
+            assert_eq!(saved_folder.settings.description, "keep-folder-desc");
+            assert_eq!(saved_folder.settings.pre_request_script, "pm.variables.set('f', '1');");
+            assert_eq!(saved_folder.settings.post_response_script, "pm.test('ok', () => {});");
+
+            let saved_project = ws.project_settings();
+            assert!(saved_project.public_docs);
+            assert_eq!(saved_project.pre_request_script, "pm.variables.set('p', '2');");
+            assert_eq!(saved_project.post_response_script, "console.log('done');");
         });
     }
 }

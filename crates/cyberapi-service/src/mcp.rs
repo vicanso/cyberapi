@@ -7,6 +7,7 @@
 //! cut to fit a model's context window.
 
 use crate::Sender;
+use crate::send_scripts::{ScriptEngine, SendMeta, SendOptions};
 use cyberapi_core::EnvironmentId;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::auth::{Auth, KeyPlace};
@@ -23,7 +24,7 @@ use cyberapi_core::model::{
 };
 use cyberapi_core::oauth::Grant;
 use cyberapi_core::response::{BodyKind, HttpResponse};
-use cyberapi_core::template::{Answers, NoEnv, NoFiles};
+use cyberapi_core::template::{NoEnv, NoFiles};
 use cyberapi_core::version;
 use cyberapi_http::HttpEngine;
 use cyberapi_store::Storage;
@@ -138,7 +139,7 @@ pub fn tool_list(can_send: bool, can_write: bool) -> Vec<Json> {
         }),
         json!({
             "name": "get_api",
-            "description": "An API's saved request: method, URL, query, headers, the headers of the folders it is in, how it signs in (its own or inherited, and from where), body, the assertions its answers are checked against (subject: status, header, json (a JSONPath), body, latency in ms or size in bytes; op; expected), what it is for (description) and answers kept as examples of what it returns. A URL or value may use the project's variables, written {{NAME}}.",
+            "description": "An API's saved request: method, URL, query, headers, the headers of the folders it is in, how it signs in (its own or inherited, and from where), body, pre-request and post-response scripts (and inherited parent scripts), the assertions its answers are checked against (subject: status, header, json (a JSONPath), body, latency in ms or size in bytes; op; expected), what it is for (description) and answers kept as examples of what it returns. A URL or value may use the project's variables, written {{NAME}}.",
             "inputSchema": { "type": "object", "properties": { "project": project, "api": api }, "required": ["project", "api"] },
             "annotations": read,
         }),
@@ -166,7 +167,7 @@ pub fn tool_list(can_send: bool, can_write: bool) -> Vec<Json> {
     if can_send {
         tools.push(json!({
             "name": "send_api",
-            "description": "Sends an API's saved request, with the project's variables and global headers, and answers its response, which also goes into the history. When the API has assertions enabled, the answer also lists each one's result: passed, and when it did not hold the actual value; a check that could not be made says why. Those results are not kept in the history. The request really reaches its server: a POST or DELETE does what it says. Needs an editor's role in the project.",
+            "description": "Sends an API's saved request, running any pre-request and post-response scripts in the sandbox with the project's variables and global headers, and answers its response, which also goes into the history. When the API has assertions enabled or post-scripts run pm.test, the answer also lists each one's result and any script console logs. The request really reaches its server: a POST or DELETE does what it says. Needs an editor's role in the project.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -189,6 +190,8 @@ pub fn tool_list(can_send: bool, can_write: bool) -> Vec<Json> {
             "contentType": { "type": "string", "enum": ["json", "form", "multipart", "xml", "text", "graphql"] },
             "body": { "description": "The body as text; a form's may be an object of fields, a JSON one any JSON." },
             "requestSchema": { "description": "A JSON Schema object (or its JSON text) describing the request body's fields; an empty string clears it." },
+            "preRequestScript": { "type": "string", "description": "JavaScript pre-request script (up to 64 KiB)." },
+            "postResponseScript": { "type": "string", "description": "JavaScript post-response / test script (up to 64 KiB)." },
             "description": { "type": "string", "description": "What the API is for, as plain text." },
         });
         let mut create = written.clone();
@@ -522,6 +525,27 @@ pub async fn get_api(storage: &Storage, arguments: &Json) -> Result<Json, String
         }
         _ => Json::String(cut(&masked_body(&request.body), MAX_TEXT_CHARS)),
     };
+    let inherited_scripts: Vec<Json> = inherited
+        .script_sources()
+        .into_iter()
+        .map(|scope| {
+            let pre = inherited
+                .pre_scripts
+                .iter()
+                .find(|layer| layer.scope == scope)
+                .map(|layer| cut(&masked_body(&layer.source), MAX_TEXT_CHARS));
+            let post = inherited
+                .post_scripts
+                .iter()
+                .find(|layer| layer.scope == scope)
+                .map(|layer| cut(&masked_body(&layer.source), MAX_TEXT_CHARS));
+            json!({
+                "scope": scope.label(),
+                "preRequestScript": pre,
+                "postResponseScript": post,
+            })
+        })
+        .collect();
     Ok(json!({
         "id": api.id,
         "name": api.name,
@@ -538,6 +562,9 @@ pub async fn get_api(storage: &Storage, arguments: &Json) -> Result<Json, String
         "contentType": request.content_type.as_str(),
         "body": body,
         "requestSchema": request.request_schema.as_deref().map(|schema| cut(schema, MAX_TEXT_CHARS)),
+        "preRequestScript": (!request.pre_request_script.trim().is_empty()).then(|| cut(&masked_body(&request.pre_request_script), MAX_TEXT_CHARS)),
+        "postResponseScript": (!request.post_response_script.trim().is_empty()).then(|| cut(&masked_body(&request.post_response_script), MAX_TEXT_CHARS)),
+        "inheritedScripts": inherited_scripts,
         "assertions": request.assertions,
         "description": request.description,
         "examples": request
@@ -751,11 +778,22 @@ pub async fn prepare_send_api(storage: &Storage, arguments: &Json) -> Result<Pre
     })
 }
 
-/// Sends a prepared `send_api` call and formats its response and assertion
-/// report.
+/// Sends a prepared `send_api` call and formats its response, assertion
+/// results, script tests, and console logs.
 pub async fn execute_send_api(
     storage: &Storage,
     engine: Arc<dyn HttpEngine>,
+    prepared: PreparedSend,
+) -> Result<Json, String> {
+    execute_send_api_with_scripts(storage, engine, ScriptEngine::default(), prepared).await
+}
+
+/// As [`execute_send_api`], using `scripts` to isolate pre/post execution
+/// (`cyberapi-bridge` passes its `--script-worker` runner here for `A5b`).
+pub async fn execute_send_api_with_scripts(
+    storage: &Storage,
+    engine: Arc<dyn HttpEngine>,
+    scripts: ScriptEngine,
     prepared: PreparedSend,
 ) -> Result<Json, String> {
     let PreparedSend {
@@ -769,6 +807,11 @@ pub async fn execute_send_api(
     let ws_prefs = storage
         .prefs()
         .workspace(collection.id.clone())
+        .await
+        .unwrap_or_default();
+    let runtime_values = storage
+        .prefs()
+        .runtime_values(collection.id.clone())
         .await
         .unwrap_or_default();
     let cookie_scope = if ws_prefs.isolated_cookies {
@@ -798,20 +841,45 @@ pub async fn execute_send_api(
             .await
             .unwrap_or_default()
             .of(&settings.secret_variables),
-        runtime: Vec::new(),
+        runtime: runtime_values.to_pairs(),
         cookie_scope,
+        scripts,
     };
     let assertions = api.request.assertions.clone();
     let examples = api.request.examples.clone();
-    let response = crate::send(sender, collection.id, api.id, api.request, Answers::default())
-        .await
-        .map_err(failed)?;
+    let api_name = api.name.clone();
+    let outcome = crate::send_detailed(
+        sender,
+        collection.id.clone(),
+        api.id,
+        api.request,
+        SendOptions {
+            meta: SendMeta {
+                api_name,
+                iteration: 0,
+                iteration_count: 1,
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(failed)?;
+    if outcome.runtime_changed {
+        let _ = storage.prefs().set_runtime_values(collection.id, outcome.runtime).await;
+    }
+    let response = outcome.response;
     let mut answer = response_json(&response);
     let reported = cyberapi_core::assertions::report(&assertions, &response, &examples);
-    if !reported.is_empty()
-        && let Some(object) = answer.as_object_mut()
-    {
-        object.insert("assertions".into(), json!(reported));
+    if let Some(object) = answer.as_object_mut() {
+        if !reported.is_empty() {
+            object.insert("assertions".into(), json!(reported));
+        }
+        if !response.script_tests.is_empty() {
+            object.insert("scriptTests".into(), json!(response.script_tests));
+        }
+        if !response.script_logs.is_empty() {
+            object.insert("console".into(), json!(response.script_logs));
+        }
     }
     Ok(answer)
 }

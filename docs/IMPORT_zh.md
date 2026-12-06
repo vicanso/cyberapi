@@ -11,9 +11,9 @@
 | 来源 | 读进来的内容 |
 | --- | --- |
 | CyberAPI | 本应用自己的 JSON 导出，或 **CyberAPI 目录**格式（桌面版为 YAML 目录树，网页版为 `.cyberapi.zip`）。 |
-| Postman | 集合。保存的响应成为示例。环境文件成为命名环境。条目上的变量也会进来。常见的 `test` 脚本转为断言和提取。 |
-| Insomnia | 请求、目录认证、子环境（含映射为调色板颜色的环境颜色）。常见的 `afterResponseScript` 断言和变量提取也会转换。 |
-| Hoppscotch | 单个集合、“全部导出”，或环境。 |
+| Postman | 集合。保存的响应成为示例。环境文件成为命名环境。条目上的变量也会进来。集合、目录与接口上的 `prerequest` 脚本直接导入；常见的 `test` 脚本转为断言和提取，剩余语句保留在后置脚本里。 |
+| Insomnia | 请求、目录认证、子环境（含映射为调色板颜色的环境颜色）。`preRequestScript` 直接导入；常见的 `afterResponseScript` 断言和变量提取也会转换，剩余语句保留在后置脚本里。 |
+| Hoppscotch | 单个集合、“全部导出”，或环境，含 `preRequestScript` 与 `testScript`。 |
 | Thunder Client | 集合（目录、`baseUrl`、认证、表单/GraphQL/二进制请求体、声明式测试与 `set-env-var` 提取）或环境导出。脚本与不支持的规则记入导入报告。 |
 | Yaak | 导出 JSON（工作区、目录、HTTP / GraphQL / WebSocket / gRPC 请求、共享与含颜色的命名环境、认证）。常见的 `${[ var ]}`、`${[ uuid.v4() ]}`、`${[ timestamp.unix() ]}` 与 `${[ timestamp.iso8601() ]}` 自动转换；其余 `${[ … ]}` 标签及不支持的认证与请求体记入导入报告。 |
 | Apidog | 项目导出 JSON（`apidogProject` / `apifoxProject`：目录、环境与 Base URL、参数说明及 Schema 元信息、请求与响应 Schema、响应示例、认证、声明式后置断言/提取，以及常见 `customScript` 脚本静态转换）。未转换的脚本或规则记入导入报告。 |
@@ -29,9 +29,9 @@
 
 只有一行地址的文本不当作 `.http` 文件，用“获取”。
 
-Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 和 Apidog `customScript` 里常见的测试与后置脚本（状态码、响应头、JSONPath、响应体文本与耗时检查，以及从响应 JSON、请求头、状态或正文提取变量）会不执行 JS 地按模式转为原生断言与提取；转不了的语句（含前置脚本）会以代码块追加到接口说明，并在下方列出。
+Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 与 Hoppscotch 的前置脚本直接导入对应接口、目录或项目的**脚本**字段。Postman、Bruno、Insomnia、Hoppscotch 与 Apidog `customScript` 里常见的测试与后置脚本（状态码、响应头、JSONPath、响应体文本与耗时检查，以及从响应 JSON、请求头、状态或正文提取变量）会按模式静态转为原生断言与提取，**已转换的语句不会重复留在后置脚本里**，仅将未转换的语句及其依赖的局部变量保留在**后置脚本**字段中。
 
-导入或从来源同步完成后，如果有没能原样带进来或转不了的内容（未转换的脚本、不认识的模板表达式、不支持的认证类型或请求体），会弹出**导入报告**按位置列出（脚本可展开并复制原文）；全部原样导入时则不显示。
+导入或从来源同步完成后，仅当脚本中出现纯计算沙箱不支持的调用（`pm.sendRequest`、`bru.sendRequest`、`setNextRequest`、除 `crypto-js` 外的 `require(…)`、`fetch`、`fs`、`process.env`）、不认识的模板表达式、不支持的认证类型或请求体时，**导入报告**才会按位置列出（脚本可展开并复制原文）；全部原样导入或顺利迁移进脚本字段时则不显示。
 
 ## 怎样算同一个接口
 
@@ -66,7 +66,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 和 Apidog `customScri
 在项目的导出菜单中选择**CyberAPI 目录…**，桌面版会写出确定性、适合放进 Git 的 YAML 目录树，网页版会下载 `.cyberapi.zip` 压缩包：
 
 - **文件结构**：根目录 `cyberapi.yaml` 记录格式 `version`、项目 ID、设置、环境、共用与各环境变量及顶层 `order`；每个目录是一个子目录并包含 `_folder.yaml`（目录设置、目录变量与子项 `order`）；每个接口是一个 `<slug>.yaml`。文件名只便于阅读，对齐与排序一律以文件内记录的 ULID 和 `order` 为准。
-- **保留与省略的内容**：写入断言、提取、请求/响应 Schema、响应示例、环境颜色与生产环境标记，换行统一为 `\n`、多行正文与说明用 `|` 块标量写出；不写入秘密变量明文（只保留名称与 `secret: true` 标记），也不写入 OAuth 令牌与响应历史。
+- **保留与省略的内容**：写入脚本、断言、提取、请求/响应 Schema、响应示例、环境颜色与生产环境标记，换行统一为 `\n`、多行正文/说明/脚本用 `|` 块标量写出；不写入秘密变量明文（只保留名称与 `secret: true` 标记），也不写入 OAuth 令牌与响应历史。
 - **按 ID 导回（先预览差异再替换）**：在导入弹窗点击**选择目录…**（桌面版直接选 `cyberapi.yaml` 或 `.zip` 同样进入目录预览）或**选择 zip…**（网页版）。导回不用上文的“按方法和路径合并”规则，而是先列出完整项目差异预览（新增、删除、改名、移动、环境变量与逐行请求变更）：
   - **项目 ID 相同**：按条目 ID 精确对齐，确认后整份替换。本地项目提供 10 秒撤销；服务器项目替换本地工作副本并标记为未同步，同时原样保留本机上的“仅本地”条目。
   - **项目 ID 不同（或“导入为新项目”）**：自动重新生成全部 ID 作为副本再替换或创建项目。
@@ -80,7 +80,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 和 Apidog `customScri
 
 接口、目录或项目可以导出为本应用自己的 JSON 文件，整个项目还可以导出为**CyberAPI 目录…**（桌面版为目录树，网页版为 `.cyberapi.zip`；完整项目导出会在脱敏密钥值的同时保留认证、环境变量、环境颜色和生产环境标记并在重新导入时恢复）。
 
-目录和项目还可以导出为 Postman 集合（v2.1）、OpenAPI 3（YAML）、HAR 1.2（`.har`）、HTTP 文件（`.http`）、单文件离线 HTML 文档（`.html`）或独立 Markdown 文档（`.md`）：
+目录和项目还可以导出为 Postman 集合（v2.1，含集合/目录/接口级前置与测试脚本）、OpenAPI 3（YAML）、HAR 1.2（`.har`）、HTTP 文件（`.http`）、单文件离线 HTML 文档（`.html`）或独立 Markdown 文档（`.md`）：
 
 - OpenAPI：地址前面的变量成为 `servers`；请求体写成示例并带上从示例推断出的 schema；认证只写种类不写值（OAuth 2.0 写授权方式、令牌地址和范围，授权码另写授权地址和本机回调，*0.3.1*）；gRPC 和 WebSocket 调用不写进 OpenAPI 文档。
 - HAR 1.2（`.har`）：尝试用当前环境的非秘密变量展开地址前缀，合并全局请求头、目录请求头和静态认证（Basic、Bearer、API Key），有示例时附带第一条响应，不导出秘密变量值，跳过 gRPC 和 WebSocket 调用。
@@ -89,7 +89,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 和 Apidog `customScri
 
 ## 复制为代码
 
-任何请求都可以复制为代码。菜单按命令行、脚本语言、编译型语言分组，cURL 在第一个。
+任何请求都可以复制为代码；菜单按命令行、脚本语言、编译型语言分组，cURL 在第一个；会直接带入当前会话级运行时变量与模板求值结果，不触发前置脚本执行。
 
 cURL、HTTPie、JavaScript `fetch`、Node.js axios、Python `requests`、PHP Guzzle、Go `net/http`、Rust reqwest、Java `HttpClient`、C# `HttpClient`、Swift `URLSession`。
 

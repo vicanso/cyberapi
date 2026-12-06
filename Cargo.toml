@@ -51,7 +51,9 @@ cyberapi-store-turso = { path = "crates/cyberapi-store-turso" }
 cyberapi-store-sql = { path = "crates/cyberapi-store-sql" }
 cyberapi-store-bridge = { path = "crates/cyberapi-store-bridge" }
 cyberapi-http = { path = "crates/cyberapi-http" }
+cyberapi-script = { path = "crates/cyberapi-script" }
 cyberapi-service = { path = "crates/cyberapi-service" }
+boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }
 async-lock = "3.5.0"
 aes-gcm = "0.11.1"
 base64 = "0.23.1"
@@ -64,6 +66,7 @@ jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 directories = "6.0.0"
 futures = "0.3.34"
+web-time = "1.1.0"
 md-5 = "0.11.0"
 # `hmacSha256` (M6), over the `sha2` below.
 hmac = "0.13.0"
@@ -165,7 +168,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 # The clock of a request in flight, on both targets.
-web-time = "1.1.0"
+web-time = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 aes-gcm = { workspace = true }

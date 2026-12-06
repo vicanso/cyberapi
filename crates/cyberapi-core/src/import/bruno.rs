@@ -759,7 +759,11 @@ assert {
         );
         assert!(upload.description.contains("count: res.body.items.length"));
         assert!(upload.description.contains("res.body.items: length 2"));
-        assert!(upload.description.contains("console.log(res.status);"));
+        assert_eq!(upload.pre_request_script, "bru.setVar(\"a\", 1);");
+        assert_eq!(
+            upload.post_response_script,
+            "console.log(res.status);\n\ntest(\"ok\", () => {});"
+        );
         assert_eq!(
             bundle.lost,
             vec![
@@ -770,27 +774,6 @@ assert {
                 Lost {
                     target: "Upload".into(),
                     kind: LostKind::Auth { kind: "wsse".into() },
-                },
-                Lost {
-                    target: "Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PreRequest,
-                        source: "bru.setVar(\"a\", 1);".into(),
-                    },
-                },
-                Lost {
-                    target: "Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PostResponse,
-                        source: "console.log(res.status);".into(),
-                    },
-                },
-                Lost {
-                    target: "Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::Test,
-                        source: "test(\"ok\", () => {});".into(),
-                    },
                 },
                 Lost {
                     target: "Upload".into(),

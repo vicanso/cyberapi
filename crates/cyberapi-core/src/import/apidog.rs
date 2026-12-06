@@ -335,7 +335,7 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
         n.is_empty() || n == "根目录" || n.eq_ignore_ascii_case("root") || id_zero
     };
 
-    let (bundle_auth, items) = if collection.len() == 1 && is_synthetic_root(&collection[0]) {
+    let (bundle_auth, root_pre, root_post, items) = if collection.len() == 1 && is_synthetic_root(&collection[0]) {
         let root_node = &collection[0];
         let root_auth = root_node
             .get("auth")
@@ -348,7 +348,9 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
             .map(Vec::as_slice)
             .unwrap_or_default();
 
-        report_container_processors(root_node, "", &mut lost);
+        let mut root_pre = String::new();
+        let mut root_post = String::new();
+        report_container_processors(root_node, &mut root_pre, &mut root_post, "", &mut lost);
 
         let folder_name = {
             let candidate = text(root_node, "name").trim();
@@ -374,20 +376,22 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
         } else {
             built_children
         };
-        (root_auth, items)
+        (root_auth, root_pre, root_post, items)
     } else {
         let root_auth = root
             .get("auth")
             .and_then(|v| auth(v, "", &mut lost))
             .unwrap_or_default();
         let items = convert_items(collection, "", has_base_url, &schemas, &mut lost);
-        (root_auth, items)
+        (root_auth, String::new(), String::new(), items)
     };
 
     ImportBundle {
         items,
         environment: shared_env,
         auth: bundle_auth,
+        pre_request_script: root_pre,
+        post_response_script: root_post,
         environments: named_envs,
         lost,
         ..Default::default()
@@ -423,7 +427,7 @@ fn common_headers(node: &Value) -> Vec<KvParam> {
         .unwrap_or_default()
 }
 
-fn report_container_processors(node: &Value, target: &str, lost: &mut Vec<Lost>) {
+fn report_container_processors(node: &Value, pre: &mut String, post: &mut String, target: &str, lost: &mut Vec<Lost>) {
     for (key, phase) in [
         ("preProcessors", ScriptPhase::PreRequest),
         ("postProcessors", ScriptPhase::PostResponse),
@@ -442,7 +446,7 @@ fn report_container_processors(node: &Value, target: &str, lost: &mut Vec<Lost>)
                     .or_else(|| proc.get("script"))
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                lost::push_script(lost, target, phase, script_text);
+                script::apply_container_script(pre, post, lost, target, phase, script_text);
             } else if let Ok(raw_json) = serde_json::to_string(proc) {
                 lost::push_script(lost, target, phase, &raw_json);
             }
@@ -469,14 +473,18 @@ fn convert_folder(
         .get("auth")
         .and_then(|v| auth(v, &target, lost))
         .unwrap_or_default();
+    let mut folder_pre = String::new();
+    let mut folder_post = String::new();
+    report_container_processors(node, &mut folder_pre, &mut folder_post, &target, lost);
     let settings = FolderSettings {
         auth: folder_auth,
         headers: common_headers(node),
         description: text(node, "description").trim().to_string(),
         variables: Vec::new(),
         source: None,
+        pre_request_script: folder_pre,
+        post_response_script: folder_post,
     };
-    report_container_processors(node, &target, lost);
     ImportItem::Folder {
         name: folder_name,
         children: convert_items(children, &target, has_base_url, schemas, lost),
@@ -1746,10 +1754,11 @@ mod tests {
                 },
             ]
         );
-        assert!(login.description.contains("pm.variables.set('nonce', '1');"));
-        assert!(login.description.contains("console.log('keep me');"));
+        assert_eq!(login.pre_request_script, "pm.variables.set('nonce', '1');");
+        assert_eq!(login.post_response_script, "console.log('keep me');");
+        assert!(login.description.is_empty());
 
-        assert_eq!(bundle.lost.len(), 4);
+        assert_eq!(bundle.lost.len(), 2);
     }
 
     #[test]

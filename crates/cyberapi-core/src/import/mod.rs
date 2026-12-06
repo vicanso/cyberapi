@@ -56,6 +56,9 @@ use serde::{Deserialize, Serialize};
 use snafu::Snafu;
 
 /// One folder or API to add, with what it contains.
+// Folder holds FolderSettings inline across public callers; boxing Api's
+// much larger HttpRequest keeps stack footprint bounded in recursive imports.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ImportItem {
@@ -85,6 +88,12 @@ pub struct ImportBundle {
     /// it says nothing.
     #[serde(skip_serializing_if = "Auth::is_inherit")]
     pub auth: Auth,
+    /// A5: project-level pre-request JavaScript imported from a collection.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    /// A5: project-level post-response JavaScript imported from a collection.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
     /// B4: named environments.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<ImportEnvironment>,

@@ -54,21 +54,22 @@ pub fn line(result: &StepResult, place: &Place, numbered: bool) -> String {
 }
 
 /// What did not hold, a line each: why it was not sent, the error it got,
-/// the assertions that failed — with what was there — or could not be
-/// checked; with none to check, the error status.
+/// the assertions and script tests that failed — with what was there — or
+/// could not be checked; with none to check, the error status.
 pub fn details(result: &StepResult, assertions: &[Assertion]) -> Vec<String> {
-    cyberapi_core::run::details(&result.response, &result.outcomes, assertions)
+    cyberapi_core::run::details_with_scripts(&result.response, &result.outcomes, assertions, &result.script_tests)
 }
 
 /// The send as JUnit has it; `assertions` are its API's.
 pub fn case(result: &StepResult, place: &Place, numbered: bool, assertions: &[Assertion]) -> Case {
-    cyberapi_core::run::case_of(
+    cyberapi_core::run::case_of_with_scripts(
         result.pass,
         place,
         numbered,
         &result.response,
         &result.outcomes,
         assertions,
+        &result.script_tests,
     )
 }
 
@@ -92,7 +93,9 @@ mod tests {
                 ..Default::default()
             }),
             outcomes,
+            script_tests: Vec::new(),
             extracted: Vec::new(),
+            runtime: Default::default(),
         }
     }
 

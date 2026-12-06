@@ -36,6 +36,7 @@ use cyberapi_core::grpc::{self, Definitions, FROM_REFLECTION, GrpcBody, ReplyRea
 use cyberapi_core::model::{ApiSetting, ContentType, Example, HttpMethod, HttpRequest, KvParam};
 use cyberapi_core::prefs::RequestSettings;
 use cyberapi_core::response::{HISTORY_BODY_LIMIT, HttpResponse, RESPONSE_LIMIT, StreamEnd};
+use cyberapi_core::script::{ScriptLogEntry, ScriptTestResult};
 use cyberapi_core::send::PrepareError;
 use cyberapi_core::sse;
 use cyberapi_core::template::{Answers, TemplateError};
@@ -45,7 +46,7 @@ use cyberapi_http::{CallIn, CallOut, Progress, SocketIn, SocketOut, Watch, stop_
 use cyberapi_service::graphql_ws::{self, Heard};
 use cyberapi_service::grpc_stream;
 use cyberapi_service::socket::{self, Connected, LiveSocket};
-use cyberapi_service::{SendFailure, Sender};
+use cyberapi_service::{PreScriptFailure, SendFailure, SendMeta, SendOptions, SendOutcome, Sender};
 use cyberapi_store::{StoreError, StoreFuture};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
@@ -404,6 +405,10 @@ pub struct ApiState {
     /// in instead of the workspace's (`None` = follow workspace,
     /// `Some(None)` = no environment, `Some(Some(id))` = named environment).
     environment_override: Option<Option<cyberapi_core::EnvironmentId>>,
+    /// A5: structured error + console logs from a failed pre-request script.
+    pre_script_failure: Option<PreScriptFailure>,
+    /// A5: response id whose console panel output the user temporarily cleared.
+    hidden_logs_for: Option<String>,
 }
 
 /// What a GraphQL answer's `errors` say, and where in the query.
@@ -508,6 +513,8 @@ impl ApiState {
             checks: RefCell::new(None),
             graphql_errors: RefCell::new(None),
             environment_override: None,
+            pre_script_failure: None,
+            hidden_logs_for: None,
         };
         state.load_history(cx);
         state
@@ -928,6 +935,72 @@ impl ApiState {
         }
     }
 
+    /// A5: the API's pre-request script, saved once typing settles.
+    pub fn set_pre_request_script(&mut self, script: String, cx: &mut Context<Self>) {
+        if self.request.pre_request_script != script {
+            self.request.pre_request_script = script;
+            self.save_later(cx);
+        }
+    }
+
+    /// A5: the API's post-response script, saved once typing settles.
+    pub fn set_post_response_script(&mut self, script: String, cx: &mut Context<Self>) {
+        if self.request.post_response_script != script {
+            self.request.post_response_script = script;
+            self.save_later(cx);
+        }
+    }
+
+    /// A5: structured failure from the most recent failed pre-request script.
+    pub fn pre_script_failure(&self) -> Option<&PreScriptFailure> {
+        self.pre_script_failure.as_ref()
+    }
+
+    /// A5: script test outcomes recorded for the currently shown response.
+    pub fn script_tests(&self) -> &[ScriptTestResult] {
+        self.shown_response()
+            .map_or(&[], |response| response.script_tests.as_slice())
+    }
+
+    /// A5: combined pass/total count across declarative assertions and `pm.test` checks.
+    pub fn combined_test_tally(&self) -> (usize, usize) {
+        let (mut passed, mut total) = self
+            .checks()
+            .map(|outcomes| assertions::tally(&outcomes))
+            .unwrap_or((0, 0));
+        let script_tests = self.script_tests();
+        passed += script_tests.iter().filter(|test| test.passed).count();
+        total += script_tests.len();
+        (passed, total)
+    }
+
+    /// A5: console log entries visible for the current pre-script error or shown response.
+    pub fn console_logs(&self) -> &[ScriptLogEntry] {
+        if let Some(failure) = &self.pre_script_failure {
+            return &failure.logs;
+        }
+        let Some(response) = self.shown_response() else {
+            return &[];
+        };
+        if self.hidden_logs_for.as_deref() == Some(response.id.as_str()) {
+            return &[];
+        }
+        &response.script_logs
+    }
+
+    /// A5: clears console entries currently displayed in the Console tab.
+    pub fn clear_console_logs(&mut self, cx: &mut Context<Self>) {
+        if let Some(failure) = self.pre_script_failure.as_mut() {
+            failure.logs.clear();
+            cx.notify();
+            return;
+        }
+        if let Some(response) = self.shown_response() {
+            self.hidden_logs_for = Some(response.id.clone());
+            cx.notify();
+        }
+    }
+
     /// A2 / M2: the API's extractions, as the editor has them.
     pub fn set_extractions(&mut self, extractions: Vec<Extraction>, cx: &mut Context<Self>) {
         if self.request.extractions != extractions {
@@ -1183,6 +1256,8 @@ impl ApiState {
             return;
         }
         self.save_now(cx);
+        self.pre_script_failure = None;
+        self.hidden_logs_for = None;
         remember_typed(&self.collection, &answers.prompts, cx);
         self.note_tab_send(cx);
         if self.request.method == HttpMethod::WebSocket {
@@ -1212,17 +1287,30 @@ impl ApiState {
         let replies = (self.request.method == HttpMethod::Grpc)
             .then(|| GrpcBody::read(&self.request.body).reply_reader())
             .flatten();
-        let call = cyberapi_service::send_watched(
+        let api_name = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).api_display_name(&self.api))
+            .unwrap_or_default();
+        let call = cyberapi_service::send_detailed(
             self.sender(cx),
             self.collection.clone(),
             self.api.clone(),
             self.request.clone(),
-            answers,
-            Some(watch),
+            SendOptions {
+                answers,
+                watch: Some(watch),
+                values: &[],
+                meta: SendMeta {
+                    api_name,
+                    iteration: 0,
+                    iteration_count: 1,
+                },
+            },
         );
         let task = cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(call).await;
-            let _ = this.update(cx, |this, cx| this.answered(result, cx));
+            let _ = this.update(cx, |this, cx| this.answered_outcome(result, cx));
         });
         // What comes in a frame's time is taken in together.
         let follow = cx.spawn(async move |this, cx| {
@@ -1385,9 +1473,9 @@ impl ApiState {
         );
         let task = cx.spawn(async move |this, cx| {
             let opened = match cx.background_spawn(call).await {
-                Ok(Connected::Open(opened)) => opened,
+                Ok(Connected::Open(opened)) => *opened,
                 Ok(Connected::Kept(response)) => {
-                    let _ = this.update(cx, |this, cx| this.answered(Ok(response), cx));
+                    let _ = this.update(cx, |this, cx| this.answered(Ok(*response), cx));
                     return;
                 }
                 Err(failure) => {
@@ -1507,6 +1595,8 @@ impl ApiState {
             return;
         }
         self.save_now(cx);
+        self.pre_script_failure = None;
+        self.hidden_logs_for = None;
         remember_typed(&self.collection, &answers.prompts, cx);
         self.note_tab_send(cx);
         let call = socket::message(self.sender(cx), self.collection.clone(), self.request.clone(), answers);
@@ -1737,6 +1827,8 @@ impl ApiState {
             return;
         }
         self.save_now(cx);
+        self.pre_script_failure = None;
+        self.hidden_logs_for = None;
         remember_typed(&self.collection, &answers.prompts, cx);
         self.note_tab_send(cx);
         let call = grpc_stream::message(self.sender(cx), self.collection.clone(), self.request.clone(), answers);
@@ -1795,6 +1887,55 @@ impl ApiState {
         cx.notify();
     }
 
+    fn answered_outcome(&mut self, result: Result<SendOutcome, SendFailure>, cx: &mut Context<Self>) {
+        self.sending = None;
+        self.live = None;
+        self.socket = None;
+        self.call = None;
+        match result {
+            Ok(outcome) => {
+                self.pre_script_failure = None;
+                self.hidden_logs_for = None;
+                let response = outcome.response;
+                if response.error.is_none() && !response.body.is_empty() && response.attachment_name().is_some() {
+                    self.save(response.file_name(), response.body.clone(), cx);
+                }
+                let api = self.api.clone();
+                self.store_response(response);
+                let _ = self.workspace.update(cx, |workspace, cx| {
+                    workspace.forget_answer(&api);
+                    workspace.apply_runtime_outcome(
+                        &api,
+                        outcome.extracted,
+                        outcome.runtime,
+                        outcome.runtime_changed,
+                        cx,
+                    );
+                });
+            }
+            Err(SendFailure::PreScript { failure }) => {
+                self.pre_script_failure = Some(*failure);
+                self.hidden_logs_for = None;
+            }
+            Err(failure) => cx.emit(not_sent(failure)),
+        }
+        cx.notify();
+    }
+
+    fn store_response(&mut self, response: HttpResponse) {
+        self.responses.insert(0, Arc::new(response));
+        self.responses.truncate(self.sender.sending.history_size());
+        if let Some(before) = self.responses.get_mut(1) {
+            if before.kept() {
+                self.partial.insert(before.id.clone());
+                *before = Arc::new(HttpResponse::clone(before).summary());
+            } else if before.body.len() > HISTORY_BODY_LIMIT {
+                *before = Arc::new(before.for_history());
+            }
+        }
+        self.shown = None;
+    }
+
     fn answered(&mut self, result: Result<HttpResponse, SendFailure>, cx: &mut Context<Self>) {
         self.sending = None;
         self.live = None;
@@ -1802,6 +1943,8 @@ impl ApiState {
         self.call = None;
         match result {
             Ok(response) => {
+                self.pre_script_failure = None;
+                self.hidden_logs_for = None;
                 // F7.5: an answer that names its file is saved as it
                 // arrives — never when chosen from the history.
                 if response.error.is_none() && !response.body.is_empty() && response.attachment_name().is_some() {
@@ -1813,29 +1956,18 @@ impl ApiState {
                 } else {
                     assertions::extract_all(&self.request.extractions, &response)
                 };
-                self.responses.insert(0, Arc::new(response));
-                self.responses.truncate(self.sender.sending.history_size());
-                // PERF-8: only the newest keeps its whole body; the one it
-                // follows is now as the history keeps it — or, kept there,
-                // as a list shows it, read whole again when chosen (PERF-9).
-                if let Some(before) = self.responses.get_mut(1) {
-                    if before.kept() {
-                        self.partial.insert(before.id.clone());
-                        *before = Arc::new(HttpResponse::clone(before).summary());
-                    } else if before.body.len() > HISTORY_BODY_LIMIT {
-                        *before = Arc::new(before.for_history());
-                    }
-                }
-                self.shown = None;
+                self.store_response(response);
                 self.prewarm_shown_json(cx);
-                // What a `get` path's fields were read from is not the last,
-                // and M2 extracted values update the session runtime layer.
                 let _ = self.workspace.update(cx, |workspace, cx| {
                     workspace.forget_answer(&api);
                     if !extracted.is_empty() {
                         workspace.record_extractions(&api, extracted, cx);
                     }
                 });
+            }
+            Err(SendFailure::PreScript { failure }) => {
+                self.pre_script_failure = Some(*failure);
+                self.hidden_logs_for = None;
             }
             Err(failure) => cx.emit(not_sent(failure)),
         }
@@ -1949,6 +2081,8 @@ impl ApiState {
         let Some(response) = self.responses.iter().find(|response| response.id == id) else {
             return;
         };
+        self.pre_script_failure = None;
+        self.hidden_logs_for = None;
         self.shown = Some(response.id.clone());
         if self.request != response.request {
             let restored = response.request.clone();

@@ -179,6 +179,12 @@ pub struct HttpResponse {
     /// The request as it went out (#58); `None` in entries kept before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent: Option<SentRequest>,
+    /// A5: masked script console entries captured during this send.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub script_logs: Vec<crate::script::ScriptLogEntry>,
+    /// A5: `pm.test` / post-script outcomes captured during this send.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub script_tests: Vec<crate::script::ScriptTestResult>,
 }
 
 /// The most of a sent body the history keeps (#58).
@@ -621,6 +627,8 @@ impl HttpResponse {
             body: Vec::new(),
             sent: None,
             stream: None,
+            script_logs: Vec::new(),
+            script_tests: Vec::new(),
             ..self
         }
     }
@@ -648,6 +656,8 @@ impl HttpResponse {
             notice: self.notice.clone(),
             stream: self.stream.clone(),
             sent: self.sent.clone(),
+            script_logs: self.script_logs.clone(),
+            script_tests: self.script_tests.clone(),
         }
     }
 

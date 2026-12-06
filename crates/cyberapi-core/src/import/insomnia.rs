@@ -66,14 +66,18 @@ fn pairs(value: Option<&Value>) -> Vec<KvParam> {
         .unwrap_or_default()
 }
 
-fn collect_scripts(resource: &Value, target: &str, lost: &mut Vec<Lost>) {
-    lost::push_script(
+fn collect_scripts(resource: &Value, pre: &mut String, post: &mut String, target: &str, lost: &mut Vec<Lost>) {
+    script::apply_container_script(
+        pre,
+        post,
         lost,
         target,
         ScriptPhase::PreRequest,
         text(resource, "preRequestScript"),
     );
-    lost::push_script(
+    script::apply_container_script(
+        pre,
+        post,
         lost,
         target,
         ScriptPhase::PostResponse,
@@ -340,7 +344,9 @@ fn children(resources: &[Value], parent: &str, prefix: &str, lost: &mut Vec<Lost
             "request_group" => {
                 let name = text(resource, "name").to_string();
                 let target = lost::join_path(prefix, &name);
-                collect_scripts(resource, &target, lost);
+                let mut folder_pre = String::new();
+                let mut folder_post = String::new();
+                collect_scripts(resource, &mut folder_pre, &mut folder_post, &target, lost);
                 let folder_auth = resource
                     .get("authentication")
                     .and_then(|value| auth(value, &target, lost))
@@ -353,6 +359,8 @@ fn children(resources: &[Value], parent: &str, prefix: &str, lost: &mut Vec<Lost
                         headers: Vec::new(),
                         description: text(resource, "description").trim().to_string(),
                         variables: Vec::new(),
+                        pre_request_script: folder_pre,
+                        post_response_script: folder_post,
                         ..Default::default()
                     },
                 })
@@ -369,11 +377,13 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
         .cloned()
         .unwrap_or_default();
     let mut lost = Vec::new();
+    let mut root_pre = String::new();
+    let mut root_post = String::new();
     for resource in resources
         .iter()
         .filter(|resource| text(resource, "_type") == "workspace")
     {
-        collect_scripts(resource, "", &mut lost);
+        collect_scripts(resource, &mut root_pre, &mut root_post, "", &mut lost);
     }
     // Whatever hangs on a workspace (or on nothing this file has) is on top.
     let ids: Vec<&str> = resources
@@ -418,6 +428,8 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
             })
             .filter(|environment| !environment.name.is_empty())
             .collect(),
+        pre_request_script: root_pre,
+        post_response_script: root_post,
         lost,
         ..Default::default()
     };
@@ -552,7 +564,7 @@ mod tests {
 
     #[test]
     fn nunjucks_tags_scripts_auth_and_file_body_are_reported() {
-        use super::super::{LostKind, ScriptPhase};
+        use super::super::LostKind;
         let doc = r#"{
             "_type": "export",
             "__export_format": 4,
@@ -569,12 +581,21 @@ mod tests {
             ]
         }"#;
         let bundle = super::super::parse(doc).expect("parsed");
-        let ImportItem::Folder { children, .. } = &bundle.items[0] else {
+        let ImportItem::Folder {
+            settings: folder_settings,
+            children,
+            ..
+        } = &bundle.items[0]
+        else {
             panic!("folder");
         };
         let ImportItem::Api { request: upload, .. } = &children[0] else {
             panic!("upload");
         };
+        assert_eq!(bundle.pre_request_script, "insomnia.variables.set('x', '1');");
+        assert_eq!(folder_settings.post_response_script, "console.log('folder');");
+        assert_eq!(upload.pre_request_script, "console.log('req');");
+        assert_eq!(upload.post_response_script, "insomnia.test('ok', () => {});");
         assert_eq!(upload.content_type, ContentType::Binary);
         assert_eq!(upload.body, "file:///tmp/a.bin");
         assert!(
@@ -586,34 +607,6 @@ mod tests {
         assert_eq!(
             bundle.lost,
             vec![
-                Lost {
-                    target: String::new(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PreRequest,
-                        source: "insomnia.variables.set('x', '1');".into(),
-                    },
-                },
-                Lost {
-                    target: "Auth".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PostResponse,
-                        source: "console.log('folder');".into(),
-                    },
-                },
-                Lost {
-                    target: "Auth / Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PreRequest,
-                        source: "console.log('req');".into(),
-                    },
-                },
-                Lost {
-                    target: "Auth / Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PostResponse,
-                        source: "insomnia.test('ok', () => {});".into(),
-                    },
-                },
                 Lost {
                     target: "Auth / Upload".into(),
                     kind: LostKind::Auth {
@@ -637,8 +630,7 @@ mod tests {
     }
 
     #[test]
-    fn after_response_script_converts_and_keeps_unconverted_below_description() {
-        use super::super::{LostKind, ScriptPhase};
+    fn after_response_script_converts_and_keeps_unconverted_in_script_field() {
         let doc = r#"{
             "_type": "export",
             "__export_format": 4,
@@ -658,22 +650,9 @@ mod tests {
         assert_eq!(login.extractions.len(), 1);
         assert_eq!(login.extractions[0].name, "token");
         assert_eq!(login.extractions[0].target, "$.token");
-        assert!(
-            login
-                .description
-                .starts_with("Sign in.\n\n#### Post-response script (not converted)")
-        );
-        assert!(login.description.contains("console.log('logged in');"));
-        assert_eq!(
-            bundle.lost,
-            vec![Lost {
-                target: "Login".into(),
-                kind: LostKind::Script {
-                    phase: ScriptPhase::PostResponse,
-                    source: "console.log('logged in');".into(),
-                },
-            }]
-        );
+        assert_eq!(login.description, "Sign in.");
+        assert_eq!(login.post_response_script, "console.log('logged in');");
+        assert!(bundle.lost.is_empty());
     }
 
     #[test]

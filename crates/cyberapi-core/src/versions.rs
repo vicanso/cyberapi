@@ -210,6 +210,8 @@ pub fn request_text(request: &HttpRequest) -> String {
         description: String::new(),
         examples: Vec::new(),
         request_schema: None,
+        pre_request_script: String::new(),
+        post_response_script: String::new(),
         ..request.clone()
     };
     let mut text = serde_json::to_value(&rest)
@@ -246,6 +248,8 @@ pub fn request_text(request: &HttpRequest) -> String {
         _ => part("body", &indented(&request.body)),
     }
     part("description", &request.description);
+    part("pre-request script", &request.pre_request_script);
+    part("post-response script", &request.post_response_script);
     if let Some(schema) = &request.request_schema {
         part("request schema", &indented(schema));
     }

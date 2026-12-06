@@ -8,15 +8,20 @@
 //! Dropping the future stops it.
 
 use crate::oauth;
-use crate::send::{SendFailure, Sender, add_cookies, prepare_load};
+use crate::send::{SendFailure, Sender, add_cookies, boundary, now, prepare_load};
+use crate::send_scripts::{self, PrePhaseArgs, SendMeta, load_variables, merge_variables, runtime_from_pairs};
+use cyberapi_core::cookie::cookie_header;
 use cyberapi_core::grpc::{GrpcBody, GrpcStatus};
 use cyberapi_core::load::{Plan, Sample};
-use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest};
-use cyberapi_core::template::Answers;
-use cyberapi_core::{CollectionId, graphql_ws};
+use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest, Variable};
+use cyberapi_core::script::{RuntimeValues, ScriptLayer};
+use cyberapi_core::send::{self, PreparedRequest};
+use cyberapi_core::template::{Answers, Draws, Env, Inputs};
+use cyberapi_core::{CollectionId, ItemId, graphql_ws};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use web_time::Instant;
+use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Runs `plan` on `request`, the API's as the editor holds it, telling
 /// `report` of each send. `answers` are the reader's to its `prompt`s.
@@ -38,6 +43,10 @@ pub async fn load(
         return Err(refused.to_string());
     }
     let sender = sender.for_request(&request);
+    let pre_layers = sender.inherited.pre_layers(&ItemId::default(), "", &request);
+    if !pre_layers.is_empty() {
+        return run_scripted_load(sender, collection, request, answers, pre_layers, plan, report).await;
+    }
     let (mut prepared, template) = prepare_load(&sender, &collection, &request, &answers)
         .await
         .map_err(|failure| failure.to_string())?;
@@ -109,6 +118,220 @@ pub async fn load(
                     size: 0,
                 },
             });
+        }
+    };
+    futures::future::join_all((0..plan.senders_needed()).map(|_| one())).await;
+    Ok(())
+}
+
+struct ScriptLoadBase {
+    request: HttpRequest,
+    pre_layers: Vec<ScriptLayer>,
+    base_vars: Vec<Variable>,
+    responses: HashMap<String, serde_json::Value>,
+    answers: Answers,
+    env: Env,
+    utc_offset: i32,
+    seed: u64,
+    initial_runtime: RuntimeValues,
+    jar_cookies: Vec<cyberapi_core::cookie::Cookie>,
+}
+
+async fn prepare_script_load_base(
+    sender: &Sender,
+    collection: &CollectionId,
+    request: &HttpRequest,
+    answers: &Answers,
+    pre_layers: Vec<ScriptLayer>,
+) -> Result<ScriptLoadBase, String> {
+    let base_vars = load_variables(sender, collection)
+        .await
+        .map_err(|failure| failure.to_string())?;
+    let initial_runtime = runtime_from_pairs(&sender.runtime);
+    let merged = merge_variables(
+        &base_vars,
+        &sender.inherited,
+        &request.variables,
+        &sender.runtime,
+        &[],
+        &[],
+    );
+    let needs = send::needs(request, &merged, &sender.inherited);
+    let missing = answers.unanswered(&needs.prompts);
+    if !missing.is_empty() {
+        return Err(SendFailure::Unanswered {
+            labels: missing.into_iter().map(str::to_string).collect(),
+        }
+        .to_string());
+    }
+    let responses = if needs.responses.is_empty() {
+        Vec::new()
+    } else {
+        sender
+            .storage
+            .history()
+            .latest(
+                collection.clone(),
+                needs.responses.iter().map(|id| ItemId::new(id.as_str())).collect(),
+            )
+            .await
+            .map_err(|source| SendFailure::Store { source }.to_string())?
+    };
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seed = getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64);
+    let jar_cookies = sender
+        .storage
+        .cookies()
+        .list(sender.cookie_scope.clone())
+        .await
+        .unwrap_or_default();
+    Ok(ScriptLoadBase {
+        request: request.clone(),
+        pre_layers,
+        base_vars,
+        responses: responses
+            .iter()
+            .filter_map(|resp| Some((resp.api.to_string(), resp.body_json()?)))
+            .collect(),
+        answers: answers.clone(),
+        env: if needs.env.is_empty() {
+            Env::default()
+        } else {
+            sender.env.read(&needs.env)
+        },
+        utc_offset: jiff::ZonedDateTime::now().offset().seconds(),
+        seed,
+        initial_runtime,
+        jar_cookies,
+    })
+}
+
+async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32) -> Result<PreparedRequest, String> {
+    let api_id = ItemId::default();
+    let applied = send_scripts::run_pre_phase(PrePhaseArgs {
+        sender,
+        api: &api_id,
+        meta: &SendMeta::default(),
+        request: &base.request,
+        layers: base.pre_layers.clone(),
+        base_vars: &base.base_vars,
+        runtime: base.initial_runtime.clone(),
+        row_vars: &[],
+    })
+    .await
+    .map_err(|failure| failure.to_string())?;
+    let mut effective_req = base.request.clone();
+    applied.draft.apply_to_request(&mut effective_req);
+    let mut effective_sender = sender.clone();
+    effective_sender.inherited.headers = applied.draft.filter_headers(&effective_sender.inherited.headers);
+    let variables = merge_variables(
+        &base.base_vars,
+        &effective_sender.inherited,
+        &effective_req.variables,
+        &applied.runtime.to_pairs(),
+        &[],
+        &applied.draft.removed_inherited_headers,
+    );
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let seed = base
+        .seed
+        .wrapping_add(u64::from(turn).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let inputs = Inputs {
+        now: now_epoch,
+        custom: send::custom_and_env_values(&variables),
+        responses: base.responses.clone(),
+        answers: base.answers.clone(),
+        env: base.env.clone(),
+        utc_offset: base.utc_offset,
+        draws: Draws::new(seed),
+    };
+    let mut prepared = {
+        let b = boundary();
+        let cx = send::Context {
+            variables: &variables,
+            template: &inputs,
+            files: effective_sender.files.as_ref(),
+            user_agent: &effective_sender.user_agent,
+            timeouts: effective_sender.timeouts,
+            accept_invalid_certs: effective_sender.sending.accept_invalid_certs,
+            http_version: effective_sender.sending.http_version,
+            proxy: &effective_sender.sending.proxy,
+            boundary: &b,
+            inherited: &effective_sender.inherited,
+            environment: effective_sender.environment.as_ref().map(|e| e.name.as_str()),
+        };
+        send::prepare(&effective_req, &cx).map_err(|source| SendFailure::Prepare { source }.to_string())?
+    };
+    if effective_req.content_type == ContentType::GraphQl && graphql_ws::is_socket_url(&prepared.url) {
+        return Err(SendFailure::GraphQlSocket.to_string());
+    }
+    prepared.tls = cyberapi_core::certificates::tls_for(&effective_sender.sending.certificates, &prepared.url);
+    if prepared.header("cookie").is_none()
+        && let Ok(parsed) = url::Url::parse(&prepared.url)
+        && let Some(cookie) = cookie_header(&base.jar_cookies, &parsed, now())
+    {
+        prepared.headers.push(("Cookie".into(), cookie));
+    }
+    oauth::sign(&effective_sender, &mut prepared, false).await?;
+    Ok(prepared)
+}
+
+async fn run_scripted_load(
+    sender: Sender,
+    collection: CollectionId,
+    request: HttpRequest,
+    answers: Answers,
+    pre_layers: Vec<ScriptLayer>,
+    plan: Plan,
+    report: Arc<dyn Fn(Sample) + Send + Sync>,
+) -> Result<(), String> {
+    let base = Arc::new(prepare_script_load_base(&sender, &collection, &request, &answers, pre_layers).await?);
+    let plan = plan.bounded();
+    let started = AtomicU32::new(0);
+    let begun = Instant::now();
+    let one = || async {
+        loop {
+            let turn = started.fetch_add(1, Ordering::Relaxed);
+            if !plan.goes_on(turn, begun.elapsed()) {
+                break;
+            }
+            let sample = match prepare_virtual_turn(&sender, &base, turn).await {
+                Ok(prepared) => {
+                    let at = Instant::now();
+                    let answered = sender.engine.send(prepared).await;
+                    let took = at.elapsed();
+                    match answered {
+                        Ok(exchange) => Sample {
+                            at: begun.elapsed(),
+                            took,
+                            status: Some(exchange.status),
+                            grpc: (request.method == HttpMethod::Grpc).then(|| grpc_code(&exchange)),
+                            error: None,
+                            size: exchange.body_size,
+                        },
+                        Err(error) => Sample {
+                            at: begun.elapsed(),
+                            took,
+                            status: None,
+                            grpc: None,
+                            error: Some(error.to_string()),
+                            size: 0,
+                        },
+                    }
+                }
+                Err(error) => Sample {
+                    at: begun.elapsed(),
+                    took: Duration::ZERO,
+                    status: None,
+                    grpc: None,
+                    error: Some(error),
+                    size: 0,
+                },
+            };
+            report(sample);
         }
     };
     futures::future::join_all((0..plan.senders_needed()).map(|_| one())).await;
@@ -190,6 +413,7 @@ mod tests {
                 secrets: Default::default(),
                 runtime: Vec::new(),
                 cookie_scope: Default::default(),
+                scripts: Default::default(),
             };
             let request = HttpRequest {
                 method: HttpMethod::Post,
@@ -285,6 +509,7 @@ mod tests {
                 secrets: Default::default(),
                 runtime: Vec::new(),
                 cookie_scope: Default::default(),
+                scripts: Default::default(),
             };
             let request = HttpRequest {
                 method: HttpMethod::Get,

@@ -38,7 +38,48 @@ pub fn postman(data: &TreeData, folder: Option<&ItemId>, name: &str, variables: 
                 .collect(),
         );
     }
+    let (root_pre, root_post) = match folder {
+        None => (
+            data.settings.pre_request_script.clone(),
+            data.settings.post_response_script.clone(),
+        ),
+        Some(id) => {
+            let inherited = crate::inherit::inherited(data, id);
+            let mut pre: Vec<String> = inherited.pre_scripts.into_iter().map(|layer| layer.source).collect();
+            let mut post: Vec<String> = inherited.post_scripts.into_iter().map(|layer| layer.source).collect();
+            if let Some(found) = data.folders.iter().find(|f| &f.id == id) {
+                if !found.settings.pre_request_script.trim().is_empty() {
+                    pre.push(found.settings.pre_request_script.clone());
+                }
+                if !found.settings.post_response_script.trim().is_empty() {
+                    post.push(found.settings.post_response_script.clone());
+                }
+            }
+            (pre.join("\n\n"), post.join("\n\n"))
+        }
+    };
+    let root_events = events(&root_pre, &root_post);
+    if !root_events.is_empty() {
+        collection.insert("event".into(), Value::Array(root_events));
+    }
     crate::format::json(&Value::Object(collection))
+}
+
+fn events(pre: &str, post: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (listen, source) in [("prerequest", pre), ("test", post)] {
+        if !source.trim().is_empty() {
+            let lines: Vec<Value> = source.lines().map(|line| json!(line)).collect();
+            out.push(json!({
+                "listen": listen,
+                "script": {
+                    "type": "text/javascript",
+                    "exec": lines,
+                },
+            }));
+        }
+    }
+    out
 }
 
 /// Postman's `auth`; nothing for inheriting, Postman's default.
@@ -165,6 +206,13 @@ fn item(item: &Item<'_>) -> Value {
             if !folder.settings.variables.is_empty() {
                 out["variable"] = variables(&folder.settings.variables);
             }
+            let folder_events = events(
+                &folder.settings.pre_request_script,
+                &folder.settings.post_response_script,
+            );
+            if !folder_events.is_empty() {
+                out["event"] = Value::Array(folder_events);
+            }
             out
         }
         Item::Api(api) => {
@@ -172,6 +220,10 @@ fn item(item: &Item<'_>) -> Value {
             // D5.
             if !api.request.variables.is_empty() {
                 out["variable"] = variables(&api.request.variables);
+            }
+            let api_events = events(&api.request.pre_request_script, &api.request.post_response_script);
+            if !api_events.is_empty() {
+                out["event"] = Value::Array(api_events);
             }
             // F3: its examples, as Postman's saved responses.
             if !api.request.examples.is_empty() {

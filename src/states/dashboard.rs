@@ -1725,12 +1725,51 @@ async fn merge_bundle_into_storage(
         .filter(|folder| data.folders.iter().any(|known| &known.id == *folder))
         .cloned();
     let merge = cyberapi_core::import::merge::merge(&data, target_parent.as_ref(), &bundle.items, true);
+    let mut settings_dirty = false;
     if bundle.auth.signs() && !data.settings.auth.signs() {
         data.settings.auth = bundle.auth;
-        storage
-            .tree()
-            .set_project_settings(collection.clone(), data.settings.clone())
-            .await?;
+        settings_dirty = true;
+    }
+    match &target_parent {
+        None => {
+            if !bundle.pre_request_script.trim().is_empty() {
+                data.settings.pre_request_script = bundle.pre_request_script;
+                settings_dirty = true;
+            }
+            if !bundle.post_response_script.trim().is_empty() {
+                data.settings.post_response_script = bundle.post_response_script;
+                settings_dirty = true;
+            }
+            if settings_dirty {
+                storage
+                    .tree()
+                    .set_project_settings(collection.clone(), data.settings.clone())
+                    .await?;
+            }
+        }
+        Some(folder_id) => {
+            if settings_dirty {
+                storage
+                    .tree()
+                    .set_project_settings(collection.clone(), data.settings.clone())
+                    .await?;
+            }
+            if (!bundle.pre_request_script.trim().is_empty() || !bundle.post_response_script.trim().is_empty())
+                && let Some(folder) = data.folders.iter().find(|f| &f.id == folder_id).cloned()
+            {
+                let mut settings = folder.settings;
+                if !bundle.pre_request_script.trim().is_empty() {
+                    settings.pre_request_script = bundle.pre_request_script;
+                }
+                if !bundle.post_response_script.trim().is_empty() {
+                    settings.post_response_script = bundle.post_response_script;
+                }
+                storage
+                    .tree()
+                    .set_folder_settings(collection.clone(), folder_id.clone(), settings)
+                    .await?;
+            }
+        }
     }
     for (id, request) in merge.updates {
         let saved = storage.tree().save_request(collection.clone(), id, request).await?;

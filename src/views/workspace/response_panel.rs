@@ -51,6 +51,8 @@ enum ResponseTab {
     Info,
     /// The whole exchange as `curl -v` prints it (#51).
     Wire,
+    /// A5: `console.*` logs captured during pre/post scripts.
+    Console,
 }
 
 /// A history entry as the menu lists it, and the project's recent list
@@ -148,19 +150,21 @@ impl HistoryRow {
 /// The scales an image steps through, of its own size (F7.4).
 const ZOOMS: [f32; 10] = [0.1, 0.25, 0.5, 0.75, 1., 1.5, 2., 3., 4., 8.];
 
-const TABS: [ResponseTab; 5] = [
+const TABS: [ResponseTab; 6] = [
     ResponseTab::Body,
     ResponseTab::Headers,
     ResponseTab::Cookies,
     ResponseTab::Info,
     ResponseTab::Wire,
+    ResponseTab::Console,
 ];
 /// A gRPC call's: no cookies, metadata for headers (#73).
-const GRPC_TABS: [ResponseTab; 4] = [
+const GRPC_TABS: [ResponseTab; 5] = [
     ResponseTab::Body,
     ResponseTab::Headers,
     ResponseTab::Info,
     ResponseTab::Wire,
+    ResponseTab::Console,
 ];
 
 fn tabs_of(response: &HttpResponse) -> &'static [ResponseTab] {
@@ -268,6 +272,8 @@ pub struct ResponsePanel {
     /// The event stream shown as it came rather than as events, bound to
     /// one response.
     stream_raw: Option<String>,
+    /// A5: script console log panel.
+    console: Entity<super::console_panel::ConsolePanel>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -360,6 +366,10 @@ impl ResponsePanel {
             let api = api.clone();
             cx.new(|cx| EventStream::new(api, cx))
         };
+        let console = {
+            let api = api.clone();
+            cx.new(|cx| super::console_panel::ConsolePanel::new(api, cx))
+        };
         let mut panel = Self {
             api,
             workspace,
@@ -395,6 +405,7 @@ impl ResponsePanel {
             wrap,
             events,
             stream_raw: None,
+            console,
             _subscriptions: subscriptions,
         };
         panel.sync(window, cx);
@@ -643,8 +654,9 @@ impl ResponsePanel {
             .map(|response| HistoryRow::of(response, today, cx))
             .collect();
         let sending = api.sending_since();
-        // A1: how many of the API's assertions this answer holds up to.
-        let tally = api.checks().map(|outcomes| cyberapi_core::assertions::tally(&outcomes));
+        // A1 + A5: combined declarative assertions + `pm.test` checks.
+        let (passed, total) = api.combined_test_tally();
+        let tally = (total > 0).then_some((passed, total));
         // An event stream coming: its status, how much of it, whether it
         // is being stopped.
         let live = api
@@ -907,6 +919,7 @@ impl ResponsePanel {
 
     fn render_tabs(&self, response: &HttpResponse, cx: &mut Context<Self>) -> AnyElement {
         let grpc = response.request.method == HttpMethod::Grpc;
+        let console_count = self.api.read(cx).console_logs().len();
         let label = |tab: &ResponseTab| match tab {
             ResponseTab::Body => t!("response.body").to_string(),
             ResponseTab::Headers => {
@@ -920,6 +933,14 @@ impl ResponsePanel {
             ResponseTab::Cookies => format!("{} ({})", t!("response.cookies"), response.cookies().len()),
             ResponseTab::Info => t!("response.info").to_string(),
             ResponseTab::Wire => t!("response.wire").to_string(),
+            ResponseTab::Console => {
+                let name = t!("response.console");
+                if console_count > 0 {
+                    format!("{name} ({console_count})")
+                } else {
+                    name.to_string()
+                }
+            }
         };
         let tabs = tabs_of(response);
         let shown = self.tab_for(response);
@@ -1438,7 +1459,7 @@ impl ResponsePanel {
                     BodyKind::Image => (self.image.is_none() || self.image_raw).then(|| self.body.clone()),
                 }
             }
-            ResponseTab::Headers | ResponseTab::Cookies | ResponseTab::Info => None,
+            ResponseTab::Headers | ResponseTab::Cookies | ResponseTab::Info | ResponseTab::Console => None,
         }
     }
 
@@ -2517,6 +2538,7 @@ impl Render for ResponsePanel {
         }
         let summary = self.render_summary(response.as_deref(), cx);
         let live = self.api.read(cx).live().is_some();
+        let pre_script_failure = self.api.read(cx).pre_script_failure().cloned();
         let content: AnyElement = match &response {
             // An event stream as it comes.
             _ if live => self.events.clone().into_any_element(),
@@ -2541,15 +2563,45 @@ impl Render for ResponsePanel {
                     ),
                     ResponseTab::Info => self.render_info(response, cx),
                     ResponseTab::Wire => self.render_wire(response, cx),
+                    ResponseTab::Console => self.console.clone().into_any_element(),
                 };
+                let pre_banner = (!sending).then_some(()).and(pre_script_failure).map(|failure| {
+                    let entity = cx.entity().downgrade();
+                    let open_console = Box::new(move |_: &mut Window, cx: &mut App| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.tab = ResponseTab::Console;
+                            this.apply_search(false, cx);
+                            cx.notify();
+                        });
+                    });
+                    div().px_3().pt_2().child(super::console_panel::render_pre_script_error(
+                        &failure,
+                        Some(("pre-error-open-console", open_console)),
+                        cx,
+                    ))
+                });
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     // The last answer, while the next is on its way, is no
                     // longer this request's (#43): faded until it comes.
                     .when(sending, |this| this.opacity(0.45))
+                    .children(pre_banner)
                     .child(self.render_tabs(response, cx))
                     .child(div().flex_1().min_h_0().child(content))
+                    .into_any_element()
+            }
+            None if !sending && pre_script_failure.is_some() => {
+                let failure = pre_script_failure.expect("checked above");
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .p_3()
+                            .child(super::console_panel::render_pre_script_error(&failure, None, cx)),
+                    )
+                    .child(self.console.clone())
                     .into_any_element()
             }
             // The first answer on its way, where it will show; the time it

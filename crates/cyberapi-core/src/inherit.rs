@@ -13,7 +13,8 @@
 
 use crate::ItemId;
 use crate::auth::Auth;
-use crate::model::{Folder, KvParam};
+use crate::model::{Folder, HttpRequest, KvParam};
+use crate::script::{ScriptLayer, ScriptScope};
 use crate::tree::TreeData;
 
 /// Where the auth an API inherits comes from.
@@ -40,6 +41,10 @@ pub struct Inherited {
     pub from: AuthSource,
     /// D5: the folders' variables, the outermost folder's first.
     pub variables: Vec<KvParam>,
+    /// A5: inherited pre-request scripts (`Project -> outermost -> ... -> nearest folder`).
+    pub pre_scripts: Vec<ScriptLayer>,
+    /// A5: inherited post-response scripts (`Project -> outermost -> ... -> nearest folder`).
+    pub post_scripts: Vec<ScriptLayer>,
 }
 
 impl Inherited {
@@ -75,6 +80,47 @@ impl Inherited {
             crate::run::set(&mut values, name, value.clone());
         }
         values
+    }
+
+    /// A5: ordered pre-request script layers (`Project -> folders -> API`).
+    pub fn pre_layers(&self, api_id: &ItemId, api_name: &str, request: &HttpRequest) -> Vec<ScriptLayer> {
+        let mut layers = self.pre_scripts.clone();
+        if !request.pre_request_script.trim().is_empty() {
+            layers.push(ScriptLayer {
+                scope: ScriptScope::Api {
+                    id: api_id.clone(),
+                    name: api_name.to_string(),
+                },
+                source: request.pre_request_script.clone(),
+            });
+        }
+        layers
+    }
+
+    /// A5: ordered post-response script layers (`Project -> folders -> API`).
+    pub fn post_layers(&self, api_id: &ItemId, api_name: &str, request: &HttpRequest) -> Vec<ScriptLayer> {
+        let mut layers = self.post_scripts.clone();
+        if !request.post_response_script.trim().is_empty() {
+            layers.push(ScriptLayer {
+                scope: ScriptScope::Api {
+                    id: api_id.clone(),
+                    name: api_name.to_string(),
+                },
+                source: request.post_response_script.clone(),
+            });
+        }
+        layers
+    }
+
+    /// Names of parent scopes contributing at least one inherited script (`pre` or `post`).
+    pub fn script_sources(&self) -> Vec<ScriptScope> {
+        let mut seen = Vec::new();
+        for layer in self.pre_scripts.iter().chain(&self.post_scripts) {
+            if !seen.contains(&layer.scope) {
+                seen.push(layer.scope.clone());
+            }
+        }
+        seen
     }
 }
 
@@ -120,11 +166,47 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
             )
         })
         .unwrap_or_else(|| (tree.settings.auth.clone(), AuthSource::Project));
+    let mut pre_scripts = Vec::new();
+    let mut post_scripts = Vec::new();
+    if !tree.settings.pre_request_script.trim().is_empty() {
+        pre_scripts.push(ScriptLayer {
+            scope: ScriptScope::Project,
+            source: tree.settings.pre_request_script.clone(),
+        });
+    }
+    if !tree.settings.post_response_script.trim().is_empty() {
+        post_scripts.push(ScriptLayer {
+            scope: ScriptScope::Project,
+            source: tree.settings.post_response_script.clone(),
+        });
+    }
+    for folder in above.iter().rev() {
+        if !folder.settings.pre_request_script.trim().is_empty() {
+            pre_scripts.push(ScriptLayer {
+                scope: ScriptScope::Folder {
+                    id: folder.id.clone(),
+                    name: folder.name.clone(),
+                },
+                source: folder.settings.pre_request_script.clone(),
+            });
+        }
+        if !folder.settings.post_response_script.trim().is_empty() {
+            post_scripts.push(ScriptLayer {
+                scope: ScriptScope::Folder {
+                    id: folder.id.clone(),
+                    name: folder.name.clone(),
+                },
+                source: folder.settings.post_response_script.clone(),
+            });
+        }
+    }
     Inherited {
         headers,
         auth,
         from,
         variables,
+        pre_scripts,
+        post_scripts,
     }
 }
 

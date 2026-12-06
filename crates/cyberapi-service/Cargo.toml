@@ -16,6 +16,7 @@ publish = false
 jiff = { workspace = true, features = ["tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 cyberapi-core = { workspace = true }
 cyberapi-http = { workspace = true }
+cyberapi-script = { workspace = true }
 cyberapi-store = { workspace = true }
 # E1: a WebSocket's two ways.
 futures = { workspace = true }

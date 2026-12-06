@@ -22,6 +22,10 @@ struct ProjectExport {
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Auth::is_inherit")]
     auth: Auth,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pre_request_script: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    post_response_script: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     environment: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -72,6 +76,8 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
             environment: exported.environment,
             name: exported.name.filter(|name| !name.trim().is_empty()),
             auth: exported.auth,
+            pre_request_script: exported.pre_request_script,
+            post_response_script: exported.post_response_script,
             environments: exported.environments,
             ..Default::default()
         };
@@ -324,6 +330,8 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         .chain(data.apis.iter().map(api_record))
         .collect();
     if data.settings.auth.is_inherit()
+        && data.settings.pre_request_script.trim().is_empty()
+        && data.settings.post_response_script.trim().is_empty()
         && shared.is_empty()
         && named.is_empty()
         && data.settings.environment_colors.is_empty()
@@ -335,6 +343,8 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         cyberapi: crate::version::MODEL,
         name: (!trimmed_name.is_empty()).then(|| trimmed_name.to_string()),
         auth: data.settings.auth.clone(),
+        pre_request_script: data.settings.pre_request_script.clone(),
+        post_response_script: data.settings.post_response_script.clone(),
         environment: shared,
         environments: named,
         records,

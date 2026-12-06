@@ -8,6 +8,7 @@ mod apart_window;
 mod assertions_editor;
 mod auth_editor;
 mod compare_dialog;
+mod console_panel;
 mod docs_editor;
 mod event_stream;
 mod find_replace_dialog;
@@ -33,6 +34,7 @@ mod run_dialog;
 mod run_records_compare;
 mod run_records_dialog;
 mod schema_browser;
+mod scripts_editor;
 mod settings_dialogs;
 mod source_dialog;
 mod tabs;
@@ -1291,6 +1293,7 @@ mod tests {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: Default::default(),
+            scripts: Default::default(),
         };
         let state = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
         let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {

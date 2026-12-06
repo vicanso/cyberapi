@@ -1,0 +1,33 @@
+[package]
+name = "cyberapi-script"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Boa JS sandbox for CyberAPI pre-request and post-response scripts (A5)."
+publish = false
+
+# Everything except `runner_native` compiles for wasm32-unknown-unknown as well
+# as native targets.
+[dependencies]
+base64 = { workspace = true }
+boa_engine = { workspace = true }
+cyberapi-core = { workspace = true }
+futures = { workspace = true }
+hmac = { workspace = true }
+jsonschema = { workspace = true }
+md-5 = { workspace = true }
+percent-encoding = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+url = { workspace = true }
+web-time = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[lints.clippy]
+unwrap_used = "deny"

@@ -150,6 +150,21 @@ pub(crate) fn assertion_label(assertion: &Assertion) -> String {
 /// the assertions that failed — with what was there — or could not be
 /// checked; with none to check, the error status.
 pub fn details(response: &Result<HttpResponse, String>, outcomes: &Outcomes, assertions: &[Assertion]) -> Vec<String> {
+    let empty = Vec::new();
+    let script_tests = match response {
+        Ok(resp) => resp.script_tests.as_slice(),
+        Err(_) => empty.as_slice(),
+    };
+    details_with_scripts(response, outcomes, assertions, script_tests)
+}
+
+/// Like [`details`], also reporting failed script `pm.test` checks.
+pub fn details_with_scripts(
+    response: &Result<HttpResponse, String>,
+    outcomes: &Outcomes,
+    assertions: &[Assertion],
+    script_tests: &[crate::script::ScriptTestResult],
+) -> Vec<String> {
     let response = match response {
         Ok(response) => response,
         Err(why) => return vec![why.clone()],
@@ -170,7 +185,18 @@ pub fn details(response: &Result<HttpResponse, String>, outcomes: &Outcomes, ass
             Err(why) => lines.push(format!("! {asked}: {}", assertion_problem(why))),
         }
     }
-    if lines.is_empty() && outcomes.is_empty() && !held(response, outcomes) {
+    for test in script_tests.iter().filter(|test| !test.passed) {
+        let scope = test.scope.label();
+        match &test.error {
+            Some(err) => lines.push(format!("✗ [{}] {}: {err}", scope, test.name)),
+            None => lines.push(format!("✗ [{}] {}", scope, test.name)),
+        }
+    }
+    if lines.is_empty()
+        && outcomes.is_empty()
+        && script_tests.is_empty()
+        && !held_with_scripts(response, outcomes, script_tests)
+    {
         lines.push("an error status, and no assertion asks for it".into());
     }
     lines
@@ -184,6 +210,24 @@ pub fn case_of(
     response: &Result<HttpResponse, String>,
     outcomes: &Outcomes,
     assertions: &[Assertion],
+) -> Case {
+    let empty = Vec::new();
+    let script_tests = match response {
+        Ok(resp) => resp.script_tests.as_slice(),
+        Err(_) => empty.as_slice(),
+    };
+    case_of_with_scripts(pass, place, numbered, response, outcomes, assertions, script_tests)
+}
+
+/// Like [`case_of`], also checking `script_tests` when the response body was summarized.
+pub fn case_of_with_scripts(
+    pass: usize,
+    place: &Place,
+    numbered: bool,
+    response: &Result<HttpResponse, String>,
+    outcomes: &Outcomes,
+    assertions: &[Assertion],
+    script_tests: &[crate::script::ScriptTestResult],
 ) -> Case {
     let name = if numbered {
         format!("{} [{}]", place.name, pass + 1)
@@ -199,7 +243,7 @@ pub fn case_of(
             };
             (
                 resp.latency.as_secs_f64(),
-                held(resp, outcomes),
+                held_with_scripts(resp, outcomes, script_tests),
                 Some(resp.request.method),
                 resp.sent_path(),
                 status,
@@ -212,7 +256,7 @@ pub fn case_of(
         group: place.folders.clone(),
         seconds,
         failure: (!is_held).then(|| {
-            let lines = details(response, outcomes, assertions);
+            let lines = details_with_scripts(response, outcomes, assertions, script_tests);
             match lines.is_empty() {
                 true => "did not hold".into(),
                 false => lines.join("\n"),
@@ -325,6 +369,8 @@ pub fn project(text: &str) -> Result<ProjectConfig, ImportError> {
     config.apis = tree.apis;
     config.top_order = tree.top_order;
     config.settings.auth = bundle.auth;
+    config.settings.pre_request_script = bundle.pre_request_script;
+    config.settings.post_response_script = bundle.post_response_script;
     add_environments(&mut config, &bundle.environment, &bundle.environments);
     Ok(config)
 }
@@ -751,12 +797,21 @@ fn csv(text: &str) -> Result<Vec<(usize, Vec<String>)>, DataError> {
 /// checked held — or, with none to check, it was no error: below 400, a gRPC
 /// call's status OK. Asking for a 404 is what an assertion is for.
 pub fn held(response: &HttpResponse, outcomes: &Outcomes) -> bool {
+    held_with_scripts(response, outcomes, &response.script_tests)
+}
+
+/// Whether one send held, checking both declarative `outcomes` and `script_tests`.
+pub fn held_with_scripts(
+    response: &HttpResponse,
+    outcomes: &Outcomes,
+    script_tests: &[crate::script::ScriptTestResult],
+) -> bool {
     let Some(status) = response.status.filter(|_| response.error.is_none()) else {
         return false;
     };
-    if !outcomes.is_empty() {
+    if !outcomes.is_empty() || !script_tests.is_empty() {
         let (passed, total) = tally(outcomes);
-        return passed == total;
+        return passed == total && script_tests.iter().all(|test| test.passed);
     }
     match response.grpc_status() {
         Some(grpc) => grpc.code == 0,

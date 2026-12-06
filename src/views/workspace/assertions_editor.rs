@@ -6,6 +6,7 @@
 //!
 //! A6: a schema is no one line: its row opens it in a dialog's editor.
 
+use super::scripts_editor::scope_label;
 use crate::states::ApiState;
 use crate::views::name_dialog::ok_button;
 use crate::views::settings::Choice;
@@ -828,6 +829,46 @@ impl Render for AssertionsEditor {
             })
             .collect();
         let empty = rows.is_empty();
+        let script_tests = self.api.read(cx).script_tests().to_vec();
+        let script_rows = (!script_tests.is_empty()).then(|| {
+            let items = script_tests.into_iter().enumerate().map(|(index, test)| {
+                let (icon, color) = if test.passed {
+                    (IconName::CircleCheck, theme.green)
+                } else {
+                    (IconName::CircleX, theme.danger)
+                };
+                v_flex()
+                    .id(("script-test-row", index))
+                    .py_1()
+                    .gap_0p5()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_xs()
+                            .child(Icon::new(icon).small().text_color(color))
+                            .child(div().flex_1().min_w_0().truncate().child(test.name))
+                            .child(div().flex_none().text_color(muted).child(scope_label(&test.scope))),
+                    )
+                    .when_some(test.error, |row, why| {
+                        row.child(div().pl_6().text_xs().text_color(theme.danger).child(why))
+                    })
+            });
+            v_flex()
+                .pt_2()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(muted)
+                        .child(t!("assertions.script_tests_title").to_string()),
+                )
+                .child(v_flex().border_b_1().border_color(border).children(items))
+                .into_any_element()
+        });
         v_flex()
             .id("request-assertions")
             .size_full()
@@ -854,6 +895,7 @@ impl Render for AssertionsEditor {
                         .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                 ),
             )
+            .children(script_rows)
             .child(self.render_takes(cx))
     }
 }

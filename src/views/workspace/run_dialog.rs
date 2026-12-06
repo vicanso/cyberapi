@@ -266,7 +266,9 @@ impl RunView {
         let passes = run.passes();
         let running = run.running();
         let pass = (passes > 1).then(|| format!("#{}", result.pass + 1));
-        let (passed, total) = tally(&result.outcomes);
+        let (mut passed, mut total) = tally(&result.outcomes);
+        passed += result.script_tests.iter().filter(|test| test.passed).count();
+        total += result.script_tests.len();
         let mut notes: Vec<(String, gpui_kit::Hsla)> = Vec::new();
         if total > 0 {
             let color = if passed == total { success } else { danger };

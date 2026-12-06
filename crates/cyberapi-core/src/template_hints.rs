@@ -542,6 +542,8 @@ pub struct VarRef {
 pub enum VarSource {
     /// M2: extracted from an API response in this session (carrying the API's name).
     Extracted(String),
+    /// A5: persisted session runtime variable written by scripts (or reopened without producer match).
+    Runtime,
     /// The API's own variable / path parameter.
     ApiOwn,
     /// A folder's variable (carrying the folder's name).
@@ -679,10 +681,15 @@ pub fn resolve_with_source(
     extracted: &[ExtractedPreview<'_>],
 ) -> ResolvedVar {
     if let Some(entry) = extracted.iter().rev().find(|entry| entry.name == name) {
+        let source = if entry.api_name.is_empty() {
+            VarSource::Runtime
+        } else {
+            VarSource::Extracted(entry.api_name.to_string())
+        };
         return ResolvedVar {
             name: name.to_string(),
             value: Some(entry.value.to_string()),
-            source: VarSource::Extracted(entry.api_name.to_string()),
+            source,
             secret: false,
         };
     }
@@ -1251,6 +1258,25 @@ mod tests {
         );
         assert_eq!(r.value.as_deref(), Some("https://extracted.test"));
         assert_eq!(r.source, VarSource::Extracted("Login".into()));
+
+        // Runtime variable without a specific producer API resolves to VarSource::Runtime.
+        let runtime_entry = [ExtractedPreview {
+            name: "HOST",
+            value: "https://script.test",
+            api_name: "",
+        }];
+        let r = resolve_with_source(
+            "HOST",
+            VariableCategory::Environment,
+            &vars,
+            &secret_ids,
+            Some((&staging_id, "Staging")),
+            &[("Users", &inner_folder)],
+            &api_own,
+            &runtime_entry,
+        );
+        assert_eq!(r.value.as_deref(), Some("https://script.test"));
+        assert_eq!(r.source, VarSource::Runtime);
 
         // API own overrides folder and env.
         let r = resolve_with_source(

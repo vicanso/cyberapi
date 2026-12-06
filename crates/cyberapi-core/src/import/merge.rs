@@ -337,6 +337,8 @@ pub fn updated(existing: &HttpRequest, imported: &HttpRequest) -> HttpRequest {
             .request_schema
             .clone()
             .or_else(|| existing.request_schema.clone()),
+        pre_request_script: kept_secret(&existing.pre_request_script, &imported.pre_request_script),
+        post_response_script: kept_secret(&existing.post_response_script, &imported.post_response_script),
         ..existing.clone()
     }
 }
@@ -566,6 +568,8 @@ pub fn synced(existing: &HttpRequest, imported: &HttpRequest) -> HttpRequest {
         request_schema: imported.request_schema.clone(),
         settings: existing.settings,
         extractions: existing.extractions.clone(),
+        pre_request_script: kept_secret(&existing.pre_request_script, &imported.pre_request_script),
+        post_response_script: kept_secret(&existing.post_response_script, &imported.post_response_script),
         extra: existing.extra.clone(),
     }
 }

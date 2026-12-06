@@ -17,11 +17,12 @@
 //! draft's.
 
 use super::copy::{self, Kept, PushPlan, Pushed, Resume, ServerCopy};
+use super::workspace_runtime::RuntimeSource;
 use super::{ApiState, AppStore, GrpcDefinitions, Load, MockState, ServerStatus, run_serial, run_store};
 use crate::pacing;
 use async_lock::Mutex;
 use cyberapi_core::Timestamp;
-use cyberapi_core::assertions::{self, ExtractedValue, MissingExtraction, enabled_extraction_names};
+use cyberapi_core::assertions::{MissingExtraction, enabled_extraction_names};
 use cyberapi_core::auth::Auth;
 use cyberapi_core::code::CodeTarget;
 use cyberapi_core::cookie::CookieScope;
@@ -38,6 +39,7 @@ use cyberapi_core::prefs::{
     DEFAULT_SOURCE_SYNC_MINUTES, RequestTab, Scratch, WorkspacePrefs, clamp_source_sync_minutes,
 };
 use cyberapi_core::response::{HttpResponse, RECENT_LIMIT};
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::{self, SecretValues};
 use cyberapi_core::sync::{self, ConfigAt, Moment, OutlineAt, ProjectChanges, ProjectConfig, ProjectVersion, Step};
 use cyberapi_core::tab_order;
@@ -275,9 +277,9 @@ pub enum ProducerSendResult {
 }
 
 pub struct WorkspaceState {
-    sender: Sender,
-    collection: Collection,
-    data: TreeData,
+    pub(super) sender: Sender,
+    pub(super) collection: Collection,
+    pub(super) data: TreeData,
     tree: Tree,
     /// Which `tree` it is: one more each time it is built again.
     tree_built: u64,
@@ -301,13 +303,13 @@ pub struct WorkspaceState {
     gate: Arc<Mutex<()>>,
     /// The saves of the reader's state, one at a time in the order made:
     /// each writes the whole document.
-    saves: Arc<Mutex<()>>,
+    pub(super) saves: Arc<Mutex<()>>,
     /// The opened API's editor, while one is open.
     api: Option<Entity<ApiState>>,
     /// F1: the editors of the open tabs shown this session, the opened one
     /// too, kept while their tab is: a tab shown again has its edits, its
     /// answers and the request on its way as they were.
-    kept: HashMap<ItemId, Entity<ApiState>>,
+    pub(super) kept: HashMap<ItemId, Entity<ApiState>>,
     /// F7: the open tabs shown in a window of their own, whose editor is
     /// that window's alone.
     apart: HashSet<ItemId>,
@@ -336,17 +338,16 @@ pub struct WorkspaceState {
     /// offers (M6): `None` for one with no JSON answer. Kept until the API
     /// answers again.
     answers: HashMap<ItemId, Option<Arc<serde_json::Value>>>,
-    /// M2: session-level runtime variables extracted from responses in this
-    /// project (never persisted, never synced; re-derived on open from latest
-    /// responses of APIs that define extractions).
-    extracted: Vec<ExtractedValue>,
-    /// Monotonic counter so an older background hydration cannot clobber a
-    /// newer manual send or clear.
-    extracted_gen: u64,
-    /// Whether initial hydration has been triggered for the loaded project.
-    extracted_hydrated: bool,
+    /// A5 / ADR 0003: persisted session-level runtime variables for this
+    /// project and reader (extractions + scripts). Never synced or backed up.
+    pub(super) runtime: RuntimeValues,
+    /// In-memory attribution of keys currently inside `runtime`.
+    pub(super) runtime_sources: HashMap<String, RuntimeSource>,
+    /// Monotonic counter preventing stale background runtime loads from
+    /// overwriting newer writes in the current session.
+    pub(super) runtime_gen: u64,
     /// R7: producer APIs currently being sent from a missing-extraction banner.
-    sending_producers: HashMap<ItemId, Task<()>>,
+    pub(super) sending_producers: HashMap<ItemId, Task<()>>,
     /// GraphQL endpoints' schemas, by the URI as the APIs write it: asked
     /// for by one API, offered to every API sent there, until the project
     /// is left.
@@ -512,9 +513,9 @@ impl WorkspaceState {
             custom: Vec::new(),
             named: Vec::new(),
             answers: HashMap::new(),
-            extracted: Vec::new(),
-            extracted_gen: 0,
-            extracted_hydrated: false,
+            runtime: RuntimeValues::default(),
+            runtime_sources: HashMap::new(),
+            runtime_gen: 0,
             sending_producers: HashMap::new(),
             schemas: HashMap::new(),
             grpc: HashMap::new(),
@@ -1716,14 +1717,19 @@ impl WorkspaceState {
         };
         let own = api_variables.unwrap_or(&stored_own);
         let extracted_named: Vec<(String, String, String)> = self
-            .extracted
+            .runtime
+            .0
             .iter()
-            .map(|entry| {
-                (
-                    entry.name.clone(),
-                    entry.value.clone(),
-                    self.api_display_name(&entry.api),
-                )
+            .map(|(name, value)| {
+                let api_name = match self.runtime_sources.get(name) {
+                    Some(RuntimeSource::Extracted(id)) => self.api_display_name(id),
+                    Some(RuntimeSource::Script) => String::new(),
+                    None => self
+                        .extraction_producer_for(name)
+                        .map(|id| self.api_display_name(&id))
+                        .unwrap_or_default(),
+                };
+                (name.clone(), value.clone(), api_name)
             })
             .collect();
         let extracted_preview: Vec<template_hints::ExtractedPreview<'_>> = extracted_named
@@ -1811,8 +1817,7 @@ impl WorkspaceState {
     }
 
     /// A3: a run sent `apis`: their last answers are new, and those open
-    /// read their history again. M2: re-extract session runtime values from the
-    /// sent APIs that define extractions.
+    /// read their history again.
     pub fn ran(&mut self, apis: &[ItemId], cx: &mut Context<Self>) {
         for api in apis {
             self.answers.remove(api);
@@ -1820,20 +1825,6 @@ impl WorkspaceState {
                 state.update(cx, |state, cx| state.reload_history(cx));
             }
         }
-        self.hydrate_extractions(Some(apis.to_vec()), false, cx);
-    }
-
-    /// M2: session-level runtime variables currently active in this project.
-    pub fn extracted_values(&self) -> &[ExtractedValue] {
-        &self.extracted
-    }
-
-    /// M2: runtime variables as `(name, value)` pairs for `Sender::runtime`.
-    pub fn runtime_values(&self) -> cyberapi_core::run::Values {
-        self.extracted
-            .iter()
-            .map(|entry| (entry.name.clone(), entry.value.clone()))
-            .collect()
     }
 
     /// M2 / R7: human-readable API name (including scratch tabs).
@@ -1851,63 +1842,6 @@ impl WorkspaceState {
                     .map(|scratch| scratch.name.clone())
             })
             .unwrap_or_else(|| id.as_str().to_string())
-    }
-
-    /// M2: records extracted values produced by `api`, overriding any prior
-    /// values of the same variable names.
-    pub fn record_extractions(&mut self, api: &ItemId, values: Vec<(String, String)>, cx: &mut Context<Self>) {
-        if values.is_empty() {
-            return;
-        }
-        self.extracted_gen += 1;
-        for (name, value) in values {
-            self.extracted.retain(|entry| entry.name != name);
-            self.extracted.push(ExtractedValue {
-                name,
-                value,
-                api: api.clone(),
-            });
-        }
-        cx.notify();
-    }
-
-    /// M2: replaces all session extracted entries owned by `api` with `values`
-    /// (for instance when the reader toggles or edits an extraction row).
-    pub fn replace_api_extractions(&mut self, api: &ItemId, values: Vec<(String, String)>, cx: &mut Context<Self>) {
-        let mut next = self.extracted.clone();
-        next.retain(|entry| &entry.api != api);
-        for (name, value) in values {
-            next.retain(|entry| entry.name != name);
-            next.push(ExtractedValue {
-                name,
-                value,
-                api: api.clone(),
-            });
-        }
-        if next != self.extracted {
-            self.extracted = next;
-            self.extracted_gen += 1;
-            cx.notify();
-        }
-    }
-
-    /// M2: removes all session extracted entries produced by `api`.
-    pub fn clear_api_extractions(&mut self, api: &ItemId, cx: &mut Context<Self>) {
-        let before = self.extracted.len();
-        self.extracted.retain(|entry| &entry.api != api);
-        if self.extracted.len() != before {
-            self.extracted_gen += 1;
-            cx.notify();
-        }
-    }
-
-    /// M2: clears all session extracted variables in this project.
-    pub fn clear_extracted(&mut self, cx: &mut Context<Self>) {
-        self.extracted_gen += 1;
-        if !self.extracted.is_empty() {
-            self.extracted.clear();
-            cx.notify();
-        }
     }
 
     /// R7: whether `api` is currently being sent either via the banner or its tab.
@@ -1974,158 +1908,6 @@ impl WorkspaceState {
             })
     }
 
-    /// R7: sends `producer_id` in `environment` to refresh session extractions,
-    /// without changing the current selection.
-    pub fn send_producer(
-        &mut self,
-        producer_id: ItemId,
-        answers: Answers,
-        environment: Option<Environment>,
-        cx: &mut Context<Self>,
-    ) -> Task<ProducerSendResult> {
-        if self.sending_producers.contains_key(&producer_id) {
-            return Task::ready(ProducerSendResult::Missing);
-        }
-        let Some(request) = self.producer_request(&producer_id, cx) else {
-            return Task::ready(ProducerSendResult::Missing);
-        };
-        let mut sender = self.run_sender(cx);
-        sender.inherited = self.inherited(&producer_id);
-        sender.environment = environment;
-        let collection = self.collection.id.clone();
-        let id = producer_id.clone();
-        let call_request = request.clone();
-        let (done_tx, done_rx) = futures::channel::oneshot::channel();
-        let task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(cyberapi_service::send(
-                    sender,
-                    collection,
-                    id.clone(),
-                    call_request,
-                    answers,
-                ))
-                .await;
-            let outcome = match this.update(cx, |this, cx| {
-                this.sending_producers.remove(&id);
-                match result {
-                    Ok(response) => {
-                        this.forget_answer(&id);
-                        let extracted = assertions::extract_all(&request.extractions, &response);
-                        let names: Vec<String> = extracted.iter().map(|(name, _)| name.clone()).collect();
-                        this.record_extractions(&id, extracted, cx);
-                        if let Some(open) = this.kept.get(&id) {
-                            open.update(cx, |api, cx| api.reload_history(cx));
-                        }
-                        cx.notify();
-                        ProducerSendResult::Answered {
-                            status: response.status,
-                            error: response.error,
-                            extracted: names,
-                        }
-                    }
-                    Err(failure) => {
-                        cx.notify();
-                        ProducerSendResult::Failed(failure)
-                    }
-                }
-            }) {
-                Ok(outcome) => outcome,
-                Err(_) => ProducerSendResult::Missing,
-            };
-            let _ = done_tx.send(outcome);
-        });
-        self.sending_producers.insert(producer_id, task);
-        cx.notify();
-        cx.foreground_executor()
-            .spawn(async move { done_rx.await.unwrap_or(ProducerSendResult::Missing) })
-    }
-
-    /// M2: hydrates session extracted runtime variables from the latest saved
-    /// responses of APIs that define enabled extractions.
-    fn hydrate_extractions(&mut self, only: Option<Vec<ItemId>>, replace_all: bool, cx: &mut Context<Self>) {
-        let mut extractor_ids: Vec<ItemId> = Vec::new();
-        let mut order: HashMap<ItemId, usize> = HashMap::new();
-        for (idx, api) in self.data.apis.iter().enumerate() {
-            if only.as_ref().is_some_and(|list| !list.contains(&api.id)) {
-                continue;
-            }
-            let extractions = if let Some(open) = self.kept.get(&api.id) {
-                open.read(cx).request().extractions.clone()
-            } else {
-                api.request.extractions.clone()
-            };
-            if !enabled_extraction_names(&extractions).is_empty() {
-                order.insert(api.id.clone(), idx);
-                extractor_ids.push(api.id.clone());
-            }
-        }
-        if extractor_ids.is_empty() {
-            if replace_all && !self.extracted.is_empty() {
-                self.extracted.clear();
-                self.extracted_gen += 1;
-                cx.notify();
-            }
-            return;
-        }
-        if replace_all {
-            self.extracted_gen += 1;
-        }
-        let generation = self.extracted_gen;
-        let call = self
-            .sender
-            .storage
-            .history()
-            .latest(self.collection.id.clone(), extractor_ids);
-        run_store(cx, call, move |this, result, cx| {
-            let Ok(mut responses) = result else {
-                return;
-            };
-            // Process older responses first so newer sends override earlier ones.
-            responses.sort_by_key(|response| {
-                (
-                    response.created_at,
-                    order.get(&response.api).copied().unwrap_or(usize::MAX),
-                )
-            });
-            let mut pairs: Vec<(ItemId, String, String)> = Vec::new();
-            for response in &responses {
-                let extractions = if let Some(open) = this.kept.get(&response.api) {
-                    open.read(cx).request().extractions.clone()
-                } else if let Some(api) = this.data.apis.iter().find(|api| api.id == response.api) {
-                    api.request.extractions.clone()
-                } else {
-                    continue;
-                };
-                for (name, value) in assertions::extract_all(&extractions, response) {
-                    pairs.retain(|(_, existing, _)| existing != &name);
-                    pairs.push((response.api.clone(), name, value));
-                }
-            }
-            if replace_all {
-                if this.extracted_gen == generation {
-                    this.extracted = pairs
-                        .into_iter()
-                        .map(|(api, name, value)| ExtractedValue { name, value, api })
-                        .collect();
-                } else {
-                    for (api, name, value) in pairs {
-                        if !this.extracted.iter().any(|entry| entry.name == name) {
-                            this.extracted.push(ExtractedValue { name, value, api });
-                        }
-                    }
-                }
-            } else {
-                for (api, name, value) in pairs {
-                    this.extracted.retain(|entry| entry.name != name);
-                    this.extracted.push(ExtractedValue { name, value, api });
-                }
-                this.extracted_gen += 1;
-            }
-            cx.notify();
-        });
-    }
-
     /// The schema of the GraphQL endpoint at `uri`, if an API asked for it.
     pub fn schema(&self, uri: &str) -> Option<Arc<Schema>> {
         self.schemas.get(uri.trim()).cloned()
@@ -2150,6 +1932,7 @@ impl WorkspaceState {
     /// Reads the variables kept here again: the project changed.
     fn refresh_kept_variables(&mut self, cx: &mut Context<Self>) {
         self.refresh_secrets(cx);
+        self.refresh_runtime_values(cx);
         self.refresh_environments(cx);
         self.refresh_variables(VariableCategory::Environment, cx);
         self.refresh_variables(VariableCategory::GlobalRequestHeader, cx);
@@ -3155,12 +2938,6 @@ impl WorkspaceState {
             self.start_again(id, cx);
         }
         self.set_data(next, cx);
-        self.extracted
-            .retain(|entry| self.data.apis.iter().any(|api| api.id == entry.api));
-        if !self.extracted_hydrated || forget {
-            self.extracted_hydrated = true;
-            self.hydrate_extractions(None, true, cx);
-        }
         for id in refetch {
             self.fetch_body(id, cx);
         }
@@ -3738,6 +3515,12 @@ impl WorkspaceState {
         }
         let source = source_of(bundle.source, &parent);
         self.import_settings(bundle.auth, bundle.environments, source, cx);
+        self.apply_imported_scripts(
+            parent.as_ref(),
+            &bundle.pre_request_script,
+            &bundle.post_response_script,
+            cx,
+        );
         let lost = Arc::new(bundle.lost);
         let call = self
             .sender
@@ -3853,6 +3636,12 @@ impl WorkspaceState {
         let lost = Arc::new(bundle.lost);
         let source = source_of(bundle.source, &parent);
         self.import_settings(bundle.auth, bundle.environments, source, cx);
+        self.apply_imported_scripts(
+            parent.as_ref(),
+            &bundle.pre_request_script,
+            &bundle.post_response_script,
+            cx,
+        );
         let (apis, folders) = merge.added();
         let changed = merge.changed();
         let again = Some((changed, merge.matched.saturating_sub(changed)));
@@ -4362,6 +4151,7 @@ impl WorkspaceState {
                 targets.push_back(None);
             } else if let Some(bundle) = self.cached_bundles.get(url).cloned() {
                 self.import_settings(bundle.auth, bundle.environments, None, cx);
+                self.apply_imported_scripts(None, &bundle.pre_request_script, &bundle.post_response_script, cx);
             }
         }
         for folder in folders {
@@ -4434,6 +4224,12 @@ impl WorkspaceState {
         if folder.is_none() {
             self.import_settings(bundle.auth.clone(), bundle.environments.clone(), None, cx);
         }
+        self.apply_imported_scripts(
+            folder.as_ref(),
+            &bundle.pre_request_script,
+            &bundle.post_response_script,
+            cx,
+        );
         let known: Vec<&str> = self.environment.iter().map(|variable| variable.name.as_str()).collect();
         let environment: Vec<(String, String)> = bundle
             .environment
@@ -4997,7 +4793,7 @@ impl WorkspaceState {
                 this.apart.retain(|id| !gone(id));
                 this.prefs.pinned.retain(|id| !gone(id));
                 this.prefs.expanded.retain(|id| !gone(id));
-                this.extracted.retain(|entry| !gone(&entry.api));
+                this.prune_deleted_extractions(gone, cx);
                 this.sync_api(cx);
                 this.save_prefs(cx);
                 cx.notify();
@@ -5490,6 +5286,7 @@ mod tests {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: CookieScope::Shared,
+            scripts: Default::default(),
         }
     }
 
@@ -6168,7 +5965,7 @@ mod tests {
 
         let with_lost = cyberapi_core::import::parse(
             r#"{"info": {"name": "Shop"}, "item": [
-                {"name": "ping", "event": [{"listen": "test", "script": {"exec": ["pm.test('ok', () => {});"]}}],
+                {"name": "ping", "event": [{"listen": "test", "script": {"exec": ["pm.sendRequest('https://other.test');"]}}],
                  "request": {"method": "GET", "url": "https://a.test/ping?x={{$customUnknown}}"}}
             ]}"#,
         )

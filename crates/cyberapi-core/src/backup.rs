@@ -422,6 +422,7 @@ mod tests {
                         ..Default::default()
                     }],
                     source: Some("https://api.test/users.yaml".into()),
+                    ..Default::default()
                 },
                 created_at: at(),
                 updated_at: at(),
@@ -481,6 +482,7 @@ mod tests {
                         .collect(),
                     // The online page can be opened without signing in.
                     public_docs: true,
+                    ..Default::default()
                 },
             )],
         }

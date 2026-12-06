@@ -9,7 +9,7 @@ use cyberapi_core::monitor::{
     browser_oauth_skip_reason, format_monitor_alert, should_notify,
 };
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
-use cyberapi_core::run::{self, RunOptions, Values};
+use cyberapi_core::run::{self, RunOptions};
 use cyberapi_core::run_record::{
     RunRecord, RunStepRecord, RunTrigger, StepInput, StepStatus, sanitize_text, step_from_result,
 };
@@ -271,6 +271,7 @@ async fn run_claimed(
         secrets: secrets.clone(),
         runtime: Vec::new(),
         cookie_scope: CookieScope::Shared,
+        scripts: Default::default(),
     };
 
     let options = RunOptions {
@@ -355,7 +356,7 @@ async fn execute_steps(
     options: RunOptions,
 ) -> Vec<RunStepRecord> {
     let mut out = Vec::with_capacity(planned.len());
-    let mut values = Values::new();
+    let mut runtime = cyberapi_core::script::RuntimeValues::default();
     let mut first_send = true;
     let delay = options.delay();
     let sleep: SleepFn = Arc::new(|dur| Box::pin(tokio::time::sleep(dur)));
@@ -397,6 +398,7 @@ async fn execute_steps(
         });
         let step = RunStep {
             api: api.id.clone(),
+            name: api.name.clone(),
             request: api.request.clone(),
             inherited: inherit::inherited(tree_data, &api.id),
         };
@@ -405,11 +407,13 @@ async fn execute_steps(
             retries: options.retries,
             bail: false,
         };
+        let mut step_sender = sender.clone();
+        step_sender.runtime = runtime.to_pairs();
         run_with_options(
-            sender.clone(),
+            step_sender,
             collection.clone(),
             vec![step],
-            vec![values.clone()],
+            Vec::new(),
             Answers::default(),
             step_opts,
             sleep.clone(),
@@ -420,11 +424,9 @@ async fn execute_steps(
         let Some(result) = captured.lock().ok().and_then(|mut g| g.take()) else {
             continue;
         };
-        for (name, value) in &result.extracted {
-            run::set(&mut values, name, value.clone());
-        }
+        runtime = result.runtime.clone();
         let step_rec = step_from_result(StepInput {
-            pass: 0,
+            pass: result.pass,
             api: api.id.clone(),
             place: &place,
             fallback_method: api.request.method,
@@ -433,6 +435,7 @@ async fn execute_steps(
             response: &result.response,
             outcomes: &result.outcomes,
             assertions: &api.request.assertions,
+            script_tests: &result.script_tests,
             secrets,
         });
         let failed = step_rec.outcome == StepStatus::Failed;

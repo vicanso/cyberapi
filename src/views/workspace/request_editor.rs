@@ -86,6 +86,8 @@ pub struct RequestEditor {
     settings: Entity<super::request_settings::RequestSettingsView>,
     /// A1: what its answers are checked against.
     assertions: Entity<super::assertions_editor::AssertionsEditor>,
+    /// A5: pre-request / post-response JavaScript editor.
+    scripts: Entity<super::scripts_editor::ScriptsEditor>,
     /// F3.
     docs: Entity<super::docs_editor::DocsEditor>,
     /// The response whose GraphQL errors the query marks, and the query it
@@ -426,6 +428,10 @@ impl RequestEditor {
             let api = api.clone();
             cx.new(|cx| super::assertions_editor::AssertionsEditor::new(api, window, cx))
         };
+        let scripts = {
+            let (workspace, api) = (workspace.clone(), api.clone());
+            cx.new(|cx| super::scripts_editor::ScriptsEditor::new(workspace, api, window, cx))
+        };
         let docs = {
             let api = api.clone();
             cx.new(|cx| super::docs_editor::DocsEditor::new(api, window, cx))
@@ -610,6 +616,7 @@ impl RequestEditor {
             headers,
             auth,
             assertions,
+            scripts,
             docs,
             ticker: None,
             json_problem: None,
@@ -1168,6 +1175,10 @@ impl RequestEditor {
             let api = self.api.clone();
             cx.new(|cx| super::assertions_editor::AssertionsEditor::new(api, window, cx))
         };
+        self.scripts = {
+            let (workspace, api) = (self.workspace.clone(), self.api.clone());
+            cx.new(|cx| super::scripts_editor::ScriptsEditor::new(workspace, api, window, cx))
+        };
         self.docs = {
             let api = self.api.clone();
             cx.new(|cx| super::docs_editor::DocsEditor::new(api, window, cx))
@@ -1233,6 +1244,7 @@ impl RequestEditor {
             _ => Some(self.body.read(cx).value().to_string()),
         };
         let form = (content_type.is_key_value() && method != HttpMethod::Grpc).then(|| self.form.read(cx).list(cx));
+        let (pre_script, post_script) = self.scripts.read(cx).values(cx);
         self.api.update(cx, |api, cx| {
             if let Some(query) = query {
                 api.set_query(query, cx);
@@ -1246,6 +1258,8 @@ impl RequestEditor {
                 (_, Some(form)) => api.set_form(form, cx),
                 _ => {}
             }
+            api.set_pre_request_script(pre_script, cx);
+            api.set_post_response_script(post_script, cx);
         });
     }
 
@@ -2240,6 +2254,12 @@ impl RequestEditor {
                 RequestTab::Headers => (t!("editor.headers"), count(&request.headers)),
                 // #66 / #85: one when it signs in itself and has credentials filled in.
                 RequestTab::Auth => (t!("editor.auth"), usize::from(request.auth.has_credentials())),
+                // A5: count non-empty pre/post scripts on this request.
+                RequestTab::Scripts => (
+                    t!("editor.scripts"),
+                    usize::from(!request.pre_request_script.trim().is_empty())
+                        + usize::from(!request.post_response_script.trim().is_empty()),
+                ),
                 // A1 / #80: how many are on and have their expected value filled in.
                 RequestTab::Assertions => (
                     t!("editor.assertions"),
@@ -3289,6 +3309,7 @@ impl Render for RequestEditor {
                 .child(self.headers.clone())
                 .into_any_element(),
             RequestTab::Settings => self.settings.clone().into_any_element(),
+            RequestTab::Scripts => self.scripts.clone().into_any_element(),
             RequestTab::Assertions => self.assertions.clone().into_any_element(),
             RequestTab::Docs => self.docs.clone().into_any_element(),
             RequestTab::Auth => div()
@@ -3395,6 +3416,7 @@ mod tests {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: Default::default(),
+            scripts: Default::default(),
         };
         let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
         cx.run_until_parked();

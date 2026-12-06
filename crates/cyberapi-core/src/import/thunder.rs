@@ -7,6 +7,7 @@
 //! Inline scripts and unsupported test rules are reported via [`lost`].
 
 use super::lost::{self, Lost, ScriptPhase};
+use super::script;
 use super::{ImportBundle, ImportEnvironment, ImportItem, api, content_type_of, guess_content_type, kv};
 use crate::assertions::{self, Assertion, Extraction, Op, Subject};
 use crate::auth::{Auth, KeyPlace};
@@ -202,6 +203,8 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
 
 fn parse_single(collection: &Value, lost: &mut Vec<Lost>) -> ImportBundle {
     let (settings, mut items, environment) = parse_collection(collection, "", lost);
+    let mut settings_pre = settings.pre_request_script;
+    let mut settings_post = settings.post_response_script;
     if !settings.headers.is_empty() {
         let name = col_name(collection)
             .map(str::trim)
@@ -214,6 +217,8 @@ fn parse_single(collection: &Value, lost: &mut Vec<Lost>) -> ImportBundle {
             settings: FolderSettings {
                 auth: Auth::Inherit,
                 headers: settings.headers,
+                pre_request_script: std::mem::take(&mut settings_pre),
+                post_response_script: std::mem::take(&mut settings_post),
                 ..Default::default()
             },
         }];
@@ -222,6 +227,8 @@ fn parse_single(collection: &Value, lost: &mut Vec<Lost>) -> ImportBundle {
         items,
         environment,
         auth: settings.auth,
+        pre_request_script: settings_pre,
+        post_response_script: settings_post,
         lost: std::mem::take(lost),
         ..Default::default()
     }
@@ -275,15 +282,24 @@ fn folder_settings(folder_val: &Value, target: &str, lost: &mut Vec<Lost>) -> (F
         .unwrap_or_default()
         .to_string();
 
+    let mut folder_pre = String::new();
+    let mut folder_post = String::new();
     if let Some(settings_obj) = settings_val {
-        collect_script_blocks(settings_obj, target, lost);
+        collect_script_blocks(settings_obj, &mut folder_pre, &mut folder_post, target, lost);
         if let Some(tests_val) = settings_obj.get("tests") {
             let mut dummy_assertions = Vec::new();
             let mut dummy_extractions = Vec::new();
-            parse_tests(tests_val, target, &mut dummy_assertions, &mut dummy_extractions, lost);
+            parse_tests(
+                tests_val,
+                target,
+                &mut folder_post,
+                &mut dummy_assertions,
+                &mut dummy_extractions,
+                lost,
+            );
         }
     }
-    collect_script_blocks(folder_val, target, lost);
+    collect_script_blocks(folder_val, &mut folder_pre, &mut folder_post, target, lost);
 
     let base_url = extract_base_url(folder_val);
     let own_base = (!base_url.is_empty()).then_some(base_url);
@@ -294,6 +310,8 @@ fn folder_settings(folder_val: &Value, target: &str, lost: &mut Vec<Lost>) -> (F
             description,
             variables: Vec::new(),
             source: None,
+            pre_request_script: folder_pre,
+            post_response_script: folder_post,
         },
         own_base,
     )
@@ -315,21 +333,24 @@ fn parse_collection(
             .and_then(|s| s.get("headers"))
             .or_else(|| collection.get("headers")),
     );
+    let mut root_pre = String::new();
+    let mut root_post = String::new();
     if let Some(settings_obj) = col_settings_val {
-        collect_script_blocks(settings_obj, root_prefix, lost);
+        collect_script_blocks(settings_obj, &mut root_pre, &mut root_post, root_prefix, lost);
         if let Some(tests_val) = settings_obj.get("tests") {
             let mut dummy_assertions = Vec::new();
             let mut dummy_extractions = Vec::new();
             parse_tests(
                 tests_val,
                 root_prefix,
+                &mut root_post,
                 &mut dummy_assertions,
                 &mut dummy_extractions,
                 lost,
             );
         }
     }
-    collect_script_blocks(collection, root_prefix, lost);
+    collect_script_blocks(collection, &mut root_pre, &mut root_post, root_prefix, lost);
 
     let root_base_url = extract_base_url(collection);
 
@@ -488,6 +509,8 @@ fn parse_collection(
             description: String::new(),
             variables: Vec::new(),
             source: None,
+            pre_request_script: root_pre,
+            post_response_script: root_post,
         },
         items,
         collection_env,
@@ -676,9 +699,22 @@ fn request(value: &Value, prefix: &str, base_url: &str, lost: &mut Vec<Lost>) ->
         built.auth = own_auth;
     }
 
-    collect_script_blocks(value, &target, lost);
+    collect_script_blocks(
+        value,
+        &mut built.pre_request_script,
+        &mut built.post_response_script,
+        &target,
+        lost,
+    );
     if let Some(tests_val) = value.get("tests") {
-        parse_tests(tests_val, &target, &mut built.assertions, &mut built.extractions, lost);
+        parse_tests(
+            tests_val,
+            &target,
+            &mut built.post_response_script,
+            &mut built.assertions,
+            &mut built.extractions,
+            lost,
+        );
     }
 
     ImportItem::Api {
@@ -857,15 +893,22 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
     })
 }
 
-fn collect_script_value(value: &Value, target: &str, phase: ScriptPhase, lost: &mut Vec<Lost>) {
+fn collect_script_value(
+    value: &Value,
+    pre: &mut String,
+    post: &mut String,
+    target: &str,
+    phase: ScriptPhase,
+    lost: &mut Vec<Lost>,
+) {
     match value {
-        Value::String(script) => lost::push_script(lost, target, phase, script),
+        Value::String(src) => script::apply_container_script(pre, post, lost, target, phase, src),
         Value::Object(map) => {
-            if let Some(script) = map.get("script").and_then(Value::as_str) {
-                lost::push_script(lost, target, phase, script);
+            if let Some(src) = map.get("script").and_then(Value::as_str) {
+                script::apply_container_script(pre, post, lost, target, phase, src);
             }
             if let Some(inline) = map.get("inlineScripts") {
-                collect_inline_scripts(inline, target, phase, lost);
+                collect_inline_scripts(inline, pre, post, target, phase, lost);
             }
             if let Some(run_reqs) = map.get("runRequests").and_then(Value::as_array)
                 && !run_reqs.is_empty()
@@ -876,14 +919,21 @@ fn collect_script_value(value: &Value, target: &str, phase: ScriptPhase, lost: &
         }
         Value::Array(items) => {
             for item in items {
-                collect_script_value(item, target, phase, lost);
+                collect_script_value(item, pre, post, target, phase, lost);
             }
         }
         _ => {}
     }
 }
 
-fn collect_inline_scripts(value: &Value, target: &str, phase: ScriptPhase, lost: &mut Vec<Lost>) {
+fn collect_inline_scripts(
+    value: &Value,
+    pre: &mut String,
+    post: &mut String,
+    target: &str,
+    phase: ScriptPhase,
+    lost: &mut Vec<Lost>,
+) {
     let Some(items) = value.as_array() else {
         return;
     };
@@ -892,11 +942,11 @@ fn collect_inline_scripts(value: &Value, target: &str, phase: ScriptPhase, lost:
             continue;
         }
         match item {
-            Value::String(script) => lost::push_script(lost, target, phase, script),
+            Value::String(src) => script::apply_container_script(pre, post, lost, target, phase, src),
             Value::Object(_) => {
-                let script = text(item, "script");
-                if !script.trim().is_empty() {
-                    lost::push_script(lost, target, phase, script);
+                let src = text(item, "script");
+                if !src.trim().is_empty() {
+                    script::apply_container_script(pre, post, lost, target, phase, src);
                 } else if let Some(val) = item.get("value").and_then(Value::as_str) {
                     lost::push_script(lost, target, phase, val);
                 } else if let Ok(json_text) = serde_json::to_string(item) {
@@ -908,14 +958,14 @@ fn collect_inline_scripts(value: &Value, target: &str, phase: ScriptPhase, lost:
     }
 }
 
-fn collect_script_blocks(container: &Value, target: &str, lost: &mut Vec<Lost>) {
+fn collect_script_blocks(container: &Value, pre: &mut String, post: &mut String, target: &str, lost: &mut Vec<Lost>) {
     for key in ["preReq", "preRequestScript"] {
         if let Some(val) = container.get(key) {
-            collect_script_value(val, target, ScriptPhase::PreRequest, lost);
+            collect_script_value(val, pre, post, target, ScriptPhase::PreRequest, lost);
         }
     }
     if let Some(val) = container.get("postReq") {
-        collect_script_value(val, target, ScriptPhase::PostResponse, lost);
+        collect_script_value(val, pre, post, target, ScriptPhase::PostResponse, lost);
     }
 }
 
@@ -999,13 +1049,17 @@ fn extract_source(raw: &str) -> Option<(Subject, String)> {
 fn parse_tests(
     value: &Value,
     target: &str,
+    post: &mut String,
     out_assertions: &mut Vec<Assertion>,
     out_extractions: &mut Vec<Extraction>,
     lost: &mut Vec<Lost>,
 ) {
+    let mut dummy_pre = String::new();
     match value {
-        Value::String(script) => lost::push_script(lost, target, ScriptPhase::Test, script),
-        Value::Object(_) => collect_script_value(value, target, ScriptPhase::Test, lost),
+        Value::String(src) => {
+            script::apply_container_script(&mut dummy_pre, post, lost, target, ScriptPhase::Test, src)
+        }
+        Value::Object(_) => collect_script_value(value, &mut dummy_pre, post, target, ScriptPhase::Test, lost),
         Value::Array(rows) => {
             for row in rows {
                 if is_disabled(row) {
@@ -1552,7 +1606,9 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(bundle.lost.len(), 4);
+        assert_eq!(request.pre_request_script, "console.log('pre');");
+        assert_eq!(request.post_response_script, "console.log('post');");
+        assert_eq!(bundle.lost.len(), 2);
         assert_eq!(bundle.lost[0].target, "");
         assert_eq!(bundle.lost[1].target, "Login");
     }

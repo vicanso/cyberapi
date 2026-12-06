@@ -76,7 +76,7 @@ fn variables_of(value: Option<&Value>) -> Vec<(String, String)> {
         .collect()
 }
 
-fn collect_scripts(value: &Value, target: &str, lost: &mut Vec<Lost>) {
+fn collect_scripts(value: &Value, pre: &mut String, post: &mut String, target: &str, lost: &mut Vec<Lost>) {
     for script_entry in list(value.pointer("/runtime/scripts")) {
         let phase = match text(script_entry, "type") {
             "before-request" | "pre-request" => ScriptPhase::PreRequest,
@@ -84,7 +84,7 @@ fn collect_scripts(value: &Value, target: &str, lost: &mut Vec<Lost>) {
             "tests" | "test" => ScriptPhase::Test,
             _ => ScriptPhase::Other,
         };
-        lost::push_script(lost, target, phase, text(script_entry, "code"));
+        script::apply_container_script(pre, post, lost, target, phase, text(script_entry, "code"));
     }
 }
 
@@ -311,11 +311,18 @@ fn items(value: Option<&Value>, prefix: &str, lost: &mut Vec<Lost>) -> Vec<Impor
                     .trim()
                     .to_string();
                 let target = lost::join_path(prefix, &name);
-                collect_scripts(item, &target, lost);
+                let mut folder_settings = settings(item, &target, lost);
+                collect_scripts(
+                    item,
+                    &mut folder_settings.pre_request_script,
+                    &mut folder_settings.post_response_script,
+                    &target,
+                    lost,
+                );
                 Some(ImportItem::Folder {
                     name,
                     children: self::items(item.get("items"), &target, lost),
-                    settings: settings(item, &target, lost),
+                    settings: folder_settings,
                 })
             }
             "http" | "graphql" | "" => request(item, prefix, lost),
@@ -333,7 +340,9 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
             ..Default::default()
         };
     }
-    collect_scripts(json, "", &mut lost);
+    let mut root_pre = String::new();
+    let mut root_post = String::new();
+    collect_scripts(json, &mut root_pre, &mut root_post, "", &mut lost);
     let own = settings(json, "", &mut lost);
     let mut items = items(json.get("items"), "", &mut lost);
     if !own.headers.is_empty() {
@@ -353,6 +362,8 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
         items,
         environment: variables_of(json.pointer("/request/variables")),
         auth: own.auth,
+        pre_request_script: root_pre,
+        post_response_script: root_post,
         environments: list(json.pointer("/config/environments"))
             .iter()
             .map(|environment| ImportEnvironment {
@@ -602,7 +613,7 @@ http:
 
     #[test]
     fn runtime_scripts_and_unsupported_auth_or_body_are_reported() {
-        use super::super::{LostKind, ScriptPhase};
+        use super::super::LostKind;
         let doc = r#"
 opencollection: 1.0.0
 info:
@@ -628,23 +639,14 @@ items:
           code: test('ok', () => {})
 "#;
         let bundle = super::super::parse(doc).expect("parsed");
+        assert_eq!(bundle.pre_request_script, "console.log('root')");
+        let ImportItem::Api { request: up, .. } = &bundle.items[0] else {
+            panic!("upload");
+        };
+        assert_eq!(up.post_response_script, "test('ok', () => {})");
         assert_eq!(
             bundle.lost,
             vec![
-                Lost {
-                    target: String::new(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PreRequest,
-                        source: "console.log('root')".into(),
-                    },
-                },
-                Lost {
-                    target: "Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::Test,
-                        source: "test('ok', () => {})".into(),
-                    },
-                },
                 Lost {
                     target: "Upload".into(),
                     kind: LostKind::Body { kind: "custom".into() },

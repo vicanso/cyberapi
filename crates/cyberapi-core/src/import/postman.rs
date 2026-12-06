@@ -52,9 +52,9 @@ fn as_text(value: Option<&Value>) -> String {
     }
 }
 
-fn collect_events(value: &Value, target: &str, lost: &mut Vec<Lost>) {
+fn collect_events(value: &Value, pre: &mut String, post: &mut String, target: &str, lost: &mut Vec<Lost>) {
     for (phase, source) in event_sources(value) {
-        lost::push_script(lost, target, phase, &source);
+        script::apply_container_script(pre, post, lost, target, phase, &source);
     }
 }
 
@@ -251,7 +251,9 @@ fn item(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> Option<ImportItem>
     let name = text(value, "name");
     let Some(request) = value.get("request") else {
         let target = lost::join_path(prefix, name);
-        collect_events(value, &target, lost);
+        let mut folder_pre = String::new();
+        let mut folder_post = String::new();
+        collect_events(value, &mut folder_pre, &mut folder_post, &target, lost);
         let folder_auth = value
             .get("auth")
             .and_then(|value| auth(value, &target, lost))
@@ -270,6 +272,8 @@ fn item(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> Option<ImportItem>
                 description: description(value.get("description")),
                 // D5.
                 variables: pairs(value.get("variable"), "key"),
+                pre_request_script: folder_pre,
+                post_response_script: folder_post,
                 ..Default::default()
             },
         });
@@ -432,7 +436,9 @@ fn example(response: &Value) -> Option<Example> {
 
 pub(super) fn parse(json: &Value) -> ImportBundle {
     let mut lost = Vec::new();
-    collect_events(json, "", &mut lost);
+    let mut root_pre = String::new();
+    let mut root_post = String::new();
+    collect_events(json, &mut root_pre, &mut root_post, "", &mut lost);
     let root_auth = json
         .get("auth")
         .and_then(|value| auth(value, "", &mut lost))
@@ -455,6 +461,8 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
             })
             .unwrap_or_default(),
         auth: root_auth,
+        pre_request_script: root_pre,
+        post_response_script: root_post,
         lost,
         ..Default::default()
     }
@@ -657,7 +665,7 @@ mod tests {
 
     #[test]
     fn scripts_unsupported_auth_and_file_body_are_reported() {
-        use super::super::{LostKind, ScriptPhase};
+        use super::super::LostKind;
         let doc = r#"{
             "info": {"name": "Shop"},
             "event": [
@@ -688,39 +696,25 @@ mod tests {
             }]
         }"#;
         let bundle = super::super::parse(doc).expect("parsed");
-        let ImportItem::Folder { children, .. } = &bundle.items[0] else {
+        let ImportItem::Folder {
+            settings: folder_settings,
+            children,
+            ..
+        } = &bundle.items[0]
+        else {
             panic!("folder");
         };
         let ImportItem::Api { request: upload, .. } = &children[0] else {
             panic!("upload");
         };
+        assert_eq!(bundle.pre_request_script, "console.log('root')");
+        assert_eq!(folder_settings.pre_request_script, "folderPre()");
         assert_eq!(upload.content_type, ContentType::Binary);
         assert_eq!(upload.body, "file:///tmp/a.bin");
-        assert!(upload.description.contains("pm.test('ok', () => {});"));
+        assert_eq!(upload.post_response_script, "pm.test('ok', () => {});");
         assert_eq!(
             bundle.lost,
             vec![
-                Lost {
-                    target: String::new(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PreRequest,
-                        source: "console.log('root')".into(),
-                    },
-                },
-                Lost {
-                    target: "Auth".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::PreRequest,
-                        source: "folderPre()".into(),
-                    },
-                },
-                Lost {
-                    target: "Auth / Upload".into(),
-                    kind: LostKind::Script {
-                        phase: ScriptPhase::Test,
-                        source: "pm.test('ok', () => {});".into(),
-                    },
-                },
                 Lost {
                     target: "Auth / Upload".into(),
                     kind: LostKind::Auth { kind: "hawk".into() },
@@ -771,6 +765,7 @@ mod tests {
                     "script": {
                         "exec": [
                             "pm.response.to.have.status(201);",
+                            "pm.sendRequest('https://b.test', () => {});",
                             "customAudit();"
                         ]
                     }
@@ -790,24 +785,22 @@ mod tests {
         assert_eq!(login.extractions.len(), 1);
         assert_eq!(login.extractions[0].name, "token");
         assert_eq!(login.description, "Sign in.");
+        assert!(login.post_response_script.is_empty());
 
         let ImportItem::Api { request: mixed, .. } = &bundle.items[1] else {
             panic!("mixed");
         };
         assert_eq!(mixed.assertions.len(), 1);
-        assert!(
-            mixed
-                .description
-                .starts_with("Create item.\n\n#### Test script (not converted)")
-        );
-        assert!(mixed.description.contains("customAudit();"));
+        assert_eq!(mixed.description, "Create item.");
+        assert!(mixed.post_response_script.contains("customAudit();"));
+        assert!(mixed.post_response_script.contains("pm.sendRequest"));
         assert_eq!(
             bundle.lost,
             vec![Lost {
                 target: "Mixed".into(),
                 kind: LostKind::Script {
                     phase: ScriptPhase::Test,
-                    source: "customAudit();".into(),
+                    source: "pm.sendRequest('https://b.test', () => {});".into(),
                 },
             }]
         );

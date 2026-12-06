@@ -16,20 +16,25 @@
 //! server for the definitions its calls are encoded with.
 
 use crate::oauth::{self, Signed, Tokens};
+use crate::send_scripts::{
+    self, PostPhaseArgs, PrePhaseArgs, PreScriptFailure, ScriptEngine, SendOptions, SendOutcome,
+    inherited_draft_headers, load_variables, merge_variables, runtime_from_pairs,
+};
 use cyberapi_core::Timestamp;
+use cyberapi_core::assertions;
 use cyberapi_core::certificates;
 use cyberapi_core::code::CodeTarget;
 use cyberapi_core::cookie::{CookieScope, cookie_header, parse_set_cookie};
 use cyberapi_core::digest::{self, Unanswered as DigestUnanswered};
-use cyberapi_core::environments;
 use cyberapi_core::graphql::GraphQlBody;
 use cyberapi_core::graphql_schema::{INTROSPECTION_QUERY, Schema};
 use cyberapi_core::grpc::{Definitions, GrpcBody, GrpcStatus, reflection};
 use cyberapi_core::inherit::Inherited;
-use cyberapi_core::model::{ContentType, Environment, HttpMethod, HttpRequest, Variable, VariableCategory};
+use cyberapi_core::model::{ContentType, Environment, HttpMethod, HttpRequest, Variable};
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::redirect::{self, MAX_REDIRECTS};
 use cyberapi_core::response::{Exchange, HttpResponse};
+use cyberapi_core::script::ScriptRequestDraft;
 use cyberapi_core::secrets::{self, SecretValues};
 use cyberapi_core::send::{self, PrepareError, PreparedRequest};
 use cyberapi_core::template::{Answers, Draws, Env, EnvReader, FileReader, Inputs};
@@ -69,6 +74,9 @@ pub enum SendFailure {
     /// assistant pass it by.
     #[snafu(display("a gRPC call that streams from the client is connected to in the desktop app, not sent"))]
     GrpcStream,
+    /// A5: a pre-request script threw an error, timed out, or hit sandbox limits.
+    #[snafu(display("{failure}"))]
+    PreScript { failure: Box<PreScriptFailure> },
 }
 
 /// What a `prompt` nothing was typed for does.
@@ -116,6 +124,8 @@ pub struct Sender {
     pub runtime: cyberapi_core::run::Values,
     /// R19: which cookie jar (`Shared` or `Project(id)`) this send reads and writes.
     pub cookie_scope: CookieScope,
+    /// A5: isolated JS runner for pre-request and post-response scripts.
+    pub scripts: ScriptEngine,
 }
 
 impl Sender {
@@ -132,7 +142,7 @@ impl Sender {
 }
 
 /// A boundary no body will contain by chance: the time and a counter.
-fn boundary() -> String {
+pub(crate) fn boundary() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -172,8 +182,7 @@ pub async fn send_watched(
     send_with(sender, collection, api, request, answers, watch, &[]).await
 }
 
-/// As [`send_watched`]; a run's `values` (A3, `cyberapi_core::run`) stand
-/// for the project's variables of the same names.
+/// As [`send_watched`]; a run's `values` (`A3`) stand in for variables of the same names.
 pub(crate) async fn send_with(
     sender: Sender,
     collection: CollectionId,
@@ -183,6 +192,32 @@ pub(crate) async fn send_with(
     watch: Option<Watch>,
     values: &[(String, String)],
 ) -> Result<HttpResponse, SendFailure> {
+    send_detailed(
+        sender,
+        collection,
+        api,
+        request,
+        SendOptions {
+            answers,
+            watch,
+            values,
+            ..Default::default()
+        },
+    )
+    .await
+    .map(|outcome| outcome.response)
+}
+
+/// Executes a full send lifecycle (pre-request scripts -> prepare -> HTTP/hops ->
+/// extractions -> post-response scripts -> history) and returns the response
+/// alongside extraction and runtime state deltas (`A5`).
+pub async fn send_detailed(
+    sender: Sender,
+    collection: CollectionId,
+    api: ItemId,
+    request: HttpRequest,
+    options: SendOptions<'_>,
+) -> Result<SendOutcome, SendFailure> {
     if request.method == HttpMethod::WebSocket {
         return Err(SendFailure::WebSocket);
     }
@@ -191,131 +226,252 @@ pub(crate) async fn send_with(
     if request.method == HttpMethod::Grpc && GrpcBody::read(&request.body).client_streams() {
         return Err(SendFailure::GrpcStream);
     }
-    let sender = sender.for_request(&request);
-    let (mut prepared, globals) = prepare(
-        &sender,
+    let mut effective_sender = sender.for_request(&request);
+    let base_vars = load_variables(&effective_sender, &collection).await?;
+    let initial_runtime = runtime_from_pairs(&effective_sender.runtime);
+    let mut working_runtime = initial_runtime.clone();
+    let pre_layers = effective_sender
+        .inherited
+        .pre_layers(&api, &options.meta.api_name, &request);
+    let (mut effective_request, draft, pre_logs, pre_tests) = if !pre_layers.is_empty() {
+        let applied = send_scripts::run_pre_phase(PrePhaseArgs {
+            sender: &effective_sender,
+            api: &api,
+            meta: &options.meta,
+            request: &request,
+            layers: pre_layers,
+            base_vars: &base_vars,
+            runtime: working_runtime.clone(),
+            row_vars: options.values,
+        })
+        .await?;
+        working_runtime = applied.runtime;
+        effective_sender.runtime = working_runtime.to_pairs();
+        effective_sender.inherited.headers = applied.draft.filter_headers(&effective_sender.inherited.headers);
+        let mut modified = request.clone();
+        applied.draft.apply_to_request(&mut modified);
+        (modified, applied.draft, applied.logs, applied.tests)
+    } else {
+        let draft = ScriptRequestDraft::from_request(
+            &request,
+            inherited_draft_headers(&base_vars, &effective_sender.inherited),
+        );
+        (request.clone(), draft, Vec::new(), Vec::new())
+    };
+    let (mut prepared, globals) = prepare_with_overrides(
+        &effective_sender,
         &collection,
-        &request,
-        &answers,
+        &effective_request,
+        &options.answers,
         Unanswered::Stops,
-        None,
-        values,
+        PrepareOverrides {
+            grpc_call: None,
+            base_vars: Some(&base_vars),
+            values: options.values,
+            removed_headers: &draft.removed_inherited_headers,
+        },
     )
     .await?;
     // E3: a subscription whose address is a WebSocket is opened by the
     // desktop, not sent from here. A run, the command line and an assistant
     // are told so.
-    if request.content_type == ContentType::GraphQl && cyberapi_core::graphql_ws::is_socket_url(&prepared.url) {
+    if effective_request.content_type == ContentType::GraphQl && cyberapi_core::graphql_ws::is_socket_url(&prepared.url)
+    {
         return Err(SendFailure::GraphQlSocket);
     }
-    let grpc = (request.method == HttpMethod::Grpc).then(|| GrpcBody::read(&request.body));
-    // The jar's cookies go to each hop's own address. A Cookie the request
-    // names itself stays with the origin it was written for; past it, the
-    // jar's are sent.
+    let grpc = (effective_request.method == HttpMethod::Grpc).then(|| GrpcBody::read(&effective_request.body));
+    let exchange_run =
+        execute_http_exchange(&effective_sender, &mut prepared, options.watch.as_ref(), grpc.is_none()).await?;
+    let mut response = build_http_response(
+        BuildResponseArgs {
+            sender: &effective_sender,
+            collection: &collection,
+            api: &api,
+            stored_request: request.clone(),
+            effective_request: &effective_request,
+            globals: &globals,
+            grpc: grpc.as_ref(),
+        },
+        exchange_run,
+    );
+    response.script_logs = pre_logs;
+    response.script_tests = pre_tests;
+
+    let mut extracted = Vec::new();
+    if response.error.is_none() && response.status.is_some() {
+        extracted = assertions::extract_all(&request.extractions, &response);
+        working_runtime.apply_extracted(&extracted);
+        let post_layers = effective_sender
+            .inherited
+            .post_layers(&api, &options.meta.api_name, &request);
+        if !post_layers.is_empty() {
+            effective_request.uri = response.url.clone();
+            let post_out = send_scripts::run_post_phase(PostPhaseArgs {
+                sender: &effective_sender,
+                api: &api,
+                meta: &options.meta,
+                request: &effective_request,
+                layers: post_layers,
+                draft,
+                base_vars: &base_vars,
+                runtime: working_runtime.clone(),
+                row_vars: options.values,
+                response: &response,
+                sent_url: &response.url,
+            })
+            .await;
+            working_runtime = post_out.runtime;
+            response.script_logs.extend(post_out.logs);
+            response.script_tests.extend(post_out.tests);
+        }
+    }
+    let response = kept(&effective_sender, response).await;
+    let runtime_changed = working_runtime != initial_runtime;
+    Ok(SendOutcome {
+        response,
+        extracted,
+        runtime: working_runtime,
+        runtime_changed,
+    })
+}
+
+struct ExchangeRun {
+    sent: PreparedRequest,
+    own_cookie: Option<String>,
+    answered: Result<Exchange, SendError>,
+    earlier: Duration,
+    digest_notice: Option<String>,
+    started: Instant,
+}
+
+async fn execute_http_exchange(
+    sender: &Sender,
+    prepared: &mut PreparedRequest,
+    watch: Option<&Watch>,
+    can_redirect: bool,
+) -> Result<ExchangeRun, SendFailure> {
     let from_jar = prepared.header("cookie").is_none();
     let own_cookie = prepared.header("cookie").map(str::to_string);
     if from_jar {
-        add_cookies(&sender, &mut prepared).await?;
+        add_cookies(sender, prepared).await?;
     }
-    // C4: no token, no request: why is kept as its answer.
-    let (mut oauth_signed, mut no_token) = match oauth::sign(&sender, &mut prepared, false).await {
+    let (mut oauth_signed, mut no_token) = match oauth::sign(sender, prepared, false).await {
         Ok(signed) => (signed, None),
         Err(why) => (Signed::No, Some(why)),
     };
     let started = Instant::now();
     let mut earlier = Duration::ZERO;
     let mut hops = 0;
-    // C2: this hop's Authorization is the answer to its Digest challenge;
-    // why one was not answered.
     let mut answered_digest = false;
     let mut digest_notice = None;
     let (sent, answered) = loop {
         if let Some(why) = no_token.take() {
-            break (prepared, Err(SendError::Http { message: why }));
+            break (prepared.clone(), Err(SendError::Http { message: why }));
         }
         let sent_to = prepared.url.clone();
-        let answered = match &watch {
+        let answered = match watch {
             Some(watch) => sender.engine.send_watched(prepared.clone(), watch.clone()).await,
             None => sender.engine.send(prepared.clone()).await,
         };
         let Ok(exchange) = &answered else {
-            break (prepared, answered);
+            break (prepared.clone(), answered);
         };
-        keep_cookies(&sender, exchange, &sent_to).await;
-        // C4: a kept token the API no longer takes: once more, with a new
-        // one.
+        keep_cookies(sender, exchange, &sent_to).await;
         if exchange.status == 401 && oauth_signed == Signed::Kept {
-            match oauth::sign(&sender, &mut prepared, true).await {
+            match oauth::sign(sender, prepared, true).await {
                 Ok(signed) => {
                     oauth_signed = signed;
                     earlier += exchange.stats.total;
                     continue;
                 }
-                Err(why) => break (prepared, Err(SendError::Http { message: why })),
+                Err(why) => break (prepared.clone(), Err(SendError::Http { message: why })),
             }
         }
-        match answer_digest(&prepared, exchange) {
+        match answer_digest(prepared, exchange) {
             Some(Ok(signed)) => {
                 answered_digest = true;
                 earlier += exchange.stats.total;
-                prepared = signed;
+                *prepared = signed;
                 continue;
             }
             Some(Err(why)) => {
                 digest_notice = Some(why);
-                break (prepared, answered);
+                break (prepared.clone(), answered);
             }
             None => {}
         }
-        let next = (sender.sending.follow_redirects && grpc.is_none())
-            .then(|| redirect::next(&prepared, exchange.status, &exchange.headers))
+        let next = (sender.sending.follow_redirects && can_redirect)
+            .then(|| redirect::next(prepared, exchange.status, &exchange.headers))
             .flatten();
         let Some(mut next) = next else {
-            break (prepared, answered);
+            break (prepared.clone(), answered);
         };
         if hops == MAX_REDIRECTS {
-            break (prepared, Err(SendError::Redirects { count: hops }));
+            break (prepared.clone(), Err(SendError::Redirects { count: hops }));
         }
         hops += 1;
         earlier += exchange.stats.total;
-        // Its nonce and its URI were this hop's: the next is asked anew.
         if answered_digest {
             next.headers
                 .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
             answered_digest = false;
         }
-        // C5: the certificate for where it goes now.
         next.tls = certificates::tls_for(&sender.sending.certificates, &next.url);
         if from_jar {
             next.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
         }
         if next.header("cookie").is_none() {
-            add_cookies(&sender, &mut next).await?;
+            add_cookies(sender, &mut next).await?;
         }
-        prepared = next;
+        *prepared = next;
     };
-    // Never zero (F5.7).
+    Ok(ExchangeRun {
+        sent,
+        own_cookie,
+        answered,
+        earlier,
+        digest_notice,
+        started,
+    })
+}
+
+struct BuildResponseArgs<'a> {
+    sender: &'a Sender,
+    collection: &'a CollectionId,
+    api: &'a ItemId,
+    stored_request: HttpRequest,
+    effective_request: &'a HttpRequest,
+    globals: &'a [String],
+    grpc: Option<&'a GrpcBody>,
+}
+
+fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpResponse {
+    let BuildResponseArgs {
+        sender,
+        collection,
+        api,
+        stored_request,
+        effective_request,
+        globals,
+        grpc,
+    } = args;
     let floor = |latency: Duration| latency.max(Duration::from_millis(1));
-    // #58: the last hop as it went. Its cookies are the jar's unless they
-    // are the ones the request names itself.
-    let version = answered
+    let version = run
+        .answered
         .as_ref()
         .map(|exchange| exchange.stats.version.as_str())
         .unwrap_or_default();
-    let jar = sent.header("cookie").is_some() && sent.header("cookie") != own_cookie.as_deref();
-    // D3: kept with the reader's secret values masked.
+    let jar = run.sent.header("cookie").is_some() && run.sent.header("cookie") != run.own_cookie.as_deref();
     let sent_request = secrets::mask_sent(
-        send::sent_request(&sent, &request, &sender.inherited, &globals, jar, version),
+        send::sent_request(&run.sent, effective_request, &sender.inherited, globals, jar, version),
         &sender.secrets,
     );
-    let sent_to = secrets::mask(&sent.url, &sender.secrets);
-    let response = match answered {
+    let sent_to = secrets::mask(&run.sent.url, &sender.secrets);
+    match run.answered {
         Ok(exchange) => {
             let mut headers = exchange.headers;
             headers.extend(exchange.trailers);
-            // A gRPC reply is read with the definitions it was asked with: a
-            // streamed one a message a line, with when each came.
-            let (body, notice, stream) = match &grpc {
+            let (body, notice, stream) = match grpc {
                 Some(call) if call.server_streams() => {
                     match call.stream_reply(&exchange.body, exchange.stream.as_ref()) {
                         Ok((body, stream)) => (body, None, stream),
@@ -326,12 +482,12 @@ pub(crate) async fn send_with(
                     Ok(json) => (json.map(String::into_bytes).unwrap_or_default(), None, exchange.stream),
                     Err(why) => (exchange.body, Some(why), exchange.stream),
                 },
-                None => (exchange.body, digest_notice, exchange.stream),
+                None => (exchange.body, run.digest_notice, exchange.stream),
             };
             HttpResponse {
                 api: api.clone(),
                 collection: collection.clone(),
-                request,
+                request: stored_request,
                 url: sent_to,
                 status: Some(exchange.status),
                 headers,
@@ -339,8 +495,7 @@ pub(crate) async fn send_with(
                 notice,
                 error: None,
                 body_size: exchange.body_size,
-                // Every hop's: the stats are the last one's alone.
-                latency: floor(earlier + exchange.stats.total),
+                latency: floor(run.earlier + exchange.stats.total),
                 stats: exchange.stats,
                 truncated: exchange.truncated,
                 stream,
@@ -351,15 +506,14 @@ pub(crate) async fn send_with(
         Err(error) => HttpResponse {
             api: api.clone(),
             collection: collection.clone(),
-            request,
+            request: stored_request,
             url: sent_to,
             error: Some(error.to_string()),
-            latency: floor(started.elapsed()),
+            latency: floor(run.started.elapsed()),
             sent: Some(sent_request),
             ..Default::default()
         },
-    };
-    Ok(kept(&sender, response).await)
+    }
 }
 
 /// `response` in the API's history, with the id and time it was kept
@@ -708,13 +862,25 @@ fn unkept_id() -> String {
     HttpResponse::unkept_id(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-fn now() -> Timestamp {
+pub(crate) fn now() -> Timestamp {
     Timestamp::from_unix(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|since| since.as_secs() as i64)
             .unwrap_or_default(),
     )
+}
+
+pub(crate) fn draw_seed() -> u64 {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64)
+}
+
+struct PrepareOverrides<'a> {
+    grpc_call: Option<(&'a str, Vec<u8>)>,
+    base_vars: Option<&'a [Variable]>,
+    values: &'a [(String, String)],
+    removed_headers: &'a [String],
 }
 
 /// Everything before the engine but the cookies: the variables, the
@@ -730,39 +896,46 @@ pub(crate) async fn prepare(
     grpc_call: Option<(&str, Vec<u8>)>,
     values: &[(String, String)],
 ) -> Result<(PreparedRequest, Vec<String>), SendFailure> {
-    let store = |source| SendFailure::Store { source };
-    let mut variables: Vec<Variable> = Vec::new();
-    for category in [
-        VariableCategory::Environment,
-        VariableCategory::Custom,
-        VariableCategory::GlobalRequestHeader,
-    ] {
-        variables.extend(
-            sender
-                .storage
-                .variables()
-                .list(collection.clone(), category)
-                .await
-                .map_err(store)?,
-        );
-    }
+    prepare_with_overrides(
+        sender,
+        collection,
+        request,
+        answers,
+        unanswered,
+        PrepareOverrides {
+            grpc_call,
+            base_vars: None,
+            values,
+            removed_headers: &[],
+        },
+    )
+    .await
+}
 
-    // D3: the reader's values of the secret ones; #61: the shared
-    // variables, and the environment's in their place; D5: the folders'
-    // and the API's own in theirs; M2: session extracted runtime values;
-    // A3: a run's in all of theirs.
-    let variables = secrets::fill(variables, &sender.secrets);
-    let variables = environments::effective(&variables, sender.environment.as_ref().map(|found| &found.id));
-    let mut given = sender.runtime.clone();
-    for (name, value) in values {
-        cyberapi_core::run::set(&mut given, name, value.clone());
-    }
-    let values = sender.inherited.values(&request.variables, &given);
-    let variables = if values.is_empty() {
-        variables
-    } else {
-        cyberapi_core::run::with_values(&variables, &values)
+async fn prepare_with_overrides(
+    sender: &Sender,
+    collection: &CollectionId,
+    request: &HttpRequest,
+    answers: &Answers,
+    unanswered: Unanswered,
+    overrides: PrepareOverrides<'_>,
+) -> Result<(PreparedRequest, Vec<String>), SendFailure> {
+    let loaded;
+    let base_vars = match overrides.base_vars {
+        Some(vars) => vars,
+        None => {
+            loaded = load_variables(sender, collection).await?;
+            &loaded
+        }
     };
+    let variables = merge_variables(
+        base_vars,
+        &sender.inherited,
+        &request.variables,
+        &sender.runtime,
+        overrides.values,
+        overrides.removed_headers,
+    );
     let needs = send::needs(request, &variables, &sender.inherited);
     let missing = answers.unanswered(&needs.prompts);
     if unanswered == Unanswered::Stops && !missing.is_empty() {
@@ -781,7 +954,7 @@ pub(crate) async fn prepare(
                 needs.responses.iter().map(|id| ItemId::new(id.as_str())).collect(),
             )
             .await
-            .map_err(store)?
+            .map_err(|source| SendFailure::Store { source })?
     };
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seed = getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64);
@@ -816,7 +989,7 @@ pub(crate) async fn prepare(
         inherited: &sender.inherited,
         environment: sender.environment.as_ref().map(|found| found.name.as_str()),
     };
-    let mut prepared = match grpc_call {
+    let mut prepared = match overrides.grpc_call {
         Some((path, body)) => send::grpc_call(request, &cx, path, body),
         None => send::prepare(request, &cx),
     }
@@ -880,30 +1053,15 @@ pub(crate) async fn prepare_load(
     request: &HttpRequest,
     answers: &Answers,
 ) -> Result<(PreparedRequest, LoadTemplate), SendFailure> {
-    let store = |source| SendFailure::Store { source };
-    let mut variables: Vec<Variable> = Vec::new();
-    for category in [
-        VariableCategory::Environment,
-        VariableCategory::Custom,
-        VariableCategory::GlobalRequestHeader,
-    ] {
-        variables.extend(
-            sender
-                .storage
-                .variables()
-                .list(collection.clone(), category)
-                .await
-                .map_err(store)?,
-        );
-    }
-    let variables = secrets::fill(variables, &sender.secrets);
-    let variables = environments::effective(&variables, sender.environment.as_ref().map(|found| &found.id));
-    let values = sender.inherited.values(&request.variables, &sender.runtime);
-    let variables = if values.is_empty() {
-        variables
-    } else {
-        cyberapi_core::run::with_values(&variables, &values)
-    };
+    let variables = load_variables(sender, collection).await?;
+    let variables = merge_variables(
+        &variables,
+        &sender.inherited,
+        &request.variables,
+        &sender.runtime,
+        &[],
+        &[],
+    );
     let needs = send::needs(request, &variables, &sender.inherited);
     let missing = answers.unanswered(&needs.prompts);
     if !missing.is_empty() {
@@ -922,7 +1080,7 @@ pub(crate) async fn prepare_load(
                 needs.responses.iter().map(|id| ItemId::new(id.as_str())).collect(),
             )
             .await
-            .map_err(store)?
+            .map_err(|source| SendFailure::Store { source })?
     };
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seed = getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64);
@@ -957,7 +1115,7 @@ pub(crate) async fn prepare_load(
 mod tests {
     use super::*;
     use cyberapi_core::grpc;
-    use cyberapi_core::model::{ContentType, HttpMethod, KvParam};
+    use cyberapi_core::model::{ContentType, HttpMethod, KvParam, VariableCategory};
     use cyberapi_core::response::{HeaderSource, HttpStats};
     use cyberapi_core::response::{StreamEnd, StreamInfo};
     use cyberapi_core::template::{BaseDir, NoEnv, TemplateError};
@@ -1040,6 +1198,7 @@ mod tests {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: CookieScope::Shared,
+            scripts: Default::default(),
         };
         Setup {
             storage,
@@ -1525,6 +1684,7 @@ mod tests {
         let steps = vec![
             crate::RunStep {
                 api: login.clone(),
+                name: "login".into(),
                 request: HttpRequest {
                     method: HttpMethod::Post,
                     uri: "{{HOST}}/login".into(),
@@ -1542,6 +1702,7 @@ mod tests {
             },
             crate::RunStep {
                 api: me.clone(),
+                name: "me".into(),
                 request: HttpRequest {
                     uri: "{{HOST}}/me".into(),
                     headers: vec![kv("Authorization", "Bearer {{value(token)}}")],

@@ -522,6 +522,7 @@ fn container_settings(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Fold
         description: convert_templates(text(value, "description").trim()),
         variables: Vec::new(),
         source: None,
+        ..Default::default()
     }
 }
 

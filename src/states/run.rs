@@ -237,6 +237,7 @@ impl RunState {
                 .into_iter()
                 .map(|api| RunStep {
                     api: api.id.clone(),
+                    name: api.name.clone(),
                     request: api.request.clone(),
                     inherited: workspace.inherited(&api.id),
                 })
@@ -335,17 +336,21 @@ impl RunState {
             .map(|result| {
                 let api_id = self.planned.get(result.step).map(|planned| &planned.api);
                 let place = api_id.map(|id| rules::place(tree, id)).unwrap_or_default();
-                let assertions = api_id
-                    .and_then(|id| data.apis.iter().find(|api| &api.id == id))
-                    .map(|api| api.request.assertions.as_slice())
-                    .unwrap_or_default();
-                rules::case_of(
+                let (assertions, script_tests) = (
+                    api_id
+                        .and_then(|id| data.apis.iter().find(|api| &api.id == id))
+                        .map(|api| api.request.assertions.as_slice())
+                        .unwrap_or_default(),
+                    &result.script_tests,
+                );
+                rules::case_of_with_scripts(
                     result.pass,
                     &place,
                     numbered,
                     &result.response,
                     &result.outcomes,
                     assertions,
+                    script_tests,
                 )
             })
             .collect();
@@ -377,8 +382,12 @@ impl RunState {
             .iter()
             .filter_map(|result| self.planned.get(result.step).map(|planned| planned.api.clone()))
             .collect();
+        let last_runtime = self.results.last().map(|res| res.runtime.clone());
         let storage = workspace.update(cx, |workspace, cx| {
             workspace.ran(&sent, cx);
+            if let Some(runtime) = last_runtime {
+                workspace.apply_run_runtime(runtime, cx);
+            }
             workspace.run_records_storage().clone()
         });
         if self.results.is_empty() {
@@ -402,6 +411,7 @@ impl RunState {
                     response: &result.response,
                     outcomes: &result.outcomes,
                     assertions: &meta.assertions,
+                    script_tests: &result.script_tests,
                     secrets: &snapshot.secrets,
                 }))
             })

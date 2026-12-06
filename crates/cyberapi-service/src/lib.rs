@@ -11,9 +11,11 @@ pub mod mcp;
 mod oauth;
 mod run;
 mod send;
+mod send_scripts;
 pub mod socket;
 
 pub use load::load;
 pub use oauth::{CodeGrant, Tokens, exchange_code, keep_token, prepare_code};
 pub use run::{RunStep, SleepFn, StepResult, run, run_with_options};
-pub use send::{SendFailure, Sender, code, fetch_text, introspect, reflect, send, send_watched};
+pub use send::{SendFailure, Sender, code, fetch_text, introspect, reflect, send, send_detailed, send_watched};
+pub use send_scripts::{PreScriptFailure, ScriptEngine, SendMeta, SendOptions, SendOutcome};

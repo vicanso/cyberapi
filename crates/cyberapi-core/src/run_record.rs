@@ -200,6 +200,7 @@ pub struct StepInput<'a> {
     pub response: &'a Result<HttpResponse, String>,
     pub outcomes: &'a Outcomes,
     pub assertions: &'a [Assertion],
+    pub script_tests: &'a [crate::script::ScriptTestResult],
     pub secrets: &'a SecretValues,
 }
 
@@ -219,7 +220,7 @@ pub fn sanitize_text(text: &str, values: &SecretValues) -> String {
 
 /// Converts an execution step result into a compact, secret-masked [`RunStepRecord`].
 pub fn step_from_result(input: StepInput<'_>) -> RunStepRecord {
-    let checks: Vec<CheckRecord> = input
+    let mut checks: Vec<CheckRecord> = input
         .outcomes
         .iter()
         .filter_map(|(index, outcome)| {
@@ -250,11 +251,27 @@ pub fn step_from_result(input: StepInput<'_>) -> RunStepRecord {
             })
         })
         .collect();
+    for test in input.script_tests {
+        let label = if test.scope == crate::script::ScriptScope::Project
+            || matches!(&test.scope, crate::script::ScriptScope::Api { id, .. } if id == &input.api)
+        {
+            test.name.clone()
+        } else {
+            format!("[{}] {}", test.scope.label(), test.name)
+        };
+        checks.push(CheckRecord {
+            kind: CheckKind::ScriptTest,
+            label: sanitize_text(&label, input.secrets),
+            passed: test.passed,
+            actual: None,
+            error: test.error.as_deref().map(|err| sanitize_text(err, input.secrets)),
+        });
+    }
 
     let pass = u32::try_from(input.pass).unwrap_or(u32::MAX);
     match input.response {
         Ok(response) => {
-            let outcome = if run::held(response, input.outcomes) {
+            let outcome = if run::held_with_scripts(response, input.outcomes, input.script_tests) {
                 StepStatus::Passed
             } else {
                 StepStatus::Failed
@@ -594,6 +611,12 @@ mod tests {
             ),
             (1, Err(Problem::NotJson)),
         ];
+        let script_tests = vec![crate::script::ScriptTestResult {
+            name: "token ok".into(),
+            scope: crate::script::ScriptScope::Project,
+            passed: false,
+            error: Some("bad my-secret-value".into()),
+        }];
         let step = step_from_result(StepInput {
             pass: 0,
             api: api.clone(),
@@ -604,6 +627,7 @@ mod tests {
             response: &resp,
             outcomes: &outcomes,
             assertions: &assertions,
+            script_tests: &script_tests,
             secrets: &secrets,
         });
         assert_eq!(step.outcome, StepStatus::Failed);
@@ -611,7 +635,9 @@ mod tests {
         assert_eq!(step.status, Some(500));
         assert_eq!(step.duration_ms, 185);
         assert_eq!(step.attempts, 2);
-        assert_eq!(step.checks.len(), 2);
+        assert_eq!(step.checks.len(), 3);
+        assert_eq!(step.checks[2].kind, CheckKind::ScriptTest);
+        assert_eq!(step.checks[2].error.as_deref(), Some("bad ••••"));
         assert!(!step.checks[0].passed);
         assert_eq!(step.checks[0].actual.as_deref(), Some("500"));
         assert_eq!(step.checks[1].error.as_deref(), Some("the body is no JSON"));

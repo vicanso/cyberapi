@@ -30,7 +30,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
     let mut extra = Map::new();
     extra.insert("zFutureField".into(), json!({ "b": 2, "a": 1 }));
     extra.insert(
-        "preRequestScript".into(),
+        "futureCustomPlugin".into(),
         json!("console.log('hi')\nconsole.log('bye')"),
     );
 
@@ -65,6 +65,8 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
                         ..Default::default()
                     }],
                     source: Some("https://example.com/users.yaml".into()),
+                    pre_request_script: "pm.variables.set('folder', '1');\r\nconsole.log('folder');".into(),
+                    post_response_script: "pm.test('folder ok', () => pm.response.to.be.ok);".into(),
                 },
                 ..Default::default()
             },
@@ -148,6 +150,10 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
                         target: "$.token".into(),
                     }],
                     request_schema: Some("{\n  \"type\": \"object\"\n}".into()),
+                    pre_request_script: "const sig = 'a';\r\npm.request.headers.upsert({key: 'X-Sig', value: sig});"
+                        .into(),
+                    post_response_script: "pm.test('login ok', () => {\r\n  pm.response.to.have.status(200);\r\n});"
+                        .into(),
                     examples: vec![Example {
                         name: "ok".into(),
                         status: 200,
@@ -271,6 +277,8 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
             protected_environments: vec![env_prod.clone()],
             environment_colors: env_colors,
             public_docs: true,
+            pre_request_script: "console.log('project pre');".into(),
+            post_response_script: "console.log('project post');".into(),
         },
         environments: vec![
             Environment {
@@ -336,7 +344,12 @@ fn export_is_deterministic_masks_secrets_and_round_trips() {
     let mut expected = config.clone();
     expected.description = "Core service endpoints.\nSecond line.".into();
     expected.folders[0].settings.description = "User management\nLine two".into();
+    expected.folders[0].settings.pre_request_script = "pm.variables.set('folder', '1');\nconsole.log('folder');".into();
     expected.apis[0].request.body = "{\n  \"user\": \"alice\",\n  \"pass\": \"{{PASS}}\"\n}".into();
+    expected.apis[0].request.pre_request_script =
+        "const sig = 'a';\npm.request.headers.upsert({key: 'X-Sig', value: sig});".into();
+    expected.apis[0].request.post_response_script =
+        "pm.test('login ok', () => {\n  pm.response.to.have.status(200);\n});".into();
     expected.variables[1].value.clear();
     expected.folders.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
     expected.apis.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));

@@ -19,12 +19,21 @@ How an API says what it returns, how a response is checked, and how a folder or 
 
 ## Assertions
 
-No script. In the Assert tab each row checks one thing against the response on screen, and updates as you edit it.
+No script required. In the Assert tab each row checks one thing against the response on screen, and updates as you edit it.
 
 - The subject is the status, a header, a value a JSONPath finds, the body, the time or the size.
 - The check is equals, contains, matches a pattern, exists, greater or less than, or is of a type.
-- A failure writes what was found. The status line says how many held. A click there opens the tab.
-- An assistant that sends the API is told the same in that answer. The history does not keep those results (*0.3.1*).
+- A failure writes what was found. The status line combines declarative assertions and `pm.test` script checks; a click there opens Assert. Both declarative assertions and script test results are also listed together in Assert and in Run records.
+- An assistant that sends the API is told the same in that answer. The history keeps script logs and script test outcomes per response, while declarative assertions re-evaluate as you edit them.
+
+## Scripts and console
+
+Write pre-request and post-response JavaScript in an API's **Scripts** tab, in **Folder settings…**, and in **Project auth & scripts…**.
+
+- **Pure-computation sandbox.** Scripts run in an embedded Boa JavaScript engine with `pm.*`, `bru.*`, `CryptoJS` (including `require('crypto-js')`), `URL` / `URLSearchParams`, `atob`/`btoa`, Chai `expect`, and `console.{log,info,warn,error,debug}` — with no network (`pm.sendRequest`, `fetch`), timer (`setTimeout`), or filesystem access, and no `setNextRequest`.
+- **Execution order.** On every send, pre-request scripts run `Project → Outer folder → Inner folder → API` before template substitution and auth signing so scripts can modify the draft request (`pm.request`) or session runtime variables (`pm.environment.set`, `pm.collectionVariables.set`, `pm.variables.set`, `bru.setEnvVar`, `bru.setVar`) for templates and signing. If any pre-request layer throws, hits runtime limits, or exceeds the 1,000 ms timeout, sending aborts before hitting the network, rolls back runtime changes from that attempt, preserves pre-failure console logs, and displays an inline error card with scope and line/column.
+- **Post-response order.** After response arrivals and declarative **Extract** rules complete, post-response scripts run `Project → … → API` before declarative assertions. An error inside one post-response layer records a failed script test for that layer while preserving response display, history, already-recorded tests, and remaining layers/assertions.
+- **Console and secret masking.** Every `console.*` line and error message is masked against the project's secret values before hitting state or history, and appears in the response **Console** tab with severity level, scope tag, `+Nms` timing, level filter, Copy All, and Clear.
 
 ## JSON Schema
 
@@ -52,8 +61,8 @@ A row can require the answer to match one example kept on the API: the status an
 - Each send shows its answer and how its assertions held. The dialog tallies what held and what failed. With no assertions, an error status is a failure.
 - Export the result as JUnit XML or a self-contained HTML report. Pick a send afterwards to open that API there.
 - Give data — a CSV with a header row (a leading UTF-8 BOM is ignored), a JSON array of objects, or one JSON object — pasted, or picked on the desktop. The APIs run once for each row, and once for that one object. A column is `{{value(column)}}`.
-- Under the assertions, **Extract** takes a value from the answer (a JSONPath, a header, the status) into a per-project session runtime layer so subsequent manual sends or requests later in a run can read it as `{{value(name)}}`, `{{name}}`, or an address's `{{name}}`. Log in once (manually or in a run), then send the token.
-- Session extracted values live in memory and are recomputed from each API's latest response when the project reopens; nothing is written into environments, the project, or sync. If another API references a variable that can only come from an extraction and has no value yet, a prompt below the address bar lets you send that producer API in one click. What was sent is kept in each API's history, as any send is.
+- Under the assertions, **Extract** (and `pm.*.set` / `bru.set*` in scripts) writes values into a per-project session runtime layer so subsequent manual sends or requests later in a run can read them as `{{value(name)}}`, `{{name}}`, or an address's `{{name}}`. Log in once (manually or in a run), then send the token.
+- Session runtime values are persisted locally per reader per project (encrypted with the local master key on desktop, stored per-account on the server) without modifying shared environments, bumping project revision, syncing, or entering backups; view, toggle sensitive reveal, remove rows, or clear them in the Variables dialog. If another API references a variable that can only come from an extraction and has no value yet, a prompt below the address bar lets you send that producer API in one click. What was sent is kept in each API's history, as any send is.
 - In an environment marked as production, the run asks once before it starts.
 - Manual runs save into **Run records…** (newest 20 per account/project; local projects keep them in the local database, server projects keep them on the server) without storing response bodies, with secret values masked and failure actuals truncated to 1 KB. Scheduled monitor runs also save into **Run records…** (newest 50 per monitor by default, filterable by monitor). Open **Run records…** from the finished runner dialog, the project menu, the Monitors dialog, or the command palette (`⌘/Ctrl-K`) to inspect assertion failures, export JUnit XML / HTML reports, or click **Compare with previous** to list newly failed, newly passed, and notably slower/faster APIs. `cyberapi-cli run` stays stateless and does not write run records.
 
@@ -85,7 +94,7 @@ On the desktop, open **Load test…** from the address bar gauge icon next to **
 - 1 to 50 senders at once. A number of times, up to 100,000, or a duration, up to 10 minutes.
 - As it goes: sends per second, the error rate, the mean, the fastest and the slowest, P50 / P90 / P95 / P99, a live latency distribution histogram and RPS / P95 trend chart, and how many of each status and error. No answer, or an error status, is a failure. Assertions are not checked.
 - Export results as a JSON report or a self-contained HTML report with SVG charts.
-- Variables, cookies and the token are read once at the start. `{{uuid()}}`, `{{random(…)}}`, `{{randomString(…)}}`, `{{cnName()}}`, `{{cnPhone()}}`, `{{cnIdCard()}}`, `{{now(…)}}`, `{{timestamp()}}` and `{{$random*}}` draw a new value on every send.
+- Variables, cookies and the token are read once at the start. When pre-request scripts exist on the API or its ancestors, each virtual send executes pre-request scripts against a read-only clone of initial session runtime values (never writing back to storage and without running post-response scripts). `{{uuid()}}`, `{{random(…)}}`, `{{randomString(…)}}`, `{{cnName()}}`, `{{cnPhone()}}`, `{{cnIdCard()}}`, `{{now(…)}}`, `{{timestamp()}}` and `{{$random*}}` draw a new value on every send.
 - Redirects are not followed. A Digest challenge is not answered. Nothing is written to the history, and cookies the answers set are not kept.
 - In an environment marked as production, it asks first.
 - The web version has none of this. Its sends go through the server, and an account may have only so many at once.

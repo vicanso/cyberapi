@@ -19,6 +19,7 @@ use cyberapi_core::model::{
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{
     ApiHead, ConfigAt, KEPT_VERSIONS, OutlineAt, ProjectChanges, ProjectConfig, ProjectOutline, ProjectVersion,
@@ -142,6 +143,11 @@ const OAUTH_SCOPE: &str = "oauth-tokens";
 /// D3: the account's values of a project's secret variables.
 pub(crate) fn secrets_scope(collection: &CollectionId) -> String {
     format!("secrets/{collection}")
+}
+
+/// A5 / ADR 0003: the account's persisted session runtime variables.
+pub(crate) fn runtime_scope(collection: &CollectionId) -> String {
+    format!("runtime/{collection}")
 }
 
 #[derive(Clone)]
@@ -867,7 +873,7 @@ impl CollectionStore for Scoped {
             let mut tx = this.pool.begin().await.map_err(db)?;
             this.require(&mut tx, &id, CollectionRole::Manager).await?;
             crate::git_mirror::enqueue_delete(&this, &mut tx, &id).await?;
-            for scope in [workspace_scope(&id), secrets_scope(&id)] {
+            for scope in [workspace_scope(&id), secrets_scope(&id), runtime_scope(&id)] {
                 sqlx::query(this.dialect.sql(sql::PREFS_DELETE_SCOPE))
                     .bind(scope)
                     .execute(&mut *tx)
@@ -1759,6 +1765,23 @@ impl PrefStore for Scoped {
             let mut conn = this.pool.acquire().await.map_err(db)?;
             this.require(&mut conn, &collection, CollectionRole::Viewer).await?;
             this.write_doc(&mut conn, &secrets_scope(&collection), &values).await
+        })
+    }
+
+    /// A viewer also keeps their own persisted session runtime variables.
+    fn runtime_values(&self, collection: CollectionId) -> StoreFuture<RuntimeValues> {
+        self.run(|this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            this.require(&mut conn, &collection, CollectionRole::Viewer).await?;
+            this.read_doc(&mut conn, &runtime_scope(&collection)).await
+        })
+    }
+
+    fn set_runtime_values(&self, collection: CollectionId, values: RuntimeValues) -> StoreFuture<()> {
+        self.run(|this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            this.require(&mut conn, &collection, CollectionRole::Viewer).await?;
+            this.write_doc(&mut conn, &runtime_scope(&collection), &values).await
         })
     }
 }

@@ -232,6 +232,7 @@ impl AppStore {
             runtime: Vec::new(),
             // R19: each workspace's, filled where it is sent.
             cookie_scope: cyberapi_core::cookie::CookieScope::Shared,
+            scripts: Default::default(),
         }
     }
 

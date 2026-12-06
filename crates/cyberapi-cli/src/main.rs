@@ -356,6 +356,7 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         .filter_map(|id| tree_data.apis.iter().find(|api| &api.id == id))
         .map(|api| RunStep {
             api: api.id.clone(),
+            name: api.name.clone(),
             request: api.request.clone(),
             inherited: inherit::inherited(&tree_data, &api.id),
         })
@@ -379,6 +380,7 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         secrets: Default::default(),
         runtime: Vec::new(),
         cookie_scope: Default::default(),
+        scripts: Default::default(),
     };
     let places: HashMap<ItemId, report::Place> = steps
         .iter()

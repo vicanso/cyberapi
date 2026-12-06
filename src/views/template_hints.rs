@@ -131,13 +131,19 @@ impl HintSource {
 pub fn format_source(source: &VarSource, secret: bool) -> String {
     let base = match source {
         VarSource::Extracted(api) => t!("hints.source_extracted", name = api).to_string(),
+        VarSource::Runtime => t!("hints.source_runtime").to_string(),
         VarSource::ApiOwn => t!("hints.source_api").to_string(),
         VarSource::Folder(name) => t!("hints.source_folder", name = name).to_string(),
         VarSource::NamedEnv(name) => name.clone(),
         VarSource::Shared => t!("hints.source_shared").to_string(),
         VarSource::Undefined => t!("hints.source_undefined").to_string(),
     };
-    if secret && !matches!(source, VarSource::Undefined | VarSource::Extracted(_)) {
+    if secret
+        && !matches!(
+            source,
+            VarSource::Undefined | VarSource::Extracted(_) | VarSource::Runtime
+        )
+    {
         format!("{base} · {}", t!("hints.source_secret"))
     } else {
         base

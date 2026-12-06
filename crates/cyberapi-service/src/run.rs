@@ -4,12 +4,14 @@
 //! them (`cyberapi_core::run`). Every send is kept in the history as any
 //! send is; how each went is told as it ends, to be shown.
 
-use crate::send::{Sender, send_with};
+use crate::send::{SendFailure, Sender, send_detailed};
+use crate::send_scripts::{SendMeta, SendOptions, runtime_from_pairs};
 use cyberapi_core::assertions::{self, Outcomes};
 use cyberapi_core::inherit::Inherited;
 use cyberapi_core::model::HttpRequest;
 use cyberapi_core::response::HttpResponse;
 use cyberapi_core::run::{self as rules, RunOptions, Values};
+use cyberapi_core::script::{RuntimeValues, ScriptTestResult};
 use cyberapi_core::template::Answers;
 use cyberapi_core::{CollectionId, ItemId};
 use std::future::Future;
@@ -22,6 +24,7 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct RunStep {
     pub api: ItemId,
+    pub name: String,
     pub request: HttpRequest,
     pub inherited: Inherited,
 }
@@ -40,15 +43,20 @@ pub struct StepResult {
     pub response: Result<HttpResponse, String>,
     /// The API's enabled assertions, checked.
     pub outcomes: Outcomes,
+    /// A5: `pm.test` and post-script outcomes recorded for this send.
+    pub script_tests: Vec<ScriptTestResult>,
     /// What it took for the requests after it (A2), by name.
     pub extracted: Values,
+    /// A5: updated session runtime variables produced by extractions & scripts
+    /// (excluding pass CSV/JSON data row values).
+    pub runtime: RuntimeValues,
 }
 
 impl StepResult {
-    /// It was answered, and every assertion held.
+    /// It was answered, and every assertion + script test held.
     pub fn held(&self) -> bool {
         match &self.response {
-            Ok(response) => rules::held(response, &self.outcomes),
+            Ok(response) => rules::held_with_scripts(response, &self.outcomes, &self.script_tests),
             Err(_) => false,
         }
     }
@@ -99,10 +107,12 @@ pub async fn run_with_options(
     let delay = options.delay();
     let max_attempts = 1 + options.retries;
     let passes = if rows.is_empty() { vec![Values::new()] } else { rows };
+    let mut runtime = runtime_from_pairs(&sender.runtime);
+    let total_passes = u32::try_from(passes.len()).unwrap_or(u32::MAX);
     let mut first_send = true;
     'run: for (pass, row) in passes.into_iter().enumerate() {
-        // Each pass starts from its row: what one took is its own.
-        let mut values = row;
+        // Data row overrides stay isolated to this pass (`run_row_vars`) and
+        // never pollute persisted session `runtime`.
         for (index, step) in steps.iter().enumerate() {
             if !first_send && !delay.is_zero() {
                 sleep(delay).await;
@@ -114,35 +124,72 @@ pub async fn run_with_options(
                 if attempt > 1 && !delay.is_zero() {
                     sleep(delay).await;
                 }
-                let step_sender = Sender {
+                let mut step_sender = Sender {
                     inherited: step.inherited.clone(),
+                    runtime: runtime.to_pairs(),
                     ..sender.clone()
                 };
-                let sent = send_with(
+                step_sender.inherited = step.inherited.clone();
+                let sent = send_detailed(
                     step_sender,
                     collection.clone(),
                     step.api.clone(),
                     step.request.clone(),
-                    answers.clone(),
-                    None,
-                    &values,
+                    SendOptions {
+                        answers: answers.clone(),
+                        watch: None,
+                        values: &row,
+                        meta: SendMeta {
+                            api_name: step.name.clone(),
+                            iteration: u32::try_from(pass).unwrap_or(u32::MAX),
+                            iteration_count: total_passes,
+                        },
+                    },
                 )
                 .await;
-                let (response, outcomes, extracted) = match sent {
-                    Ok(response) => {
+                let (response, outcomes, script_tests, extracted, next_runtime) = match sent {
+                    Ok(outcome) => {
                         let json = assertions::reads_json(&step.request.assertions)
-                            .then(|| response.body_json())
+                            .then(|| outcome.response.body_json())
                             .flatten();
                         let outcomes = assertions::check_all(
                             &step.request.assertions,
-                            &response,
+                            &outcome.response,
                             json.as_ref(),
                             &step.request.examples,
                         );
-                        let extracted = assertions::extract_all(&step.request.extractions, &response);
-                        (Ok(response.summary()), outcomes, extracted)
+                        let script_tests = outcome.response.script_tests.clone();
+                        (
+                            Ok(outcome.response.summary()),
+                            outcomes,
+                            script_tests,
+                            outcome.extracted,
+                            outcome.runtime,
+                        )
                     }
-                    Err(failure) => (Err(failure.to_string()), Vec::new(), Vec::new()),
+                    Err(SendFailure::PreScript { failure }) => {
+                        let label = format!("{} pre-request script", failure.error.scope.label());
+                        let message = failure.error.to_string();
+                        (
+                            Err(message),
+                            Vec::new(),
+                            vec![ScriptTestResult {
+                                name: label,
+                                scope: failure.error.scope,
+                                passed: false,
+                                error: Some(failure.error.message),
+                            }],
+                            Vec::new(),
+                            runtime.clone(),
+                        )
+                    }
+                    Err(failure) => (
+                        Err(failure.to_string()),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        runtime.clone(),
+                    ),
                 };
                 let result = StepResult {
                     pass,
@@ -150,16 +197,16 @@ pub async fn run_with_options(
                     attempts: attempt,
                     response,
                     outcomes,
+                    script_tests,
                     extracted,
+                    runtime: next_runtime,
                 };
                 if result.held() || attempt >= max_attempts {
                     break result;
                 }
             };
             let step_held = result.held();
-            for (name, value) in &result.extracted {
-                rules::set(&mut values, name, value.clone());
-            }
+            runtime = result.runtime.clone();
             report(result);
             if !step_held && options.bail {
                 break 'run;
@@ -236,9 +283,11 @@ mod tests {
                 secrets: Default::default(),
                 runtime: Vec::new(),
                 cookie_scope: Default::default(),
+                scripts: Default::default(),
             };
             let step = |id: &str| RunStep {
                 api: ItemId::new(id),
+                name: id.to_string(),
                 request: HttpRequest {
                     method: HttpMethod::Get,
                     uri: format!("https://api.example.com/{id}"),

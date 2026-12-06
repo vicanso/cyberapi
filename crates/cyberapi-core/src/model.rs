@@ -77,6 +77,12 @@ pub struct FolderSettings {
     /// B9: the http(s) address this folder syncs its APIs from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// A5: pre-request JavaScript run before APIs in this folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    /// A5: post-response JavaScript run after APIs in this folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
 }
 
 impl FolderSettings {
@@ -113,6 +119,12 @@ pub struct ProjectSettings {
     /// values stay masked either way.
     #[serde(default, skip_serializing_if = "is_false")]
     pub public_docs: bool,
+    /// A5: pre-request JavaScript run before every API in this project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    /// A5: post-response JavaScript run after every API in this project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -217,6 +229,12 @@ pub struct HttpRequest {
     /// written in Docs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_schema: Option<String>,
+    /// A5: pre-request JavaScript run before sending this API.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pre_request_script: String,
+    /// A5: post-response JavaScript run after receiving a response for this API.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
     /// What a newer version keeps in a request that this one does not
     /// read, written back as it came (`docs/batch4-design.md` §2.1): a
     /// request saved here keeps it.
@@ -247,6 +265,8 @@ struct StoredRequest {
     examples: Vec<Example>,
     variables: Vec<KvParam>,
     request_schema: Option<String>,
+    pre_request_script: String,
+    post_response_script: String,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -272,6 +292,8 @@ impl From<StoredRequest> for HttpRequest {
             examples: stored.examples,
             variables: stored.variables,
             request_schema: stored.request_schema.filter(|schema| !schema.trim().is_empty()),
+            pre_request_script: stored.pre_request_script,
+            post_response_script: stored.post_response_script,
             extra: stored.extra,
         }
     }

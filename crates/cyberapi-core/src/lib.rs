@@ -52,6 +52,7 @@ pub mod response;
 pub mod run;
 pub mod run_record;
 pub mod schema_docs;
+pub mod script;
 pub mod search;
 pub mod secrets;
 pub mod send;

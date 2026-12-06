@@ -2,10 +2,11 @@
 //! and Insomnia test / post-response scripts into native [`Assertion`]s and
 //! [`Extraction`]s, without executing any JavaScript.
 //!
-//! Any statements that cannot be safely converted — including pre-request
-//! scripts — are preserved verbatim and passed back to the caller so the
-//! importer can append them to the API's description and record them in the
-//! M1 import report ([`Lost`]).
+//! A5: convertible statements become native [`Assertion`]s and
+//! [`Extraction`]s (declared checks run once), remaining JavaScript goes into
+//! `pre_request_script` / `post_response_script` (`HttpRequest`,
+//! `FolderSettings`, or `ImportBundle`), and only calls the sandbox does not
+//! support (e.g. `pm.sendRequest`, non-`crypto-js` `require`) are recorded in [`Lost`].
 
 use super::lost::{self, Lost, ScriptPhase};
 use crate::assertions::{Assertion, Extraction, Op, Subject, TYPES};
@@ -22,9 +23,24 @@ pub(super) struct ScriptConversion {
     pub unconverted: String,
 }
 
+/// Appends `snippet` to `dest` with a blank line separator when non-empty.
+pub(super) fn append_script(dest: &mut String, snippet: &str) {
+    let normalized = normalize_script(snippet);
+    if normalized.is_empty() {
+        return;
+    }
+    if dest.trim().is_empty() {
+        *dest = normalized;
+    } else {
+        let existing = dest.trim_end().to_string();
+        *dest = format!("{existing}\n\n{normalized}");
+    }
+}
+
 /// Applies `source` (in `phase`) to `request`: converted assertions and
-/// extractions are added directly, while any unconverted statements are
-/// appended to `request.description` and pushed to `lost`.
+/// extractions are added directly, while remaining executable JavaScript goes
+/// into `pre_request_script` or `post_response_script` and only unsupported
+/// sandbox calls are reported in `lost`.
 pub(super) fn apply_script(
     request: &mut HttpRequest,
     lost: &mut Vec<Lost>,
@@ -37,7 +53,185 @@ pub(super) fn apply_script(
     for extraction in conversion.extractions {
         push_extraction_unique(&mut request.extractions, extraction);
     }
-    record_unconverted(request, lost, target, phase, &conversion.unconverted);
+    if normalize_script(&conversion.unconverted).is_empty() {
+        return;
+    }
+    match phase {
+        ScriptPhase::PreRequest => append_script(&mut request.pre_request_script, &conversion.unconverted),
+        ScriptPhase::PostResponse | ScriptPhase::Test | ScriptPhase::Other => {
+            append_script(&mut request.post_response_script, &conversion.unconverted)
+        }
+    }
+    scan_unsupported_calls(lost, target, phase, &conversion.unconverted);
+}
+
+/// Imports a folder or collection script verbatim into `pre` / `post`,
+/// reporting only unsupported sandbox calls in `lost`.
+pub(super) fn apply_container_script(
+    pre: &mut String,
+    post: &mut String,
+    lost: &mut Vec<Lost>,
+    target: &str,
+    phase: ScriptPhase,
+    source: &str,
+) {
+    let normalized = normalize_script(source);
+    if normalized.is_empty() {
+        return;
+    }
+    match phase {
+        ScriptPhase::PreRequest => append_script(pre, &normalized),
+        ScriptPhase::PostResponse | ScriptPhase::Test | ScriptPhase::Other => append_script(post, &normalized),
+    }
+    scan_unsupported_calls(lost, target, phase, &normalized);
+}
+
+/// Records statements in `source` that invoke APIs blocked or unsupported by
+/// CyberAPI's pure-computation sandbox (such as `pm.sendRequest`, `setNextRequest`,
+/// `pm.cookies.jar`, `fetch`, or `require` other than `'crypto-js'`).
+pub(super) fn scan_unsupported_calls(lost: &mut Vec<Lost>, target: &str, phase: ScriptPhase, source: &str) {
+    let normalized = normalize_script(source);
+    if normalized.is_empty() {
+        return;
+    }
+    let mut bad = Vec::new();
+    for stmt in split_statements(&normalized) {
+        let stripped = strip_js_comments(&stmt.raw);
+        let code = stripped.trim();
+        if code.is_empty() {
+            continue;
+        }
+        if statement_has_unsupported_call(code) {
+            bad.push(normalize_script(&stmt.raw));
+        }
+    }
+    if !bad.is_empty() {
+        lost::push_script(lost, target, phase, &bad.join("\n"));
+    }
+}
+
+fn statement_has_unsupported_call(code: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "pm.sendRequest",
+        "bru.sendRequest",
+        "insomnia.sendRequest",
+        "postman.setNextRequest",
+        "pm.execution.setNextRequest",
+        "bru.setNextRequest",
+        "insomnia.execution.setNextRequest",
+        "pm.cookies.jar",
+        "insomnia.cookies.jar",
+        "XMLHttpRequest",
+        "process.env",
+        "pw.",
+        "tc.",
+    ];
+    if PREFIXES.iter().any(|needle| contains_ident_token(code, needle)) {
+        return true;
+    }
+    if contains_ident_call(code, "fetch") {
+        return true;
+    }
+    has_disallowed_require(code)
+}
+
+fn contains_ident_token(code: &str, token: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = code[from..].find(token) {
+        let start = from + rel;
+        let prev_ok = start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric()
+                || bytes[start - 1] == b'_'
+                || bytes[start - 1] == b'$'
+                || bytes[start - 1] == b'.');
+        let end = start + token.len();
+        let next_ok = if token.ends_with('.') {
+            true
+        } else {
+            end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$')
+        };
+        if prev_ok && next_ok && !inside_string_literal(code, start) {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+fn contains_ident_call(code: &str, name: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = code[from..].find(name) {
+        let start = from + rel;
+        let prev_ok = start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric()
+                || bytes[start - 1] == b'_'
+                || bytes[start - 1] == b'$'
+                || bytes[start - 1] == b'.');
+        let end = start + name.len();
+        let after = code[end..].trim_start();
+        if prev_ok && after.starts_with('(') && !inside_string_literal(code, start) {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+fn has_disallowed_require(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = code[from..].find("require") {
+        let start = from + rel;
+        let prev_ok = start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric()
+                || bytes[start - 1] == b'_'
+                || bytes[start - 1] == b'$'
+                || bytes[start - 1] == b'.');
+        let after_idx = start + "require".len();
+        let rest = code[after_idx..].trim_start();
+        if prev_ok && rest.starts_with('(') && !inside_string_literal(code, start) {
+            let inner = rest[1..].trim_start();
+            let after_single = inner.strip_prefix("'crypto-js'");
+            let after_double = inner.strip_prefix("\"crypto-js\"");
+            let allowed_crypto = after_single
+                .or(after_double)
+                .is_some_and(|tail| tail.trim_start().starts_with(')'));
+            if !allowed_crypto {
+                return true;
+            }
+        }
+        from = after_idx;
+    }
+    false
+}
+
+fn inside_string_literal(code: &str, target: usize) -> bool {
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < target && i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if matches!(b, b'\'' | b'"' | b'`') {
+                    quote = Some(b);
+                }
+            }
+        }
+        i += 1;
+    }
+    quote.is_some()
 }
 
 /// Converts Bruno `.bru` `vars:post-response` pairs into [`Extraction`]s when
@@ -2934,6 +3128,35 @@ pm.expect(pm.response.json().user.name)
         );
         assert!(req.description.contains("itemCount: res.body.items.length"));
         assert!(req.description.contains("res.body.items: length 2"));
+    }
+
+    #[test]
+    fn scan_unsupported_calls_flags_only_disallowed_apis() {
+        let mut req = HttpRequest::default();
+        let mut lost = Vec::new();
+        let source = r#"
+const CryptoJS = require('crypto-js');
+pm.variables.set('sig', CryptoJS.HmacSHA256('a', 'b').toString());
+pm.sendRequest('https://other.test', () => {});
+// pm.sendRequest('commented-out')
+const util = require("lodash");
+"#;
+        apply_script(&mut req, &mut lost, "Auth / Sign", ScriptPhase::PreRequest, source);
+        assert!(req.pre_request_script.contains("CryptoJS.HmacSHA256"));
+        assert!(req.description.is_empty());
+        assert_eq!(lost.len(), 1);
+        let super::super::LostKind::Script {
+            phase,
+            source: reported,
+        } = &lost[0].kind
+        else {
+            panic!("expected script lost entry");
+        };
+        assert_eq!(*phase, ScriptPhase::PreRequest);
+        assert!(reported.contains("pm.sendRequest"));
+        assert!(reported.contains("require(\"lodash\")"));
+        assert!(!reported.contains("require('crypto-js')"));
+        assert!(!reported.contains("commented-out"));
     }
 
     #[test]

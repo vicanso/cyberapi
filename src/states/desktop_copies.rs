@@ -265,6 +265,7 @@ impl Machine {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: Default::default(),
+            scripts: Default::default(),
         }
     }
 

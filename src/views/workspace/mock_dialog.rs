@@ -418,6 +418,7 @@ mod tests {
             secrets: Default::default(),
             runtime: Vec::new(),
             cookie_scope: Default::default(),
+            scripts: Default::default(),
         };
         let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
         cx.run_until_parked();

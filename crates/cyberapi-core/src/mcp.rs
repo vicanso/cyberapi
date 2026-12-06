@@ -409,6 +409,21 @@ pub fn written(request: &HttpRequest, arguments: &Value) -> Result<HttpRequest, 
             _ => return Err("requestSchema is a JSON Schema object or its text".into()),
         };
     }
+    for (field, dest) in [
+        ("preRequestScript", &mut out.pre_request_script),
+        ("postResponseScript", &mut out.post_response_script),
+    ] {
+        if let Some(value) = given(field) {
+            let text = value.as_str().ok_or_else(|| format!("{field} is text"))?;
+            if text.len() > crate::script::MAX_SCRIPT_SOURCE_BYTES {
+                return Err(format!(
+                    "{field} exceeds {} bytes",
+                    crate::script::MAX_SCRIPT_SOURCE_BYTES
+                ));
+            }
+            *dest = text.to_string();
+        }
+    }
     Ok(out)
 }
 

@@ -605,7 +605,10 @@ pub enum RequestTab {
     Body,
     Query,
     Headers,
+    /// How it signs in (F4.12 / #66).
     Auth,
+    /// Pre-request / post-response JavaScript (A5).
+    Scripts,
     /// What its answers are checked against (A1).
     Assertions,
     /// The API's own sending settings (#71).
@@ -624,6 +627,7 @@ impl RequestTab {
                 Self::Body,
                 Self::Headers,
                 Self::Auth,
+                Self::Scripts,
                 Self::Assertions,
                 Self::Settings,
                 Self::Docs,
@@ -634,6 +638,7 @@ impl RequestTab {
                 Self::Query,
                 Self::Headers,
                 Self::Auth,
+                Self::Scripts,
                 Self::Assertions,
                 Self::Settings,
                 Self::Docs,
@@ -643,6 +648,7 @@ impl RequestTab {
                 Self::Query,
                 Self::Headers,
                 Self::Auth,
+                Self::Scripts,
                 Self::Assertions,
                 Self::Settings,
                 Self::Docs,
@@ -656,6 +662,7 @@ impl RequestTab {
             Self::Query => "query",
             Self::Headers => "header",
             Self::Auth => "auth",
+            Self::Scripts => "scripts",
             Self::Assertions => "assertions",
             Self::Settings => "settings",
             Self::Docs => "docs",
@@ -668,6 +675,7 @@ impl RequestTab {
             "query" => Some(Self::Query),
             "header" => Some(Self::Headers),
             "auth" => Some(Self::Auth),
+            "scripts" => Some(Self::Scripts),
             "assertions" => Some(Self::Assertions),
             "settings" => Some(Self::Settings),
             "docs" => Some(Self::Docs),
@@ -914,6 +922,7 @@ mod tests {
                 RequestTab::Body,
                 RequestTab::Headers,
                 RequestTab::Auth,
+                RequestTab::Scripts,
                 RequestTab::Assertions,
                 RequestTab::Settings,
                 RequestTab::Docs
