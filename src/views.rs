@@ -4,6 +4,7 @@
 mod about_dialog;
 mod access_dialog;
 mod accounts_dialog;
+mod ai_section;
 mod cookies_dialog;
 mod dashboard;
 mod env_color;

@@ -626,21 +626,22 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 ### 第 5 批
 
-#### H3 AI 动作
+#### H3 AI 动作（**已完成**）
 
 - 已定：
   - 只在具体位置嵌几个动作。不做聊天，也不做能操作项目的助手，那部分交给外部 AI 经 MCP 完成。
   - 动作有四个：响应面板的“根据这个响应生成断言”；脚本编辑器的“用自然语言写或改脚本”；出错时的“解释这个错误响应”；请求体的“按描述或 Schema 生成示例”。
   - 模型统一用 OpenAI 兼容协议（Chat Completions）。桌面版由读者自己配置地址、模型和密钥；网页版由运维在 bridge 的启动选项里配置，经 bridge 转发，密钥不下发到浏览器。
   - 默认关闭，没配置时不显示任何入口。每次调用前都能看到要发出去的内容，秘密变量打码。
+  - 桌面端未配置本地 AI 且已登录开启 AI 的服务器时，仅该服务器所属项目可复用服务器 AI 代理；纯本地项目绝不向团队服务器发送上下文（配置了本地 AI 时所有项目统一走本地 AI）。
 - 默认：
   - AI 的产出只填进编辑器或显示为建议，读者确认后才写入；不自动保存，不自动发送。
   - 桌面版的密钥用 F18 的主密钥加密存放，不进项目、不同步、不进备份。
   - 网页版：bridge 新增一个转发接口，按账号限流。AI 端点由运维配置，允许内网地址（与 G9 同理）。
   - 发出去的内容里，响应体最多 32 KB，超出部分截断，并在预览里写明。
   - 边收边显示，复用 `cyberapi_core::ai_stream` 对 OpenAI 流的解析。
-  - 待定：桌面版登录服务器后，本机没配置 AI 而服务器配置了时，要不要经服务器使用。
 - 文档：`docs/FEATURES*.md`、`docs/DEPLOY*.md`（选项），两种语言都要改；Helm chart 也要跟上。
+- 实现摘要：L0 `crates/cyberapi-core/src/ai_actions.rs` 提供 4 类脱敏提示词构造（`SecretValues` 替换为 `••••`、敏感头与参数脱敏、32 KB UTF-8 安全截断与截断标记）、OpenAI 兼容请求与流式/非流式解析；`cyberapi-store-bridge` 新增 `ai_status`/`stream_ai` 与纯 `futures` `EngineTransport::post_stream` 流式传输；`cyberapi-bridge` 新增 `--ai-endpoint`/`--ai-model`/`--ai-api-key`/`--ai-rate-limit`、`POST /v1/ai` 与 `POST /v1/ai/stream` 代理（拒收 `cat_` MCP 令牌、`TargetPolicy::Anywhere` 无重定向、按账号每分钟滑窗限流、`deploy/helm/cyberapi` `bridge.ai.*`）；GUI 新增 `ai_local.rs`（F18 主密钥加密存 `<data_dir>/ai.json` `0600`）、`states::ai`（严格区分本地覆盖、网页端代理与桌面端仅服务器项目回退，带非流式回退）、`views::ai_section`（**设置 → AI** 开关与实时测试连接）、`views::workspace::ai_actions`（路由标签、32 KB 截断告警、默认展开可折叠提示词预览、实时流式指标、断言勾选+实时核验 / 脚本与 4 空格 JSON 确认写入 / Markdown 错误解释）及四处按路由门控的界面入口；桌面/Wasm/CLI/Bridge/SQL 门禁与实窗巡检通过，发布包 `.wasm.zst` 为 `8,969,030` B（预算 `9,646,899` B）。
 
 ### 第 6 批
 

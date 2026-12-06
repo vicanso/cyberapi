@@ -19,6 +19,14 @@
 {{- fail "bridge.gitMirror cannot set both an HTTP token (token/existingSecret) and sshKeySecret" }}
 {{- end }}
 {{- $monKey := or .Values.bridge.monitors.key .Values.bridge.monitors.existingSecret }}
+{{- $aiEndpoint := .Values.bridge.ai.endpoint }}
+{{- $aiModel := .Values.bridge.ai.model }}
+{{- $aiKey := or .Values.bridge.ai.apiKey .Values.bridge.ai.existingSecret }}
+{{- $aiAny := or $aiEndpoint $aiModel }}
+{{- $aiReady := and $aiEndpoint $aiModel }}
+{{- if and $aiAny (not $aiReady) }}
+{{- fail "bridge.ai needs endpoint and model together" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -161,6 +169,23 @@ spec:
             {{- with .Values.bridge.monitors.keepRuns }}
             - name: CYBERAPI_BRIDGE_MONITOR_KEEP_RUNS
               value: {{ . | quote }}
+            {{- end }}
+            {{- if $aiReady }}
+            - name: CYBERAPI_BRIDGE_AI_ENDPOINT
+              value: {{ $aiEndpoint | quote }}
+            - name: CYBERAPI_BRIDGE_AI_MODEL
+              value: {{ $aiModel | quote }}
+            {{- if $aiKey }}
+            - name: CYBERAPI_BRIDGE_AI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.ai.existingSecret | default (include "cyberapi.secretName" .) }}
+                  key: {{ ternary .Values.bridge.ai.existingSecretKey "ai-api-key" (not (empty .Values.bridge.ai.existingSecret)) }}
+            {{- end }}
+            {{- with .Values.bridge.ai.rateLimit }}
+            - name: CYBERAPI_BRIDGE_AI_RATE_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- with .Values.bridge.extraEnv }}
             {{- toYaml . | nindent 12 }}

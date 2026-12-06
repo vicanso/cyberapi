@@ -14,6 +14,7 @@ pub use window::is_settings_window;
 use crate::json_view_local::JsonView;
 use crate::states::{AppStore, UpdateEvent, UpdatePhase};
 use crate::this_build;
+use crate::views::ai_section::AiSection;
 use crate::views::fixed_rem::fixed_rem;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::json_tree::json_view_label;
@@ -104,6 +105,7 @@ enum Section {
     Requests,
     Window,
     Server,
+    Ai,
     Data,
     About,
 }
@@ -116,6 +118,7 @@ impl Section {
             Self::Requests => t!("settings.section_requests"),
             Self::Window => t!("settings.section_window"),
             Self::Server => t!("server.title"),
+            Self::Ai => t!("settings.section_ai"),
             Self::Data => t!("settings.section_data"),
             Self::About => t!("settings.section_about"),
         }
@@ -129,6 +132,7 @@ impl Section {
             Self::Requests => t!("settings.section_requests_desc"),
             Self::Window => t!("settings.section_window_desc"),
             Self::Server => t!("server.hint"),
+            Self::Ai => t!("settings.section_ai_desc"),
             Self::Data => t!("settings.section_data_desc"),
             Self::About => t!("settings.section_about_desc"),
         }
@@ -142,6 +146,7 @@ impl Section {
             Self::Requests => "settings-requests",
             Self::Window => "settings-window",
             Self::Server => "settings-server",
+            Self::Ai => "settings-ai",
             Self::Data => "settings-data",
             Self::About => "settings-about",
         }
@@ -268,6 +273,8 @@ pub struct SettingsView {
     confirming: Option<Clearing>,
     /// The desktop's bridge (`docs/server-sync.md` step 5).
     server: Option<Entity<ServerSection>>,
+    /// H3: desktop-local AI provider settings.
+    ai: Option<Entity<AiSection>>,
     /// What the last update check asked for here answered, when it found
     /// nothing to show.
     update_note: Option<String>,
@@ -544,6 +551,7 @@ impl SettingsView {
             .server()
             .cloned()
             .map(|state| cx.new(|cx| ServerSection::new(state, window, cx)));
+        let ai = this_build::configures_local_ai().then(|| cx.new(|cx| AiSection::new(window, cx)));
         if let Some(updates) = AppStore::global(cx).updates().cloned() {
             subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
             subscriptions.push(cx.subscribe(&updates, |this: &mut Self, _, event, cx| {
@@ -584,6 +592,7 @@ impl SettingsView {
             pending: None,
             confirming: None,
             server,
+            ai,
             update_note: None,
             _subscriptions: subscriptions,
         }
@@ -877,6 +886,7 @@ impl SettingsView {
             Section::Requests,
             Section::Window,
             Section::Server,
+            Section::Ai,
             Section::Data,
             Section::About,
         ]
@@ -884,6 +894,7 @@ impl SettingsView {
         .filter(|section| match section {
             Section::Window => this_build::sizes_window(),
             Section::Server => self.server.is_some(),
+            Section::Ai => self.ai.is_some(),
             _ => true,
         })
         .collect()
@@ -1107,6 +1118,7 @@ impl SettingsView {
                 .map(|server| server.into_any_element())
                 .into_iter()
                 .collect(),
+            Section::Ai => self.ai.clone().map(|ai| ai.into_any_element()).into_iter().collect(),
             Section::Data => self.render_data(cx),
             Section::About => {
                 let mut rows = self.render_updates(cx);

@@ -16,6 +16,7 @@ use cyberapi_core::ItemId;
 use cyberapi_core::model::{FolderSettings, ProjectSettings};
 use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS};
 use cyberapi_core::script::ScriptScope;
+use cyberapi_core::shared_script::{ExportedFunction, parse_exports};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -307,6 +308,7 @@ fn new_folder_settings_view(
         id: id.clone(),
         name: folder.name.clone(),
     };
+    let shared_signatures: Vec<String> = inherited_outer.iter().map(ExportedFunction::signature).collect();
     let shared_script = cx.new(|cx| {
         SharedScriptEditor::new(
             folder.settings.shared_script.clone(),
@@ -316,6 +318,7 @@ fn new_folder_settings_view(
             window,
             cx,
         )
+        .with_workspace(workspace.clone())
     });
     let scripts = cx.new(|cx| {
         ScriptFields::new(
@@ -326,6 +329,7 @@ fn new_folder_settings_view(
             window,
             cx,
         )
+        .with_ai_context(workspace.clone(), None, shared_signatures)
     });
     let description = cx.new(|cx| {
         let mut editor = EditorState::new(window, cx)
@@ -415,10 +419,22 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
             settings.shared_script.clone(),
         )
     };
+    let shared_signatures: Vec<String> = parse_exports(&shared_src, &ScriptScope::Project)
+        .into_iter()
+        .map(|func| func.signature())
+        .collect();
     let auth = cx.new(|cx| AuthEditor::new(AuthFor::Project, workspace.clone(), window, cx));
-    let scripts = cx.new(|cx| ScriptFields::new(pre, post, editable, true, window, cx));
-    let shared =
-        cx.new(|cx| SharedScriptEditor::new(shared_src, ScriptScope::Project, Vec::new(), editable, window, cx));
+    let scripts = cx.new(|cx| {
+        ScriptFields::new(pre, post, editable, true, window, cx).with_ai_context(
+            workspace.clone(),
+            None,
+            shared_signatures,
+        )
+    });
+    let shared = cx.new(|cx| {
+        SharedScriptEditor::new(shared_src, ScriptScope::Project, Vec::new(), editable, window, cx)
+            .with_workspace(workspace.clone())
+    });
     ProjectEditors {
         editable,
         auth,

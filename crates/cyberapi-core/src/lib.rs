@@ -4,6 +4,7 @@
 //! browser and on the bridge, and it is tested without any of them.
 
 pub mod access;
+pub mod ai_actions;
 pub mod ai_stream;
 pub mod assertions;
 pub mod auth;

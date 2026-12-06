@@ -102,6 +102,7 @@ pub fn run(origin: String, ui_font: Vec<u8>, prefs: String) {
         directory: Some(bridge.directory()),
         versions: Some(bridge.versions()),
         monitors: Some(bridge.monitors()),
+        ai_transport: Some(transport.clone()),
         sign_out: Some(sign_out),
         ..Default::default()
     };

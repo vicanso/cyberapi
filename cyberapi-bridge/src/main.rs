@@ -5,7 +5,7 @@
 //! ```
 
 use clap::Parser;
-use cyberapi_bridge::{Bridge, GitMirrorOptions, MonitorOptions};
+use cyberapi_bridge::{AiOptions, Bridge, DEFAULT_AI_RATE_LIMIT, GitMirrorOptions, MonitorOptions};
 use cyberapi_core::monitor::{DEFAULT_MIN_INTERVAL_SECS, DEFAULT_MONITOR_RUN_LIMIT};
 use cyberapi_http::{NativeEngine, TargetPolicy};
 use cyberapi_store_sql::SqlStore;
@@ -127,6 +127,18 @@ struct Args {
     /// G7 / R16a (*0.7.1*): external base URL included in notification webhook links.
     #[arg(long, env = "CYBERAPI_BRIDGE_PUBLIC_URL")]
     public_url: Option<String>,
+    /// H3: OpenAI-compatible AI endpoint URL (`https://api.openai.com/v1` or local gateway; intranet allowed).
+    #[arg(long, env = "CYBERAPI_BRIDGE_AI_ENDPOINT")]
+    ai_endpoint: Option<String>,
+    /// H3: model name sent to the configured OpenAI-compatible endpoint.
+    #[arg(long, env = "CYBERAPI_BRIDGE_AI_MODEL")]
+    ai_model: Option<String>,
+    /// H3: optional API key for the AI endpoint (never sent to clients).
+    #[arg(long, env = "CYBERAPI_BRIDGE_AI_API_KEY", hide_env_values = true)]
+    ai_api_key: Option<String>,
+    /// H3: maximum AI action requests each signed-in account may trigger per minute.
+    #[arg(long, env = "CYBERAPI_BRIDGE_AI_RATE_LIMIT", default_value_t = NonZeroUsize::new(DEFAULT_AI_RATE_LIMIT).expect("not zero"))]
+    ai_rate_limit: NonZeroUsize,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -166,6 +178,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         allowed: args.allow_targets,
     };
     let engine = NativeEngine::new(tokio::runtime::Handle::current(), policy);
+    let ai_engine = Arc::new(NativeEngine::new(
+        tokio::runtime::Handle::current(),
+        TargetPolicy::Anywhere,
+    ));
     let bridge = Bridge::new(
         store,
         Arc::new(engine),
@@ -196,7 +212,16 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         min_interval_secs: args.monitor_min_interval,
         keep_runs: args.monitor_keep_runs.get(),
         public_url: args.public_url,
-    })?;
+    })?
+    .with_ai(
+        AiOptions {
+            endpoint: args.ai_endpoint,
+            model: args.ai_model,
+            api_key: args.ai_api_key,
+            rate_limit_per_minute: args.ai_rate_limit.get(),
+        },
+        ai_engine,
+    )?;
     bridge.spawn_housekeeping();
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let at = format!("{base_path}/");

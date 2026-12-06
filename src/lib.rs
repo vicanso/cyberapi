@@ -9,6 +9,7 @@
 // gpui-component, and set by `i18n::apply`.
 rust_i18n::i18n!("locales", fallback = "en");
 
+mod ai_local;
 #[cfg(not(target_family = "wasm"))]
 mod assets;
 mod drafts_local;
@@ -104,6 +105,8 @@ pub struct Extras {
     pub versions: Option<Arc<dyn VersionStore>>,
     /// G7: server-only scheduled monitors and notification channels.
     pub monitors: Option<Arc<dyn MonitorStore>>,
+    /// H3: the browser's transport to the bridge for `/v1/ai` and `/v1/ai/stream`.
+    pub ai_transport: Option<Arc<dyn cyberapi_store_bridge::Transport>>,
     /// Ends the browser's login; the page then asks for one again.
     pub sign_out: Option<SignOut>,
 }

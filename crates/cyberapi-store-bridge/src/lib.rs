@@ -24,6 +24,7 @@
 //! exchange.
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
+use cyberapi_core::ai_actions::{AiChatRequest, ServerAiStatus};
 use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
     AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
@@ -94,6 +95,12 @@ pub const SEND_PATH: &str = "/v1/send";
 /// Where a watched send goes; its answer is NDJSON, one [`StreamReply`] a
 /// line.
 pub const SEND_STREAM_PATH: &str = "/v1/send/stream";
+
+/// H3: queries whether the bridge has an AI proxy configured (and its public model name).
+pub const AI_STATUS_PATH: &str = "/v1/ai";
+
+/// H3: streams OpenAI-compatible AI completion chunks proxied through the bridge as NDJSON [`StreamReply`].
+pub const AI_STREAM_PATH: &str = "/v1/ai/stream";
 
 /// One line of a watched send's answer: what the engine told as the event
 /// stream came, then how the send ended — the exchange's body left out
@@ -1251,6 +1258,90 @@ impl BridgeHttpEngine {
     }
 }
 
+/// Queries whether the bridge has an AI proxy enabled. Older bridges without
+/// the route (`404`) are treated as disabled rather than failing.
+pub async fn ai_status(transport: &dyn Transport) -> Result<ServerAiStatus, String> {
+    let response = transport.post(AI_STATUS_PATH, Vec::new()).await?;
+    match response.status {
+        200 => serde_json::from_slice::<ServerAiStatus>(&response.body).map_err(|e| e.to_string()),
+        404 => Ok(ServerAiStatus::default()),
+        status => Err(format!(
+            "the bridge answered {status}: {}",
+            String::from_utf8_lossy(&response.body)
+        )),
+    }
+}
+
+/// H3: streams an OpenAI-compatible AI chat completion via the bridge's `/v1/ai/stream`.
+pub fn stream_ai(transport: Arc<dyn Transport>, request: &AiChatRequest, watch: Watch) -> SendFuture {
+    let body = match serde_json::to_vec(request) {
+        Ok(body) => body,
+        Err(error) => {
+            return Box::pin(async move {
+                Err(SendError::Bridge {
+                    message: error.to_string(),
+                })
+            });
+        }
+    };
+    stream_watched_ndjson(transport, AI_STREAM_PATH, body, watch)
+}
+
+fn stream_watched_ndjson(transport: Arc<dyn Transport>, path: &'static str, body: Vec<u8>, watch: Watch) -> SendFuture {
+    Box::pin(async move {
+        let bridge = |message: String| SendError::Bridge { message };
+        let mut streamed = transport.post_stream(path, body).await.map_err(bridge)?;
+        if streamed.status != 200 {
+            let mut answer = Vec::new();
+            while let Some(Ok(piece)) = streamed.pieces.next().await {
+                answer.extend(piece);
+            }
+            return Err(bridge(match streamed.status {
+                401 => "not signed in".into(),
+                status => format!("answered {status}: {}", String::from_utf8_lossy(&answer)),
+            }));
+        }
+        let mut told = Told::new();
+        let mut line = Vec::new();
+        let mut stop = watch.stop.clone();
+        loop {
+            let next = match futures::future::select(&mut stop, streamed.pieces.next()).await {
+                futures::future::Either::Left(_) => return told.ended(StreamEnd::Stopped),
+                futures::future::Either::Right((next, _)) => next,
+            };
+            let piece = match next {
+                Some(Ok(piece)) => piece,
+                Some(Err(message)) => return told.ended(StreamEnd::Failed { message }),
+                None => {
+                    let message = "the bridge ended the answer early".to_string();
+                    return told.ended(StreamEnd::Failed { message });
+                }
+            };
+            for byte in piece {
+                if byte != b'\n' {
+                    line.push(byte);
+                    continue;
+                }
+                let reply: StreamReply =
+                    serde_json::from_slice(&std::mem::take(&mut line)).map_err(|e| bridge(e.to_string()))?;
+                match reply {
+                    StreamReply::Progress(progress) => {
+                        told.add(&progress);
+                        (watch.progress)(progress);
+                    }
+                    StreamReply::Done(SendReply::Ok(mut exchange)) => {
+                        if exchange.stream.is_some() {
+                            exchange.body = told.body;
+                        }
+                        return Ok(*exchange);
+                    }
+                    StreamReply::Done(SendReply::Err(error)) => return Err(error),
+                }
+            }
+        }
+    })
+}
+
 impl HttpEngine for BridgeHttpEngine {
     fn send(&self, request: PreparedRequest) -> SendFuture {
         let transport = self.transport.clone();
@@ -1276,60 +1367,12 @@ impl HttpEngine for BridgeHttpEngine {
     }
 
     fn send_watched(&self, request: PreparedRequest, watch: Watch) -> SendFuture {
-        let transport = self.transport.clone();
-        Box::pin(async move {
-            let bridge = |message: String| SendError::Bridge { message };
-            let body = serde_json::to_vec(&request).map_err(|e| bridge(e.to_string()))?;
-            let mut streamed = transport.post_stream(SEND_STREAM_PATH, body).await.map_err(bridge)?;
-            if streamed.status != 200 {
-                let mut answer = Vec::new();
-                while let Some(Ok(piece)) = streamed.pieces.next().await {
-                    answer.extend(piece);
-                }
-                return Err(bridge(match streamed.status {
-                    401 => "not signed in".into(),
-                    status => format!("answered {status}: {}", String::from_utf8_lossy(&answer)),
-                }));
-            }
-            let mut told = Told::new();
-            let mut line = Vec::new();
-            let mut stop = watch.stop.clone();
-            loop {
-                let next = match futures::future::select(&mut stop, streamed.pieces.next()).await {
-                    futures::future::Either::Left(_) => return told.ended(StreamEnd::Stopped),
-                    futures::future::Either::Right((next, _)) => next,
-                };
-                let piece = match next {
-                    Some(Ok(piece)) => piece,
-                    Some(Err(message)) => return told.ended(StreamEnd::Failed { message }),
-                    None => {
-                        let message = "the bridge ended the answer early".to_string();
-                        return told.ended(StreamEnd::Failed { message });
-                    }
-                };
-                for byte in piece {
-                    if byte != b'\n' {
-                        line.push(byte);
-                        continue;
-                    }
-                    let reply: StreamReply =
-                        serde_json::from_slice(&std::mem::take(&mut line)).map_err(|e| bridge(e.to_string()))?;
-                    match reply {
-                        StreamReply::Progress(progress) => {
-                            told.add(&progress);
-                            (watch.progress)(progress);
-                        }
-                        StreamReply::Done(SendReply::Ok(mut exchange)) => {
-                            if exchange.stream.is_some() {
-                                exchange.body = told.body;
-                            }
-                            return Ok(*exchange);
-                        }
-                        StreamReply::Done(SendReply::Err(error)) => return Err(error),
-                    }
-                }
-            }
-        })
+        let bridge = |message: String| SendError::Bridge { message };
+        let body = match serde_json::to_vec(&request).map_err(|e| bridge(e.to_string())) {
+            Ok(body) => body,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        stream_watched_ndjson(self.transport.clone(), SEND_STREAM_PATH, body, watch)
     }
 }
 

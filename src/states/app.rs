@@ -1,7 +1,7 @@
 //! What the whole application shares: the stores, where the reader is, and
 //! their settings.
 
-use super::{LocalMcpState, ServerState, ServerStatus, UpdateState, run_serial, run_store};
+use super::{AiRoute, AiState, LocalMcpState, ServerState, ServerStatus, UpdateState, run_serial, run_store};
 use crate::json_view_local::JsonView;
 use crate::this_build::DeepLink;
 use crate::{Extras, this_build};
@@ -45,6 +45,7 @@ pub struct AppStore {
     updates: Option<Entity<UpdateState>>,
     /// H2: the desktop's local loopback MCP server (`127.0.0.1`).
     local_mcp: Option<Entity<LocalMcpState>>,
+    ai: Entity<AiState>,
     /// C4: the OAuth tokens had while the app runs, every send's.
     tokens: Arc<Tokens>,
 }
@@ -84,6 +85,8 @@ impl AppStore {
             let engine = engine.clone();
             cx.new(|cx| LocalMcpState::new(storage, engine, copies, initial_account, cx))
         });
+        let ai_transport = extras.ai_transport.clone();
+        let ai = cx.new(|cx| AiState::new(ai_transport, cx));
         cx.set_global(Self {
             storage,
             engine,
@@ -92,6 +95,7 @@ impl AppStore {
             server,
             updates,
             local_mcp,
+            ai,
             // C4: the reader's, kept in their store.
             tokens: Arc::new(Tokens::stored()),
         });
@@ -124,6 +128,7 @@ impl AppStore {
             saves: Arc::default(),
             backing_up: None,
         });
+        let ai = cx.new(|_| AiState::empty_for_test());
         cx.set_global(Self {
             storage,
             engine,
@@ -132,6 +137,42 @@ impl AppStore {
             server: None,
             updates: None,
             local_mcp: None,
+            ai,
+            tokens: Arc::new(Tokens::stored()),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_with(storage: Storage, engine: Arc<dyn HttpEngine>, extras: Extras, cx: &mut App) {
+        let state = cx.new(|_| AppState {
+            route: Route::Dashboard,
+            prefs: AppPrefs::default(),
+            json_view: JsonView::default(),
+            me: None,
+            opening: None,
+            importing: None,
+            selecting: None,
+            deep_link: None,
+            save_task: None,
+            saves: Arc::default(),
+            backing_up: None,
+        });
+        let server = extras.sign_out.is_none().then(|| {
+            let engine = engine.clone();
+            let copies = extras.copies.clone();
+            cx.new(|cx| ServerState::new(engine, copies, cx))
+        });
+        let ai_transport = extras.ai_transport.clone();
+        let ai = cx.new(|cx| AiState::new(ai_transport, cx));
+        cx.set_global(Self {
+            storage,
+            engine,
+            extras,
+            state,
+            server,
+            updates: None,
+            local_mcp: None,
+            ai,
             tokens: Arc::new(Tokens::stored()),
         });
     }
@@ -253,6 +294,52 @@ impl AppStore {
     /// H2: the desktop's local loopback MCP server.
     pub fn local_mcp(&self) -> Option<&Entity<LocalMcpState>> {
         self.local_mcp.as_ref()
+    }
+
+    /// H3: desktop-local AI settings and browser-bridge AI capability.
+    pub fn ai(&self) -> &Entity<AiState> {
+        &self.ai
+    }
+
+    /// H3: resolves which AI backend serves actions for `collection_id`.
+    ///
+    /// When desktop local AI is enabled & configured, it handles all projects.
+    /// Otherwise on desktop, only server project copies owned by the signed-in
+    /// account (`server.mine`) fall back to the server's `/v1/ai/stream`.
+    pub fn ai_route_for(&self, collection_id: Option<&CollectionId>, cx: &App) -> Option<AiRoute> {
+        if this_build::configures_local_ai() {
+            let local = self.ai.read(cx).local();
+            if local.is_configured() {
+                return Some(AiRoute::Local {
+                    endpoint: local.endpoint.clone(),
+                    model: local.model.clone(),
+                    api_key: local.api_key.clone(),
+                });
+            }
+        }
+        if let Some(transport) = &self.extras.ai_transport {
+            let status = self.ai.read(cx).web_status();
+            if status.enabled {
+                return Some(AiRoute::Server {
+                    model: status.model.clone().unwrap_or_default(),
+                    address: None,
+                    transport: transport.clone(),
+                });
+            }
+            return None;
+        }
+        let cid = collection_id?;
+        let server = self.server.as_ref()?.read(cx);
+        let status = server.ai_status();
+        if !status.enabled || server.mine(cid).is_none() {
+            return None;
+        }
+        let transport = server.ai_transport()?;
+        Some(AiRoute::Server {
+            model: status.model.clone().unwrap_or_default(),
+            address: Some(server.address().to_string()),
+            transport,
+        })
     }
 }
 

@@ -83,6 +83,15 @@ bridge:
     existingSecretKey: monitor-key
     minInterval: ""
     keepRuns: ""
+  # Built-in AI actions proxy: OpenAI-compatible Chat Completions endpoint,
+  # model name, optional API key, and per-account requests/minute rate limit.
+  ai:
+    endpoint: ""
+    model: ""
+    apiKey: ""
+    existingSecret: ""
+    existingSecretKey: ai-api-key
+    rateLimit: ""
 
 service:
   type: ClusterIP

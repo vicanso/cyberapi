@@ -2,6 +2,7 @@
 //! hold what is true and decide what changes. Views read them and forward
 //! intent; only these call the stores.
 
+mod ai;
 mod api;
 mod app;
 mod cookies;
@@ -23,6 +24,7 @@ mod variables;
 mod workspace;
 mod workspace_runtime;
 
+pub use ai::{AiRoute, AiState, AiStreamProgress, run_ai_chat, test_local_ai_connection};
 pub use api::{ApiEvent, ApiState, GrpcDefinitions, remember_typed, typed_prompts};
 pub use app::{AppEvent, AppState, AppStore, Route};
 pub use cookies::{CookieKey, CookiesEvent, CookiesState, cookie_key};

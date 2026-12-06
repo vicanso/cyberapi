@@ -138,7 +138,7 @@ helm install cyberapi deploy/helm/cyberapi \
 
 - **数据库**：`store.existingSecret`（及 `store.existingSecretKey`，默认 `store-url`）指向你自己的 Secret；或者用 `store.url`，由 chart 写进它生成的 Secret。两者都没有时拒绝安装。
 - **第一个管理员**：`setupToken.value` 或 `setupToken.existingSecret`；都没有时初始化 token 在日志里（`kubectl logs deploy/cyberapi | grep -i "setup token"`）。
-- **上面的选项**都有对应的 value：`bridge.basePath`（Ingress 的路径要和它一致）、`bridge.allowTargets`（列表）、`bridge.publicOnly`（默认开启；请求只发往公网地址）、`bridge.maxSends`（*0.4.1*；留空即 bridge 的默认值）、`bridge.insecureCookie`、`bridge.oidc`（*0.4.1*；issuer、client id、client secret，以及可选的回调地址）、`bridge.gitMirror`（*0.7.1*；单向 Git 镜像选项，启用时自动挂载 `/tmp` 并支持 `sshKeySecret` / `sshKnownHostsConfigMap`）、`bridge.publicUrl`（*0.7.1*；通知链接使用的外部基准地址）、`bridge.monitors`（*0.7.1*；定时监控密钥 Secret 挂载、最短间隔和保留记录数），其余用 `bridge.extraArgs` / `bridge.extraEnv`。
+- **上面的选项**都有对应的 value：`bridge.basePath`（Ingress 的路径要和它一致）、`bridge.allowTargets`（列表）、`bridge.publicOnly`（默认开启；请求只发往公网地址）、`bridge.maxSends`（*0.4.1*；留空即 bridge 的默认值）、`bridge.insecureCookie`、`bridge.oidc`（*0.4.1*；issuer、client id、client secret，以及可选的回调地址）、`bridge.gitMirror`（*0.7.1*；单向 Git 镜像选项，启用时自动挂载 `/tmp` 并支持 `sshKeySecret` / `sshKnownHostsConfigMap`）、`bridge.publicUrl`（*0.7.1*；通知链接使用的外部基准地址）、`bridge.monitors`（*0.7.1*；定时监控密钥 Secret 挂载、最短间隔和保留记录数）、`bridge.ai`（`endpoint`、`model`、`apiKey` / `existingSecret`、`rateLimit`），其余用 `bridge.extraArgs` / `bridge.extraEnv`。
 - **一个副本**（`replicaCount: 1`）：登录限流、MCP 调用限制和同时发送的请求数都是在各自进程里计数的；开启 `bridge.gitMirror.url` 且部署多个副本时，会通过数据库顾问锁只让其中一个实例推送；多个副本上的定时监控调度器同样通过数据库顾问锁只由一个实例领跑执行。Pod 以非 root 用户、只读根文件系统运行，连上数据库后才算就绪。
 - **TLS** 交给 Ingress（`ingress.tls`），这样登录 Cookie 保持 `Secure`。要用 chart 之外的版本就设 `image.tag`（`nightly` 跟随 `main`）。
 
@@ -172,6 +172,10 @@ helm install cyberapi deploy/helm/cyberapi \
 | `--monitor-min-interval <秒>` | `CYBERAPI_BRIDGE_MONITOR_MIN_INTERVAL` | *0.7.1*。监控计划允许的最短时间间隔（秒），默认 `300`（5 分钟）。 |
 | `--monitor-keep-runs <n>` | `CYBERAPI_BRIDGE_MONITOR_KEEP_RUNS` | *0.7.1*。每个定时监控在数据库保留的最近运行记录条数，默认 `50`。 |
 | `--public-url <url>` | `CYBERAPI_BRIDGE_PUBLIC_URL` | *0.7.1*。对外访问的浏览器基准地址，用于在监控告警与通知消息中附上结果直达链接。 |
+| `--ai-endpoint <url>` | `CYBERAPI_BRIDGE_AI_ENDPOINT` | `/v1/ai` 与 `/v1/ai/stream` 代理使用的 OpenAI 兼容端点地址（需与 `--ai-model` 成对设置；允许内网地址，不跟随重定向）。留空则默认关闭 AI 动作入口。 |
+| `--ai-model <模型>` | `CYBERAPI_BRIDGE_AI_MODEL` | 服务端转发时使用的模型标识（需与 `--ai-endpoint` 成对设置）。 |
+| `--ai-api-key <key>` | `CYBERAPI_BRIDGE_AI_API_KEY` | 可选的 Bearer API Key，仅保留在 bridge 端（建议通过环境变量或 Secret 注入，绝不下发到浏览器）。 |
+| `--ai-rate-limit <n>` | `CYBERAPI_BRIDGE_AI_RATE_LIMIT` | 每个账号每 60 秒最多调用 `/v1/ai/stream` 的次数，默认 `20`。 |
 | `--insecure-cookie` | | 登录 Cookie 不带 `Secure`，用于在自己机器上走纯 HTTP。 |
 | `--www <dir>` | | 用这个目录作为页面，代替内置的页面（开发用）。 |
 | | `RUST_LOG` | 日志详细程度：默认 `info`，`debug` 更详细。日志写到标准输出。 |

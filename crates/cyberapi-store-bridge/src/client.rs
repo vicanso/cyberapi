@@ -4,15 +4,16 @@
 //! instead ([`LoginForm::bearer`]), keeps it, and sends it back as a bearer
 //! token. Its calls go out on any [`HttpEngine`]: the desktop's own.
 
-use crate::{Response, STORE_PATH, Transport};
+use crate::{Response, STORE_PATH, Streamed, Transport};
 use cyberapi_core::directory::Me;
 use cyberapi_core::model::HttpMethod;
 use cyberapi_core::prefs::{HttpVersion, Timeouts};
-use cyberapi_http::{HttpEngine, PreparedRequest};
+use cyberapi_http::{HttpEngine, PreparedRequest, Progress, Watch, stop_signal};
+use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const LOGIN_PATH: &str = "/v1/login";
 pub const LOGOUT_PATH: &str = "/v1/logout";
@@ -75,14 +76,8 @@ impl EngineTransport {
     pub fn new(engine: Arc<dyn HttpEngine>, address: String, token: Option<String>) -> Self {
         Self { engine, address, token }
     }
-}
 
-impl Transport for EngineTransport {
-    fn post(
-        &self,
-        path: &'static str,
-        body: Vec<u8>,
-    ) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
+    fn prepare_request(&self, path: &'static str, body: Vec<u8>, streams: bool) -> PreparedRequest {
         let (body, encoding) = crate::encoded_body(body);
         let (model, version) = crate::model_header();
         let mut headers = vec![
@@ -93,10 +88,13 @@ impl Transport for EngineTransport {
         if let Some(encoding) = encoding {
             headers.push(("content-encoding".to_string(), encoding.to_string()));
         }
+        if streams {
+            headers.push(("accept-encoding".to_string(), "identity".to_string()));
+        }
         if let Some(token) = &self.token {
             headers.push(("authorization".to_string(), format!("Bearer {token}")));
         }
-        let request = PreparedRequest {
+        PreparedRequest {
             method: HttpMethod::Post,
             url: format!("{}{path}", self.address),
             headers,
@@ -106,7 +104,7 @@ impl Transport for EngineTransport {
             // certificate is checked whatever the reader's requests take.
             accept_invalid_certs: false,
             http_version: HttpVersion::Auto,
-            streams: false,
+            streams,
             // The environment's proxy, as curl would take it (#60).
             proxy: Default::default(),
             digest: None,
@@ -114,13 +112,108 @@ impl Transport for EngineTransport {
             aws_sigv4: None,
             jwt_bearer: false,
             tls: Default::default(),
-        };
+        }
+    }
+}
+
+impl Transport for EngineTransport {
+    fn post(
+        &self,
+        path: &'static str,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<Response, String>> + Send>> {
+        let request = self.prepare_request(path, body, false);
         let call = self.engine.send(request);
         Box::pin(async move {
             let exchange = call.await.map_err(|error| error.to_string())?;
             Ok(Response {
                 status: exchange.status,
                 body: exchange.body,
+            })
+        })
+    }
+
+    fn post_stream(
+        &self,
+        path: &'static str,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<Streamed, String>> + Send>> {
+        let request = self.prepare_request(path, body, true);
+        let (head_tx, mut head_rx) = futures::channel::oneshot::channel::<u16>();
+        let (pieces_tx, mut pieces_rx) = futures::channel::mpsc::unbounded::<Result<Vec<u8>, String>>();
+        let head_slot = Arc::new(Mutex::new(Some(head_tx)));
+        let (keep_going, stop) = stop_signal();
+        let watch = Watch {
+            progress: Arc::new(move |progress| match progress {
+                Progress::Head { status, .. } => {
+                    if let Ok(mut slot) = head_slot.lock()
+                        && let Some(tx) = slot.take()
+                    {
+                        let _ = tx.send(status);
+                    }
+                }
+                Progress::Body(chunk) => {
+                    let _ = pieces_tx.unbounded_send(Ok(chunk));
+                }
+            }),
+            stop,
+        };
+        let mut running = self.engine.send_watched(request, watch);
+        Box::pin(async move {
+            let status = match futures::future::select(&mut head_rx, running.as_mut()).await {
+                futures::future::Either::Left((Ok(status), _)) => status,
+                futures::future::Either::Left((Err(_), _)) => {
+                    return Err("the bridge closed before sending headers".to_string());
+                }
+                futures::future::Either::Right((Ok(exchange), _)) => {
+                    if let Ok(Some(status)) = head_rx.try_recv() {
+                        pieces_rx.close();
+                        return Ok(Streamed {
+                            status,
+                            pieces: pieces_rx.boxed(),
+                        });
+                    }
+                    let body = exchange.body;
+                    let piece_stream = if body.is_empty() {
+                        futures::stream::empty().boxed()
+                    } else {
+                        futures::stream::once(async move { Ok(body) }).boxed()
+                    };
+                    return Ok(Streamed {
+                        status: exchange.status,
+                        pieces: piece_stream,
+                    });
+                }
+                futures::future::Either::Right((Err(error), _)) => {
+                    return Err(error.to_string());
+                }
+            };
+            let mut call = Some(running);
+            let pieces = futures::stream::poll_fn(move |cx| {
+                let _keep_going = &keep_going;
+                if let std::task::Poll::Ready(next) = pieces_rx.poll_next_unpin(cx)
+                    && let Some(item) = next
+                {
+                    return std::task::Poll::Ready(Some(item));
+                }
+                if let Some(running) = call.as_mut() {
+                    if let std::task::Poll::Ready(done) = running.as_mut().poll(cx) {
+                        call = None;
+                        if let std::task::Poll::Ready(Some(item)) = pieces_rx.poll_next_unpin(cx) {
+                            return std::task::Poll::Ready(Some(item));
+                        }
+                        if let Err(error) = done {
+                            return std::task::Poll::Ready(Some(Err(error.to_string())));
+                        }
+                        return std::task::Poll::Ready(None);
+                    }
+                    return std::task::Poll::Pending;
+                }
+                std::task::Poll::Ready(None)
+            });
+            Ok(Streamed {
+                status,
+                pieces: Box::pin(pieces),
             })
         })
     }
@@ -304,5 +397,50 @@ mod tests {
         assert_eq!(bridge_address("https://"), None);
         assert_eq!(bridge_address("ftp://api.test"), None);
         assert_eq!(bridge_address("https://api .test"), None);
+    }
+
+    #[test]
+    fn engine_transport_streams_chunks_and_drops_cleanly() {
+        use cyberapi_http::{Exchange, SendError, SendFuture};
+
+        struct FakeStreamEngine;
+        impl HttpEngine for FakeStreamEngine {
+            fn send(&self, _: PreparedRequest) -> SendFuture {
+                Box::pin(async {
+                    Err(SendError::Bridge {
+                        message: "unused".into(),
+                    })
+                })
+            }
+            fn send_watched(&self, req: PreparedRequest, watch: Watch) -> SendFuture {
+                assert!(req.streams);
+                Box::pin(async move {
+                    (watch.progress)(Progress::Head {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/x-ndjson".into())],
+                    });
+                    (watch.progress)(Progress::Body(b"first\n".to_vec()));
+                    (watch.progress)(Progress::Body(b"second\n".to_vec()));
+                    Ok(Exchange {
+                        status: 200,
+                        ..Default::default()
+                    })
+                })
+            }
+        }
+
+        let transport = EngineTransport::new(
+            Arc::new(FakeStreamEngine),
+            "https://bridge.test".into(),
+            Some("tok".into()),
+        );
+        let mut streamed =
+            futures::executor::block_on(transport.post_stream("/v1/ai/stream", b"{}".to_vec())).expect("streamed");
+        assert_eq!(streamed.status, 200);
+        let mut collected = Vec::new();
+        while let Some(chunk) = futures::executor::block_on(streamed.pieces.next()) {
+            collected.extend(chunk.expect("chunk"));
+        }
+        assert_eq!(collected, b"first\nsecond\n");
     }
 }

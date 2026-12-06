@@ -577,6 +577,18 @@ pub fn backs_up_by_itself() -> bool {
     false
 }
 
+/// H3: whether the desktop lets the reader configure their own AI
+/// provider endpoint, model, and API key; a page uses only the bridge's
+/// `/v1/ai` proxy when configured by the server operator.
+#[cfg(not(target_family = "wasm"))]
+pub fn configures_local_ai() -> bool {
+    true
+}
+#[cfg(target_family = "wasm")]
+pub fn configures_local_ai() -> bool {
+    false
+}
+
 /// F6: whether another of the desktop's own backups is due `now` (the wall
 /// clock), by those in its folder.
 #[cfg(not(target_family = "wasm"))]

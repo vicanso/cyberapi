@@ -790,6 +790,22 @@ impl ApiState {
         }
     }
 
+    /// H3: appends multiple generated assertions in order, skipping duplicates.
+    pub fn add_assertions(&mut self, assertions: Vec<Assertion>, cx: &mut Context<Self>) {
+        let mut added = false;
+        for assertion in assertions {
+            if !self.request.assertions.contains(&assertion) {
+                self.request.assertions.push(assertion);
+                added = true;
+            }
+        }
+        if added {
+            *self.checks.borrow_mut() = None;
+            self.prewarm_shown_json(cx);
+            self.save_later(cx);
+        }
+    }
+
     /// A8: appends `extraction` from the response JSON tree if the same
     /// target is not already extracted.
     pub fn add_extraction(&mut self, extraction: Extraction, cx: &mut Context<Self>) {

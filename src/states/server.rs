@@ -8,14 +8,15 @@
 
 use super::{AppStore, run_store};
 use crate::server_local::{self, ServerFile};
+use cyberapi_core::ai_actions::ServerAiStatus;
 use cyberapi_core::directory::Me;
 use cyberapi_core::sync::CopyBinding;
 use cyberapi_core::{AccountId, CollectionId};
 use cyberapi_http::HttpEngine;
 use cyberapi_store::{DirectoryStore, MonitorStore, ServerCopyStore, Storage, VersionStore};
 use cyberapi_store_bridge::{
-    BridgeStore, EngineTransport, LoginForm, OidcPoll, SignInError, bridge_address, oidc_enabled, oidc_poll,
-    oidc_start, session_me, sign_in, sign_out,
+    BridgeStore, EngineTransport, LoginForm, OidcPoll, SignInError, Transport, ai_status, bridge_address, oidc_enabled,
+    oidc_poll, oidc_start, session_me, sign_in, sign_out,
 };
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use std::sync::Arc;
@@ -66,6 +67,8 @@ pub struct ServerState {
     /// sign-on. A slow answer for an older address does not replace it.
     oidc: Option<(String, bool)>,
     oidc_lookup: u64,
+    /// H3: whether the signed-in bridge offers `/v1/ai` forwarding.
+    ai: ServerAiStatus,
 }
 
 impl EventEmitter<ServerEvent> for ServerState {}
@@ -86,6 +89,7 @@ impl ServerState {
             failures: 0,
             oidc: None,
             oidc_lookup: 0,
+            ai: ServerAiStatus::default(),
         };
         state.check(cx);
         state.reload_copies(cx);
@@ -223,6 +227,19 @@ impl ServerState {
         &self.status
     }
 
+    /// H3: whether the signed-in bridge exposes AI forwarding.
+    pub fn ai_status(&self) -> &ServerAiStatus {
+        &self.ai
+    }
+
+    /// H3: authenticated transport for the signed-in bridge when active.
+    pub fn ai_transport(&self) -> Option<Arc<dyn Transport>> {
+        if !matches!(self.status, ServerStatus::SignedIn(_)) {
+            return None;
+        }
+        Some(Arc::new(self.transport()?))
+    }
+
     pub fn signing_in(&self) -> bool {
         self.signing_in
     }
@@ -241,6 +258,7 @@ impl ServerState {
     pub fn check(&mut self, cx: &mut Context<Self>) {
         let Some(transport) = self.transport() else {
             self.status = ServerStatus::SignedOut;
+            self.ai = ServerAiStatus::default();
             return cx.notify();
         };
         // Asked again while out of reach, it stays so until it answers.
@@ -249,12 +267,23 @@ impl ServerState {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_spawn(async move { session_me(&transport).await }).await;
+            let (answer, ai) = cx
+                .background_spawn(async move {
+                    let answer = session_me(&transport).await;
+                    let ai = if matches!(answer, Ok(Some(_))) {
+                        ai_status(&transport).await.unwrap_or_default()
+                    } else {
+                        ServerAiStatus::default()
+                    };
+                    (answer, ai)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.failures = match answer {
                     Err(_) => this.failures.saturating_add(1),
                     Ok(_) => 0,
                 };
+                this.ai = ai;
                 this.status = match answer {
                     Ok(Some(me)) => {
                         let account = Some(me.account.id.as_str().to_string());
@@ -325,9 +354,20 @@ impl ServerState {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_spawn(async move { session_me(&transport).await }).await;
+            let (answer, ai) = cx
+                .background_spawn(async move {
+                    let answer = session_me(&transport).await;
+                    let ai = if matches!(answer, Ok(Some(_))) {
+                        ai_status(&transport).await.unwrap_or_default()
+                    } else {
+                        ServerAiStatus::default()
+                    };
+                    (answer, ai)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if let (Ok(Some(me)), ServerStatus::SignedIn(_)) = (answer, &this.status) {
+                    this.ai = ai;
                     this.status = ServerStatus::SignedIn(me);
                     this.tell_app(cx);
                     cx.notify();
@@ -504,6 +544,7 @@ impl ServerState {
         }
         self.forget_token();
         self.status = ServerStatus::SignedOut;
+        self.ai = ServerAiStatus::default();
         self.tell_app(cx);
         cx.notify();
     }
@@ -530,6 +571,7 @@ mod tests {
         seen: Mutex<Vec<(String, Option<String>)>>,
         /// The session's teams, as JSON; none while empty.
         teams: Mutex<String>,
+        ai: Mutex<String>,
     }
 
     impl HttpEngine for Bridge {
@@ -552,6 +594,14 @@ mod tests {
                     r#"{{"account":{{"id":"a1","name":"alice","displayName":"Alice","admin":false,"disabled":false}},"teams":{teams}}}"#
                 );
                 (200, format!(r#"{{"ok":{me}}}"#))
+            } else if request.url.ends_with("/v1/ai") && bearer.as_deref() == Some("Bearer tok") {
+                let ai = self.ai.lock().map(|ai| ai.clone()).unwrap_or_default();
+                let ai = if ai.is_empty() {
+                    r#"{"enabled":false}"#.to_string()
+                } else {
+                    ai
+                };
+                (200, ai)
             } else if request.url.ends_with("/v1/logout") {
                 (204, String::new())
             } else {

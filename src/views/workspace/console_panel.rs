@@ -83,6 +83,7 @@ pub(super) type OpenConsoleAction = (&'static str, Box<dyn Fn(&mut Window, &mut 
 pub(super) fn render_pre_script_error(
     failure: &PreScriptFailure,
     open_console_id: Option<OpenConsoleAction>,
+    explain_action: Option<OpenConsoleAction>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -129,15 +130,30 @@ pub(super) fn render_pre_script_error(
                             row.child(div().text_xs().text_color(muted).child(loc))
                         }),
                 )
-                .when_some(open_console_id, |header, (id, on_click)| {
-                    header.child(
-                        Button::new(id)
-                            .ghost()
-                            .xsmall()
-                            .label(t!("console.open_logs").to_string())
-                            .on_click(move |_, window, cx| on_click(window, cx)),
-                    )
-                }),
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .when_some(explain_action, |actions, (id, on_click)| {
+                            actions.child(
+                                Button::new(id)
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(gpui_kit::assets::IconName::WandSparkles)
+                                    .label(t!("ai.explain_error").to_string())
+                                    .on_click(move |_, window, cx| on_click(window, cx)),
+                            )
+                        })
+                        .when_some(open_console_id, |actions, (id, on_click)| {
+                            actions.child(
+                                Button::new(id)
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t!("console.open_logs").to_string())
+                                    .on_click(move |_, window, cx| on_click(window, cx)),
+                            )
+                        }),
+                ),
         )
         .child(
             div()

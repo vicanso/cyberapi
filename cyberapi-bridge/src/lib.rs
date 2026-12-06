@@ -35,6 +35,7 @@
 //! `into_make_service_with_connect_info::<SocketAddr>` so they are counted
 //! by address too.
 
+mod ai;
 mod auth;
 mod docs;
 mod git_mirror;
@@ -49,6 +50,7 @@ pub mod script_worker;
 pub mod static_files;
 mod throttle;
 
+pub use ai::{AiOptions, DEFAULT_AI_RATE_LIMIT};
 pub use git_mirror::GitMirrorOptions;
 pub use monitor::MonitorOptions;
 
@@ -65,8 +67,8 @@ use cyberapi_http::{HttpEngine, PreparedRequest, Watch, stop_signal};
 use cyberapi_service::ScriptEngine;
 use cyberapi_store::{Refusal, StoreError};
 use cyberapi_store_bridge::{
-    BearerSession, Call, LoginForm, MODEL_HEADER, Reply, SEND_PATH, SEND_STREAM_PATH, STORE_PATH, SendReply,
-    StreamReply, dispatch, refused_as_too_old,
+    AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, Call, LoginForm, MODEL_HEADER, Reply, SEND_PATH, SEND_STREAM_PATH,
+    STORE_PATH, SendReply, StreamReply, dispatch, refused_as_too_old,
 };
 use cyberapi_store_sql::{Acceptance, Account, NewAccount, SqlStore};
 use futures::StreamExt as _;
@@ -133,6 +135,8 @@ struct Inner {
     monitors: monitor::MonitorService,
     /// A5b: isolated subprocess script sandbox (`--script-worker`).
     scripts: ScriptEngine,
+    /// H3: server-side OpenAI-compatible AI forwarding proxy, when configured.
+    ai: Option<ai::AiService>,
 }
 
 impl Bridge {
@@ -171,6 +175,7 @@ impl Bridge {
                 public_url: None,
                 monitors,
                 scripts,
+                ai: None,
             }),
         }
     }
@@ -270,6 +275,18 @@ impl Bridge {
         self.inner.monitors.flush_notifications().await;
     }
 
+    /// H3: configures server-side OpenAI-compatible AI forwarding using `ai_engine`
+    /// (which allows intranet/loopback endpoints even when user sends stay PublicOnly).
+    pub fn with_ai(mut self, options: AiOptions, ai_engine: Arc<dyn HttpEngine>) -> Result<Self, String> {
+        let Some(service) = ai::AiService::configure(options, ai_engine)? else {
+            return Ok(self);
+        };
+        tracing::info!(model = %service.status().model.as_deref().unwrap_or_default(), "server AI proxy is on");
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| "the bridge is already shared".to_string())?;
+        inner.ai = Some(service);
+        Ok(self)
+    }
+
     /// Turns single sign-on on. The three of issuer, client id and client
     /// secret come together; a blank one counts as unset. Call this before
     /// the bridge is shared.
@@ -365,6 +382,8 @@ impl Bridge {
             .route(&at(STORE_PATH), post(store_call))
             .route(&at(SEND_PATH), post(send_request))
             .route(&at(SEND_STREAM_PATH), post(send_watched))
+            .route(&at(AI_STATUS_PATH), get(ai::status).post(ai::status))
+            .route(&at(AI_STREAM_PATH), post(ai::stream))
             .route(
                 &at("/v1/mcp"),
                 post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed),
@@ -791,7 +810,7 @@ async fn send_watched(
 
 /// An NDJSON answer that goes as it comes: a proxy that buffers answers
 /// (nginx) passes this one on so too.
-fn ndjson(body: axum::body::Body) -> Response {
+pub(crate) fn ndjson(body: axum::body::Body) -> Response {
     (
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
@@ -804,7 +823,7 @@ fn ndjson(body: axum::body::Body) -> Response {
 }
 
 /// Ends a spawned task when its owner goes.
-struct AbortOnDrop(tokio::task::AbortHandle);
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

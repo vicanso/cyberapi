@@ -895,6 +895,7 @@ impl ResponsePanel {
                                 .into_any_element()
                         }
                     })
+                    .children(self.render_ai_button(sending.is_some(), editable, cx))
                     .child(
                         Button::new("response-history")
                             .ghost()
@@ -906,6 +907,110 @@ impl ResponsePanel {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_ai_button(&self, sending: bool, editable: bool, cx: &App) -> Option<AnyElement> {
+        if sending {
+            return None;
+        }
+        let shown = self.api.read(cx).shown_response().cloned()?;
+        let cid = self.workspace.read(cx).collection().id.clone();
+        AppStore::global(cx).ai_route_for(Some(&cid), cx)?;
+        let is_error = shown.error.is_some()
+            || shown.status.is_some_and(|s| s >= 400)
+            || shown.grpc_status().is_some_and(|g| g.code != 0);
+        let has_status = shown.status.is_some();
+
+        if is_error && editable && has_status {
+            let (ws, api) = (self.workspace.clone(), self.api.clone());
+            Some(
+                Button::new("response-ai")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::WandSparkles)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        let (ws1, api1, resp1) = (ws.clone(), api.clone(), shown.clone());
+                        let (ws2, api2, resp2) = (ws.clone(), api.clone(), shown.clone());
+                        menu.item(PopupMenuItem::new(t!("ai.explain_error").to_string()).on_click(
+                            move |_, window, cx| {
+                                super::ai_actions::open_explain_error(
+                                    ws1.clone(),
+                                    api1.clone(),
+                                    Some(resp1.clone()),
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(t!("ai.generate_assertions").to_string()).on_click(
+                                move |_, window, cx| {
+                                    super::ai_actions::open_generate_assertions(
+                                        ws2.clone(),
+                                        api2.clone(),
+                                        resp2.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        } else if is_error {
+            let (ws, api, resp) = (self.workspace.clone(), self.api.clone(), shown);
+            Some(
+                Button::new("response-ai-explain")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::WandSparkles)
+                    .tooltip(t!("ai.explain_error").to_string())
+                    .on_click(move |_, window, cx| {
+                        super::ai_actions::open_explain_error(
+                            ws.clone(),
+                            api.clone(),
+                            Some(resp.clone()),
+                            None,
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            )
+        } else if editable && has_status {
+            let (ws, api, resp) = (self.workspace.clone(), self.api.clone(), shown);
+            Some(
+                Button::new("response-ai-assert")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::WandSparkles)
+                    .tooltip(t!("ai.generate_assertions").to_string())
+                    .on_click(move |_, window, cx| {
+                        super::ai_actions::open_generate_assertions(ws.clone(), api.clone(), resp.clone(), window, cx);
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn pre_error_explain_action(
+        &self,
+        failure: &cyberapi_service::PreScriptFailure,
+        cx: &App,
+    ) -> Option<super::console_panel::OpenConsoleAction> {
+        let cid = &self.workspace.read(cx).collection().id;
+        AppStore::global(cx).ai_route_for(Some(cid), cx)?;
+        let (ws, api, failure) = (self.workspace.clone(), self.api.clone(), failure.clone());
+        Some((
+            "pre-error-ai-explain",
+            Box::new(move |window, cx| {
+                super::ai_actions::open_explain_error(ws.clone(), api.clone(), None, Some(failure.clone()), window, cx);
+            }),
+        ))
     }
 
     /// The tab shown: Body when the one picked is not one this response has.
@@ -1290,6 +1395,31 @@ impl ResponsePanel {
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("response.public_only").to_string())
             });
+            let explain = AppStore::global(cx)
+                .ai_route_for(Some(&self.workspace.read(cx).collection().id), cx)
+                .is_some()
+                .then(|| {
+                    let (ws, api, resp) = (
+                        self.workspace.clone(),
+                        self.api.clone(),
+                        self.api.read(cx).shown_response().cloned(),
+                    );
+                    Button::new("response-error-ai-explain")
+                        .ghost()
+                        .xsmall()
+                        .icon(gpui_kit::assets::IconName::WandSparkles)
+                        .label(t!("ai.explain_error").to_string())
+                        .on_click(move |_, window, cx| {
+                            super::ai_actions::open_explain_error(
+                                ws.clone(),
+                                api.clone(),
+                                resp.clone(),
+                                None,
+                                window,
+                                cx,
+                            );
+                        })
+                });
             return v_flex()
                 .p_3()
                 .gap_2()
@@ -1299,7 +1429,7 @@ impl ResponsePanel {
                 // The reason, to search for or pass on: the text cannot be
                 // selected.
                 .child(
-                    h_flex().justify_end().child(
+                    h_flex().justify_end().gap_2().children(explain).child(
                         Button::new("response-copy-error")
                             .ghost()
                             .xsmall()
@@ -2574,9 +2704,11 @@ impl Render for ResponsePanel {
                             cx.notify();
                         });
                     });
+                    let explain = self.pre_error_explain_action(&failure, cx);
                     div().px_3().pt_2().child(super::console_panel::render_pre_script_error(
                         &failure,
                         Some(("pre-error-open-console", open_console)),
+                        explain,
                         cx,
                     ))
                 });
@@ -2593,14 +2725,13 @@ impl Render for ResponsePanel {
             }
             None if !sending && pre_script_failure.is_some() => {
                 let failure = pre_script_failure.expect("checked above");
+                let explain = self.pre_error_explain_action(&failure, cx);
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .p_3()
-                            .child(super::console_panel::render_pre_script_error(&failure, None, cx)),
-                    )
+                    .child(div().p_3().child(super::console_panel::render_pre_script_error(
+                        &failure, None, explain, cx,
+                    )))
                     .child(self.console.clone())
                     .into_any_element()
             }

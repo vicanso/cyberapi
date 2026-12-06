@@ -425,8 +425,8 @@ impl RequestEditor {
             cx.new(|cx| super::request_settings::RequestSettingsView::new(api, window, cx))
         };
         let assertions = {
-            let api = api.clone();
-            cx.new(|cx| super::assertions_editor::AssertionsEditor::new(api, window, cx))
+            let (workspace, api) = (workspace.clone(), api.clone());
+            cx.new(|cx| super::assertions_editor::AssertionsEditor::new(workspace, api, window, cx))
         };
         let scripts = {
             let (workspace, api) = (workspace.clone(), api.clone());
@@ -1172,8 +1172,8 @@ impl RequestEditor {
             cx.new(|cx| super::request_settings::RequestSettingsView::new(api, window, cx))
         };
         self.assertions = {
-            let api = self.api.clone();
-            cx.new(|cx| super::assertions_editor::AssertionsEditor::new(api, window, cx))
+            let (workspace, api) = (self.workspace.clone(), self.api.clone());
+            cx.new(|cx| super::assertions_editor::AssertionsEditor::new(workspace, api, window, cx))
         };
         self.scripts = {
             let (workspace, api) = (self.workspace.clone(), self.api.clone());
@@ -1692,6 +1692,35 @@ impl RequestEditor {
                 window.push_notification(Notification::warning(t!("docs.bad_schema", why = why).to_string()), cx);
             }
         }
+    }
+
+    /// H3 Spot 4: Opens the AI modal to generate a realistic 4-space JSON body.
+    fn open_ai_sample_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.api.read(cx).editable() {
+            return;
+        }
+        let schema = self.active_request_schema(cx);
+        let current_body = self.body.read(cx).value().to_string();
+        let this = cx.entity().downgrade();
+        let on_apply = std::rc::Rc::new(move |pretty: String, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.body
+                    .update(cx, |body, cx| body.set_value(pretty.clone(), window, cx));
+                this.api.update(cx, |api, cx| api.set_body(pretty, cx));
+                this.check_json(cx);
+                this.sync_body_tree_if_shown(cx);
+                cx.notify();
+            });
+        });
+        super::ai_actions::open_generate_sample_body(
+            self.workspace.clone(),
+            self.api.clone(),
+            schema,
+            current_body,
+            on_apply,
+            window,
+            cx,
+        );
     }
 
     /// F5.1: sends — after asking for what its `prompt`s (D1) and its
@@ -2613,6 +2642,10 @@ impl RequestEditor {
             .when(current == ContentType::Json, |this| {
                 let tree = self.body_shows_tree(cx);
                 let has_schema = self.active_request_schema(cx).is_some();
+                let can_ai_body = self.api.read(cx).editable()
+                    && AppStore::global(cx)
+                        .ai_route_for(Some(&self.workspace.read(cx).collection().id), cx)
+                        .is_some();
                 this.child(
                     Button::new("body-format")
                         .ghost()
@@ -2630,6 +2663,16 @@ impl RequestEditor {
                             .label(t!("editor.generate_sample").to_string())
                             .tooltip(t!("editor.generate_sample_about").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.generate_sample_body(window, cx))),
+                    )
+                })
+                .when(can_ai_body, |this| {
+                    this.child(
+                        Button::new("body-ai-sample")
+                            .ghost()
+                            .xsmall()
+                            .icon(gpui_kit::assets::IconName::WandSparkles)
+                            .label(t!("ai.generate_body").to_string())
+                            .on_click(cx.listener(|this, _, window, cx| this.open_ai_sample_body(window, cx))),
                     )
                 })
                 .child(json_view_switch(

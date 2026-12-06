@@ -3,7 +3,8 @@
 //! display, built-in template collision warning, and `TextPrefs` wrap tracking.
 
 use super::scripts_editor::scope_label;
-use crate::states::AppStore;
+use crate::states::{AppStore, WorkspaceState};
+use cyberapi_core::ai_actions::AiScriptTarget;
 use cyberapi_core::script::{MAX_SCRIPT_SOURCE_BYTES, ScriptScope};
 use cyberapi_core::send;
 use cyberapi_core::shared_script::{ExportedFunction, parse_exports, shadowed_builtins};
@@ -19,6 +20,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 struct SharedSnippetSpec {
     key: &'static str,
@@ -43,6 +45,7 @@ pub(super) struct SharedScriptEditor {
     inherited_outer: Vec<ExportedFunction>,
     editable: bool,
     wrap: bool,
+    workspace: Option<Entity<WorkspaceState>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -90,8 +93,25 @@ impl SharedScriptEditor {
             inherited_outer,
             editable,
             wrap,
+            workspace: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn with_workspace(mut self, workspace: Entity<WorkspaceState>) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
+    pub(super) fn apply_script(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.set_value(code, window, cx);
+            editor.focus(window, cx);
+        });
+        cx.notify();
     }
 
     pub(super) fn value(&self, cx: &App) -> String {
@@ -141,6 +161,13 @@ impl SharedScriptEditor {
         };
         let too_large = byte_len > MAX_SCRIPT_SOURCE_BYTES;
         let this = cx.entity().downgrade();
+        let can_ai = self.editable
+            && self.workspace.as_ref().is_some_and(|ws| {
+                AppStore::global(cx)
+                    .ai_route_for(Some(&ws.read(cx).collection().id), cx)
+                    .is_some()
+            });
+        let this_for_ai = this.clone();
 
         h_flex()
             .justify_between()
@@ -170,6 +197,39 @@ impl SharedScriptEditor {
                             Tag::color(ColorName::Gray)
                                 .small()
                                 .child(t!("scripts.read_only").to_string()),
+                        )
+                    })
+                    .when(can_ai, |row| {
+                        row.child(
+                            Button::new("shared-script-ai-write")
+                                .ghost()
+                                .xsmall()
+                                .icon(gpui_kit::assets::IconName::WandSparkles)
+                                .label(t!("ai.write_script").to_string())
+                                .on_click(move |_, window, cx| {
+                                    let Some(view) = this_for_ai.upgrade() else { return };
+                                    let (ws, current, shared) = {
+                                        let ed = view.read(cx);
+                                        let Some(ws) = ed.workspace.clone() else { return };
+                                        let shared =
+                                            ed.inherited_outer.iter().map(ExportedFunction::signature).collect();
+                                        (ws, ed.value(cx), shared)
+                                    };
+                                    let weak = view.downgrade();
+                                    let on_apply = Rc::new(move |code: String, window: &mut Window, cx: &mut App| {
+                                        let _ = weak.update(cx, |ed, cx| ed.apply_script(code, window, cx));
+                                    });
+                                    super::ai_actions::open_write_script(
+                                        ws,
+                                        None,
+                                        AiScriptTarget::SharedModule,
+                                        current,
+                                        shared,
+                                        on_apply,
+                                        window,
+                                        cx,
+                                    );
+                                }),
                         )
                     })
                     .when(self.editable, |row| {

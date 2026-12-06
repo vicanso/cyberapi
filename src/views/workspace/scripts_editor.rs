@@ -2,6 +2,7 @@
 //! in Project/Folder settings and `ScriptsEditor` in the request workspace tab).
 
 use crate::states::{ApiEvent, ApiState, AppStore, WorkspaceState};
+use cyberapi_core::ai_actions::AiScriptTarget;
 use cyberapi_core::script::{MAX_SCRIPT_SOURCE_BYTES, ScriptPhase, ScriptScope};
 use cyberapi_core::send;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,6 +16,7 @@ use gpui_kit::{
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 use rust_i18n::t;
+use std::rc::Rc;
 
 /// Events emitted by [`ScriptFields`] when either script buffer changes.
 pub(super) enum ScriptFieldsEvent {
@@ -82,6 +84,8 @@ fn new_script_editor(
     })
 }
 
+type AiScriptContext = (Entity<WorkspaceState>, Option<Entity<ApiState>>, Vec<String>);
+
 /// Reusable pre-request / post-response editor pair with phase toggle, snippet
 /// presets, byte-size warning, and `TextPrefs` wrap tracking.
 pub(super) struct ScriptFields {
@@ -91,6 +95,7 @@ pub(super) struct ScriptFields {
     editable: bool,
     compact: bool,
     wrap: bool,
+    ai_context: Option<AiScriptContext>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -141,8 +146,36 @@ impl ScriptFields {
             editable,
             compact,
             wrap,
+            ai_context: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn with_ai_context(
+        mut self,
+        workspace: Entity<WorkspaceState>,
+        api: Option<Entity<ApiState>>,
+        shared_signatures: Vec<String>,
+    ) -> Self {
+        self.ai_context = Some((workspace, api, shared_signatures));
+        self
+    }
+
+    pub(super) fn apply_active_script(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        let target = match self.active {
+            ScriptPhase::PreRequest => self.pre.clone(),
+            ScriptPhase::PostResponse => self.post.clone(),
+        };
+        target.update(cx, |editor, cx| {
+            editor.set_value(code, window, cx);
+            editor.focus(window, cx);
+        });
+        let (pre, post) = self.values(cx);
+        cx.emit(ScriptFieldsEvent::Changed { pre, post });
+        cx.notify();
     }
 
     pub(super) fn values(&self, cx: &App) -> (String, String) {
@@ -239,6 +272,13 @@ impl Render for ScriptFields {
         let too_large = active_len > MAX_SCRIPT_SOURCE_BYTES;
         let this = cx.entity().downgrade();
 
+        let can_ai = self.editable
+            && self.ai_context.as_ref().is_some_and(|(ws, _, _)| {
+                AppStore::global(cx)
+                    .ai_route_for(Some(&ws.read(cx).collection().id), cx)
+                    .is_some()
+            });
+        let this_for_ai = this.clone();
         let bar = h_flex()
             .justify_between()
             .items_center()
@@ -276,6 +316,39 @@ impl Render for ScriptFields {
                             Tag::color(ColorName::Gray)
                                 .small()
                                 .child(t!("scripts.read_only").to_string()),
+                        )
+                    })
+                    .when(can_ai, |row| {
+                        row.child(
+                            Button::new("script-ai-write")
+                                .ghost()
+                                .xsmall()
+                                .icon(gpui_kit::assets::IconName::WandSparkles)
+                                .label(t!("ai.write_script").to_string())
+                                .on_click(move |_, window, cx| {
+                                    let Some(view) = this_for_ai.upgrade() else { return };
+                                    let (ws, api, shared, target, current) = {
+                                        let fields = view.read(cx);
+                                        let Some((ws, api, shared)) = fields.ai_context.clone() else {
+                                            return;
+                                        };
+                                        let (pre, post) = fields.values(cx);
+                                        let (target, current) = match fields.active {
+                                            ScriptPhase::PreRequest => (AiScriptTarget::PreRequest, pre),
+                                            ScriptPhase::PostResponse => (AiScriptTarget::PostResponse, post),
+                                        };
+                                        (ws, api, shared, target, current)
+                                    };
+                                    let weak = view.downgrade();
+                                    let on_apply = Rc::new(move |code: String, window: &mut Window, cx: &mut App| {
+                                        let _ = weak.update(cx, |fields, cx| {
+                                            fields.apply_active_script(code, window, cx);
+                                        });
+                                    });
+                                    super::ai_actions::open_write_script(
+                                        ws, api, target, current, shared, on_apply, window, cx,
+                                    );
+                                }),
                         )
                     })
                     .when(self.editable, |row| {
@@ -356,16 +429,30 @@ impl ScriptsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (pre, post, editable) = {
+        let (pre, post, editable, shared_signatures) = {
             let api_ref = api.read(cx);
             let req = api_ref.request();
+            let shared_signatures = workspace
+                .read(cx)
+                .inherited(api_ref.api())
+                .shared_exports()
+                .into_iter()
+                .map(|func| func.signature())
+                .collect();
             (
                 req.pre_request_script.clone(),
                 req.post_response_script.clone(),
                 api_ref.editable(),
+                shared_signatures,
             )
         };
-        let fields = cx.new(|cx| ScriptFields::new(pre, post, editable, false, window, cx));
+        let fields = cx.new(|cx| {
+            ScriptFields::new(pre, post, editable, false, window, cx).with_ai_context(
+                workspace.clone(),
+                Some(api.clone()),
+                shared_signatures,
+            )
+        });
 
         let subscriptions = vec![
             cx.subscribe(&fields, |this, _, event: &ScriptFieldsEvent, cx| match event {

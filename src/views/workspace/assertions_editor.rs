@@ -7,7 +7,7 @@
 //! A6: a schema is no one line: its row opens it in a dialog's editor.
 
 use super::scripts_editor::scope_label;
-use crate::states::ApiState;
+use crate::states::{ApiState, AppStore, WorkspaceState};
 use crate::views::name_dialog::ok_button;
 use crate::views::settings::Choice;
 use cyberapi_core::assertions::{Assertion, Checked, Extraction, Op, Problem, Subject, TYPES};
@@ -137,6 +137,7 @@ struct Take {
 }
 
 pub struct AssertionsEditor {
+    workspace: Entity<WorkspaceState>,
     api: Entity<ApiState>,
     rows: Vec<Row>,
     takes: Vec<Take>,
@@ -145,7 +146,12 @@ pub struct AssertionsEditor {
 }
 
 impl AssertionsEditor {
-    pub fn new(api: Entity<ApiState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        workspace: Entity<WorkspaceState>,
+        api: Entity<ApiState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let assertions = api.read(cx).request().assertions.clone();
         let extractions = api.read(cx).request().extractions.clone();
         // A new response, or assertions changed outside (F11: Docs response
@@ -168,6 +174,7 @@ impl AssertionsEditor {
             cx.notify();
         })];
         let mut editor = Self {
+            workspace,
             api,
             rows: Vec::new(),
             takes: Vec::new(),
@@ -869,6 +876,11 @@ impl Render for AssertionsEditor {
                 .child(v_flex().border_b_1().border_color(border).children(items))
                 .into_any_element()
         });
+        let can_ai_assert = self.api.read(cx).editable()
+            && self.api.read(cx).shown_response().is_some()
+            && AppStore::global(cx)
+                .ai_route_for(Some(&self.workspace.read(cx).collection().id), cx)
+                .is_some();
         v_flex()
             .id("request-assertions")
             .size_full()
@@ -886,14 +898,37 @@ impl Render for AssertionsEditor {
                 this.child(v_flex().border_b_1().border_color(border).children(rows))
             })
             .child(
-                h_flex().child(
-                    Button::new("assertion-add")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label(t!("assertions.add").to_string())
-                        .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-                ),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("assertion-add")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(t!("assertions.add").to_string())
+                            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                    )
+                    .when(can_ai_assert, |row| {
+                        row.child(
+                            Button::new("assertion-ai-generate")
+                                .ghost()
+                                .small()
+                                .icon(gpui_kit::assets::IconName::WandSparkles)
+                                .label(t!("ai.generate_assertions").to_string())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(response) = this.api.read(cx).shown_response().cloned() {
+                                        super::ai_actions::open_generate_assertions(
+                                            this.workspace.clone(),
+                                            this.api.clone(),
+                                            response,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        )
+                    }),
             )
             .children(script_rows)
             .child(self.render_takes(cx))
