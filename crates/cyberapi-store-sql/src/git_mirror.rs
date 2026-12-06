@@ -3,9 +3,10 @@
 use crate::scoped::Scoped;
 use crate::sql::{self, Dialect};
 use crate::{SqlStore, db, now, rows};
+use cyberapi_core::access::CollectionRole;
 use cyberapi_core::dir_format::mirror_dir;
 use cyberapi_core::sync::ProjectConfig;
-use cyberapi_core::{CollectionId, TeamId, Timestamp};
+use cyberapi_core::{AccountId, CollectionId, TeamId, Timestamp};
 use cyberapi_store::StoreError;
 use sqlx::{AnyConnection, Row as _};
 use std::collections::HashSet;
@@ -69,6 +70,13 @@ pub struct CompletedMirrorJob {
     pub revision: u64,
     pub target_dir: String,
     pub deleted: bool,
+}
+
+/// Resolved repository directory hints for importing a server project from Git mirror (`G9b`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorProjectPaths {
+    pub current_dir: String,
+    pub last_pushed_dir: Option<String>,
 }
 
 struct MirrorOwnerInfo {
@@ -208,6 +216,40 @@ impl SqlStore {
                 .map_err(db)?;
         }
         tx.commit().await.map_err(db)
+    }
+
+    /// Resolves whether `collection` is eligible for git mirroring and returns
+    /// candidate repository paths once `account` is verified to hold `needed` role.
+    pub async fn resolve_git_mirror_project(
+        &self,
+        account: &AccountId,
+        collection: &CollectionId,
+        needed: CollectionRole,
+    ) -> Result<Option<MirrorProjectPaths>, StoreError> {
+        let Some(mirror) = self.git_mirror.as_ref() else {
+            return Ok(None);
+        };
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let scoped = Scoped::new(self.clone(), account.clone());
+        scoped.require(&mut conn, collection, needed).await?;
+        let Some(info) = fetch_owner_info(&mut conn, self.dialect, collection).await? else {
+            return Ok(None);
+        };
+        let last_pushed_dir = sqlx::query(self.dialect.sql(sql::GIT_MIRROR_PROJECT_LAST_DIR))
+            .bind(collection.as_str().to_string())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+            .map(|row| rows::text(&row, 0))
+            .transpose()?;
+        let tracked = last_pushed_dir.is_some() || is_tracked(&mut conn, self.dialect, collection).await?;
+        if !tracked && !mirror.allows(&info) {
+            return Ok(None);
+        }
+        Ok(Some(MirrorProjectPaths {
+            current_dir: info.target_dir(),
+            last_pushed_dir,
+        }))
     }
 }
 

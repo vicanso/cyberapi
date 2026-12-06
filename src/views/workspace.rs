@@ -18,6 +18,7 @@ mod import_dir_preview;
 mod import_report_dialog;
 mod load_charts;
 mod load_dialog;
+mod mirror_import_dialog;
 mod mock_dialog;
 mod monitors;
 mod move_dialog;

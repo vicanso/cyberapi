@@ -67,6 +67,7 @@ impl AppStore {
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
+            pending_self_check: false,
         });
         let backs_up = extras.backups.is_some() && this_build::backs_up_by_itself();
         let server = extras.sign_out.is_none().then(|| {
@@ -127,6 +128,7 @@ impl AppStore {
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
+            pending_self_check: false,
         });
         let ai = cx.new(|_| AiState::empty_for_test());
         cx.set_global(Self {
@@ -156,6 +158,7 @@ impl AppStore {
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
+            pending_self_check: false,
         });
         let server = extras.sign_out.is_none().then(|| {
             let engine = engine.clone();
@@ -301,6 +304,15 @@ impl AppStore {
         &self.ai
     }
 
+    /// G10 / G9b: transport targeting the active `cyberapi-bridge` server
+    /// (browser page transport on web, or signed-in bearer session on desktop).
+    pub fn bridge_transport(&self, cx: &App) -> Option<Arc<dyn cyberapi_store_bridge::Transport>> {
+        if let Some(transport) = &self.extras.ai_transport {
+            return Some(transport.clone());
+        }
+        self.server.as_ref()?.read(cx).bridge_transport()
+    }
+
     /// H3: resolves which AI backend serves actions for `collection_id`.
     ///
     /// When desktop local AI is enabled & configured, it handles all projects.
@@ -393,6 +405,8 @@ pub struct AppState {
     saves: Arc<Mutex<()>>,
     /// F6: the desktop looking, now and then, whether to back up.
     backing_up: Option<Task<()>>,
+    /// G10: open the post-deployment self-check dialog on the next render of the main window.
+    pending_self_check: bool,
 }
 
 impl AppState {
@@ -414,6 +428,19 @@ impl AppState {
         self.me.as_ref()
     }
 
+    pub fn has_pending_self_check(&self) -> bool {
+        self.pending_self_check
+    }
+
+    pub fn take_pending_self_check(&mut self) -> bool {
+        std::mem::take(&mut self.pending_self_check)
+    }
+
+    pub fn request_self_check(&mut self, cx: &mut Context<Self>) {
+        self.pending_self_check = true;
+        cx.notify();
+    }
+
     /// Reads who is signed in again: their teams change as they make,
     /// leave and are added to them. The desktop's is its server's, which
     /// tells this one ([`ServerState::reload_me`]).
@@ -426,8 +453,17 @@ impl AppState {
         };
         run_store(cx, directory.me(), |this, result, cx| match result {
             Ok(me) => {
+                let first_web_admin = me.account.admin
+                    && !this.prefs.seen_self_check
+                    && AppStore::global(cx).signs_in()
+                    && AppStore::global(cx).bridge_transport(cx).is_some();
                 this.me = Some(me);
                 this.json_view = crate::json_view_local::get(&this.pin_scope());
+                if first_web_admin {
+                    this.prefs.seen_self_check = true;
+                    this.save_prefs(cx);
+                    this.pending_self_check = true;
+                }
                 this.open_waiting(cx);
                 cx.notify();
             }
@@ -745,6 +781,7 @@ impl AppState {
             last_collection: self.prefs.last_collection.clone(),
             project_groups: std::mem::take(&mut self.prefs.project_groups),
             folded_groups: std::mem::take(&mut self.prefs.folded_groups),
+            seen_self_check: self.prefs.seen_self_check,
             ..AppPrefs::default()
         };
         self.json_view = JsonView::default();
@@ -1288,5 +1325,182 @@ mod tests {
         cx.run_until_parked();
         assert!(events.borrow()[1].starts_with("failed: "), "{:?}", events.borrow());
         assert_eq!(names(&store), ["shop"]);
+    }
+
+    #[gpui_kit::test]
+    async fn first_admin_auto_requests_self_check_once_per_admin(cx: &mut TestAppContext) {
+        struct WebMeTransport;
+        impl cyberapi_store_bridge::Transport for WebMeTransport {
+            fn post(
+                &self,
+                _path: &'static str,
+                _body: Vec<u8>,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<cyberapi_store_bridge::Response, String>> + Send>,
+            > {
+                Box::pin(async { Err("unused".into()) })
+            }
+        }
+        struct StaticDir(bool);
+        impl cyberapi_store::DirectoryStore for StaticDir {
+            fn me(&self) -> cyberapi_store::StoreFuture<cyberapi_core::directory::Me> {
+                let admin = self.0;
+                Box::pin(async move {
+                    Ok(cyberapi_core::directory::Me {
+                        account: cyberapi_core::directory::AccountInfo {
+                            id: cyberapi_core::AccountId::new("a1"),
+                            name: "admin".into(),
+                            display_name: "Admin".into(),
+                            admin,
+                            disabled: false,
+                            demo: false,
+                        },
+                        teams: Vec::new(),
+                    })
+                })
+            }
+            fn accounts(&self) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::AccountInfo>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn create_team(&self, _: String) -> cyberapi_store::StoreFuture<cyberapi_core::directory::Team> {
+                Box::pin(async {
+                    Err(cyberapi_store::StoreError::Forbidden {
+                        needed: cyberapi_core::access::CollectionRole::Viewer,
+                    })
+                })
+            }
+            fn rename_team(&self, _: cyberapi_core::TeamId, _: String) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_team(&self, _: cyberapi_core::TeamId) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn members(
+                &self,
+                _: cyberapi_core::TeamId,
+            ) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::Member>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn set_member(
+                &self,
+                _: cyberapi_core::TeamId,
+                _: cyberapi_core::AccountId,
+                _: Option<cyberapi_core::access::TeamRole>,
+            ) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn grants(&self, _: CollectionId) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::Grant>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn set_grant(
+                &self,
+                _: CollectionId,
+                _: cyberapi_core::access::Grantee,
+                _: Option<cyberapi_core::access::CollectionRole>,
+            ) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn transfer(&self, _: CollectionId, _: cyberapi_core::TeamId) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn invites(&self) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::Invite>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn create_invite(
+                &self,
+                _: Option<cyberapi_core::directory::TeamPlace>,
+            ) -> cyberapi_store::StoreFuture<cyberapi_core::directory::NewInvite> {
+                Box::pin(async {
+                    Err(cyberapi_store::StoreError::Forbidden {
+                        needed: cyberapi_core::access::CollectionRole::Viewer,
+                    })
+                })
+            }
+            fn revoke_invite(&self, _: cyberapi_core::InviteId) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn update_account(
+                &self,
+                _: cyberapi_core::AccountId,
+                _: cyberapi_store::AccountEdit,
+            ) -> cyberapi_store::StoreFuture<cyberapi_core::directory::AccountInfo> {
+                Box::pin(async {
+                    Err(cyberapi_store::StoreError::Forbidden {
+                        needed: cyberapi_core::access::CollectionRole::Viewer,
+                    })
+                })
+            }
+            fn reset_password(&self, _: cyberapi_core::AccountId, _: String) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn change_password(&self, _: String, _: String) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn mcp_tokens(&self) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::McpToken>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn issue_mcp_token(
+                &self,
+                _: cyberapi_core::directory::NewMcpToken,
+            ) -> cyberapi_store::StoreFuture<cyberapi_core::directory::IssuedMcpToken> {
+                Box::pin(async {
+                    Err(cyberapi_store::StoreError::Forbidden {
+                        needed: cyberapi_core::access::CollectionRole::Viewer,
+                    })
+                })
+            }
+            fn revoke_mcp_token(&self, _: cyberapi_core::McpTokenId) -> cyberapi_store::StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        // Non-admin web user never triggers pending self-check.
+        let store_member = MemoryStore::new();
+        let extras_member = Extras {
+            directory: Some(Arc::new(StaticDir(false))),
+            ai_transport: Some(Arc::new(WebMeTransport)),
+            sign_out: Some(Arc::new(|| Box::pin(async {}))),
+            ..Default::default()
+        };
+        let state_member = cx.update(|cx| {
+            AppStore::init(
+                store_member.storage(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                extras_member,
+                cx,
+            );
+            AppStore::global(cx).state().clone()
+        });
+        cx.run_until_parked();
+        assert!(!state_member.read_with(cx, |s, _| s.has_pending_self_check()));
+
+        // First-time web admin sets seen_self_check + triggers pending_self_check once.
+        let store_admin = MemoryStore::new();
+        let extras_admin = Extras {
+            directory: Some(Arc::new(StaticDir(true))),
+            ai_transport: Some(Arc::new(WebMeTransport)),
+            sign_out: Some(Arc::new(|| Box::pin(async {}))),
+            ..Default::default()
+        };
+        let state_admin = cx.update(|cx| {
+            AppStore::init(
+                store_admin.storage(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                extras_admin,
+                cx,
+            );
+            AppStore::global(cx).state().clone()
+        });
+        cx.run_until_parked();
+        assert!(state_admin.read_with(cx, |s, _| s.has_pending_self_check() && s.prefs().seen_self_check));
+        assert!(state_admin.update(cx, |s, _| s.take_pending_self_check()));
+        assert!(!state_admin.read_with(cx, |s, _| s.has_pending_self_check()));
+
+        // Reloading me again does NOT re-trigger auto open.
+        state_admin.update(cx, |s, cx| s.reload_me(cx));
+        cx.run_until_parked();
+        assert!(!state_admin.read_with(cx, |s, _| s.has_pending_self_check()));
     }
 }

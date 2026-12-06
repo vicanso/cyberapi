@@ -19,7 +19,7 @@ mod scoped;
 mod sql;
 
 pub use directory::Passwords;
-pub use git_mirror::{CompletedMirrorJob, GitMirrorJob};
+pub use git_mirror::{CompletedMirrorJob, GitMirrorJob, MirrorProjectPaths};
 pub use leader::{LeaderGuard, LeaderKey};
 pub use monitor_crypto::parse_monitor_key;
 pub use monitors::{ClaimedMonitor, MonitorRow, MonitorRunner, ProjectSyncEvent};

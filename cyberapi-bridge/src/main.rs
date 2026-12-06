@@ -174,6 +174,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if !args.allow_targets.is_empty() {
         tracing::info!(allowed = ?args.allow_targets, "requests may also go to these ranges");
     }
+    let allow_target_labels: Vec<String> = args.allow_targets.iter().map(ToString::to_string).collect();
     let policy = TargetPolicy::PublicOnly {
         allowed: args.allow_targets,
     };
@@ -190,6 +191,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         base_path.clone(),
         args.max_sends.get(),
     )
+    .with_allow_targets(allow_target_labels)?
     .with_git_mirror(GitMirrorOptions {
         url: args.git_mirror_url,
         branch: args.git_mirror_branch,

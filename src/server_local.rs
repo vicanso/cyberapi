@@ -16,6 +16,9 @@ pub struct ServerFile {
     /// Whose session: the account whose server projects this machine shows
     /// and edits, offline too (`docs/server-sync.md` §6).
     pub account: Option<String>,
+    /// G10: `"{address}|{account_id}"` entries for which the desktop already
+    /// auto-opened the post-deployment self-check dialog for a first-time admin.
+    pub seen_self_check: Vec<String>,
 }
 
 fn decode(text: &str) -> ServerFile {
@@ -136,6 +139,7 @@ mod f18_tests {
             address: "https://bridge.test".into(),
             token: Some("session-secret-xyz".into()),
             account: Some("acc-1".into()),
+            ..Default::default()
         };
         assert!(write(&file));
         let raw = storage::read().expect("written");
@@ -176,6 +180,7 @@ mod tests {
             address: "https://api.test".into(),
             token: Some("tok".into()),
             account: Some("a1".into()),
+            ..Default::default()
         };
         assert!(write(&file));
         assert_eq!(read(), file);

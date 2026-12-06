@@ -22,6 +22,7 @@ use cyberapi_service::{RunStep, ScriptEngine, Sender, SleepFn, StepResult, Token
 use cyberapi_store::{MemoryStore, NewCollection, Refusal, StoreError, StoreFuture};
 use cyberapi_store_sql::{ClaimedMonitor, LeaderKey, MonitorRunner, ProjectSyncEvent, SqlStore, parse_monitor_key};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -74,6 +75,8 @@ pub(crate) struct MonitorService {
     scripts: ScriptEngine,
     public_url: Option<String>,
     pending_notifications: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    scheduler_running: Arc<AtomicBool>,
+    last_scheduler_error: Arc<Mutex<Option<String>>>,
 }
 
 impl MonitorService {
@@ -91,7 +94,29 @@ impl MonitorService {
             scripts,
             public_url,
             pending_notifications: Arc::new(Mutex::new(Vec::new())),
+            scheduler_running: Arc::new(AtomicBool::new(false)),
+            last_scheduler_error: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn set_scheduler_error(&self, err: Option<String>) {
+        if let Ok(mut guard) = self.last_scheduler_error.lock() {
+            *guard = err;
+        }
+    }
+
+    /// G10: checks whether the background scheduler task is alive and can query due monitors.
+    pub(crate) async fn check_health(&self) -> Result<&'static str, String> {
+        if !self.scheduler_running.load(Ordering::Acquire) {
+            return Err("monitor scheduler background worker is not running".into());
+        }
+        self.store.due_monitors(0, 1).await.map_err(|err| err.to_string())?;
+        if let Ok(guard) = self.last_scheduler_error.lock()
+            && let Some(err) = guard.as_ref()
+        {
+            return Err(err.clone());
+        }
+        Ok(if self.store.has_monitor_key() { "key" } else { "no_key" })
     }
 
     pub(crate) async fn flush_notifications(&self) {
@@ -141,8 +166,18 @@ impl MonitorRunner for MonitorService {
     }
 }
 
+struct RunningGuard(Arc<AtomicBool>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Runs the continuous multi-replica leader-elected scheduler loop.
 pub(crate) async fn run_worker(service: MonitorService, wakeup: Arc<Notify>) {
+    service.scheduler_running.store(true, Ordering::Release);
+    let _running = RunningGuard(service.scheduler_running.clone());
     loop {
         match service.store.try_acquire_leader(LeaderKey::SCHEDULER).await {
             Ok(Some(mut guard)) => {
@@ -152,8 +187,12 @@ pub(crate) async fn run_worker(service: MonitorService, wakeup: Arc<Notify>) {
                         tracing::warn!("monitor scheduler advisory lock dropped; releasing leadership");
                         break;
                     }
-                    if let Err(err) = tick_due(&service, now_utc()).await {
-                        tracing::warn!(%err, "monitor scheduler tick failed");
+                    match tick_due(&service, now_utc()).await {
+                        Ok(_) => service.set_scheduler_error(None),
+                        Err(err) => {
+                            tracing::warn!(%err, "monitor scheduler tick failed");
+                            service.set_scheduler_error(Some(err.to_string()));
+                        }
                     }
                     tokio::select! {
                         () = wakeup.notified() => {}
@@ -163,6 +202,7 @@ pub(crate) async fn run_worker(service: MonitorService, wakeup: Arc<Notify>) {
                 let _ = guard.release().await;
             }
             Ok(None) => {
+                service.set_scheduler_error(None);
                 tokio::select! {
                     () = wakeup.notified() => {}
                     () = tokio::time::sleep(SCHEDULER_POLL) => {}
@@ -170,6 +210,7 @@ pub(crate) async fn run_worker(service: MonitorService, wakeup: Arc<Notify>) {
             }
             Err(error) => {
                 tracing::warn!(%error, "monitor scheduler leader check failed");
+                service.set_scheduler_error(Some(error.to_string()));
                 tokio::time::sleep(LEADER_RETRY).await;
             }
         }

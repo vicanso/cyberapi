@@ -42,6 +42,9 @@ use cyberapi_core::response::{StreamEnd, StreamInfo};
 use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord};
 use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
+use cyberapi_core::self_check::{
+    GitMirrorImportRequest, GitMirrorSnapshot, GitMirrorStatus, GitMirrorStatusRequest, SelfCheckReport,
+};
 use cyberapi_core::sync::{ConfigAt, OutlineAt, ProjectChanges, ProjectConfig, ProjectVersion};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
 use cyberapi_core::{AccountId, CollectionId, EnvironmentId, InviteId, ItemId, McpTokenId, TeamId, VariableId};
@@ -96,11 +99,20 @@ pub const SEND_PATH: &str = "/v1/send";
 /// line.
 pub const SEND_STREAM_PATH: &str = "/v1/send/stream";
 
-/// H3: queries whether the bridge has an AI proxy configured (and its public model name).
+/// H3: queries whether the bridge has an AI proxy enabled (and its public model name).
 pub const AI_STATUS_PATH: &str = "/v1/ai";
 
 /// H3: streams OpenAI-compatible AI completion chunks proxied through the bridge as NDJSON [`StreamReply`].
 pub const AI_STREAM_PATH: &str = "/v1/ai/stream";
+
+/// G10: runs ephemeral deployment self-checks on the bridge (system administrator only).
+pub const SELF_CHECK_PATH: &str = "/v1/self-check";
+
+/// G9b: queries whether Git mirroring is enabled for the deployment or for one project.
+pub const GIT_MIRROR_STATUS_PATH: &str = "/v1/git-mirror";
+
+/// G9b: fetches the latest mirrored YAML directory snapshot for one project from the Git remote.
+pub const GIT_MIRROR_IMPORT_PATH: &str = "/v1/git-mirror/import";
 
 /// One line of a watched send's answer: what the engine told as the event
 /// stream came, then how the send ended — the exchange's body left out
@@ -1269,6 +1281,60 @@ pub async fn ai_status(transport: &dyn Transport) -> Result<ServerAiStatus, Stri
             "the bridge answered {status}: {}",
             String::from_utf8_lossy(&response.body)
         )),
+    }
+}
+
+/// G10: executes live deployment self-checks on the bridge (system administrator only).
+pub async fn run_self_check(transport: &dyn Transport) -> Result<SelfCheckReport, String> {
+    let response = transport.post(SELF_CHECK_PATH, b"{}".to_vec()).await?;
+    match response.status {
+        200 => serde_json::from_slice::<SelfCheckReport>(&response.body).map_err(|e| e.to_string()),
+        401 => Err("not signed in".into()),
+        403 => Err("only a system administrator may run deployment self-checks".into()),
+        404 => Err("this bridge does not support deployment self-checks".into()),
+        status => Err(format!(
+            "the bridge answered {status}: {}",
+            String::from_utf8_lossy(&response.body)
+        )),
+    }
+}
+
+/// G9b: queries whether Git mirroring is active on the bridge (optionally scoped to `collection`).
+pub async fn git_mirror_status(
+    transport: &dyn Transport,
+    collection: Option<CollectionId>,
+) -> Result<GitMirrorStatus, String> {
+    let body = serde_json::to_vec(&GitMirrorStatusRequest { collection }).map_err(|e| e.to_string())?;
+    let response = transport.post(GIT_MIRROR_STATUS_PATH, body).await?;
+    match response.status {
+        200 => serde_json::from_slice::<GitMirrorStatus>(&response.body).map_err(|e| e.to_string()),
+        404 | 405 => Ok(GitMirrorStatus::default()),
+        status => Err(format!(
+            "the bridge answered {status}: {}",
+            String::from_utf8_lossy(&response.body)
+        )),
+    }
+}
+
+/// G9b: fetches the latest committed YAML directory snapshot for `collection` from the mirror remote.
+pub async fn fetch_git_mirror_project(
+    transport: &dyn Transport,
+    collection: CollectionId,
+) -> Result<GitMirrorSnapshot, String> {
+    let body = serde_json::to_vec(&GitMirrorImportRequest { collection }).map_err(|e| e.to_string())?;
+    let response = transport.post(GIT_MIRROR_IMPORT_PATH, body).await?;
+    match response.status {
+        200 => serde_json::from_slice::<GitMirrorSnapshot>(&response.body).map_err(|e| e.to_string()),
+        401 => Err("not signed in".into()),
+        403 => Err("you do not have permission to edit this project".into()),
+        status => {
+            let text = String::from_utf8_lossy(&response.body).trim().to_string();
+            if text.is_empty() {
+                Err(format!("the bridge answered {status}"))
+            } else {
+                Err(text)
+            }
+        }
     }
 }
 

@@ -2,12 +2,14 @@
 
 use base64::Engine as _;
 use cyberapi_core::CollectionId;
-use cyberapi_core::dir_format::export_dir;
+use cyberapi_core::dir_format::{export_dir, short_id};
+use cyberapi_core::self_check::GitMirrorSnapshot;
 use cyberapi_core::sync::ProjectConfig;
+use cyberapi_service::dir_zip::{MAX_ZIP_ENTRIES, MAX_ZIP_TOTAL_BYTES};
 use cyberapi_store_sql::GitMirrorJob;
 use git2::{
-    CertificateCheckStatus, Cred, ErrorCode, FetchOptions, FileMode, ObjectType, PushOptions, RemoteCallbacks,
-    Repository, Signature, Time, Tree, TreeWalkMode, TreeWalkResult, build::TreeUpdateBuilder,
+    CertificateCheckStatus, Cred, Direction, ErrorCode, FetchOptions, FileMode, ObjectType, PushOptions,
+    RemoteCallbacks, Repository, Signature, Time, Tree, TreeWalkMode, TreeWalkResult, build::TreeUpdateBuilder,
 };
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha1::Sha1;
@@ -15,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const MAX_PUSH_ATTEMPTS: usize = 2;
 
@@ -28,6 +31,7 @@ pub(crate) struct GitRepoConfig {
     pub committer_name: String,
     pub committer_email: String,
     pub cache_dir: PathBuf,
+    pub io_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +62,7 @@ pub(crate) fn push_batch(cfg: &GitRepoConfig, jobs: &[GitMirrorJob]) -> Result<(
     if jobs.is_empty() {
         return Ok(());
     }
+    let _guard = cfg.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let repo_dir = cfg.cache_repo_path();
     ensure_private_dir(&cfg.cache_dir)?;
     let repo = open_or_init_bare(&repo_dir, &cfg.url)?;
@@ -87,6 +92,206 @@ pub(crate) fn push_batch(cfg: &GitRepoConfig, jobs: &[GitMirrorJob]) -> Result<(
         }
     }
     Ok(())
+}
+
+/// G10: verifies local mirror cache writability and live push connectivity/auth against `origin`
+/// without creating or pushing any commit.
+pub(crate) fn check_push_access(cfg: &GitRepoConfig) -> Result<(), String> {
+    let _guard = cfg.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let repo_dir = cfg.cache_repo_path();
+    ensure_private_dir(&cfg.cache_dir)?;
+    let repo = open_or_init_bare(&repo_dir, &cfg.url)?;
+    let mut remote = repo.find_remote("origin").map_err(git_err)?;
+    remote
+        .connect_auth(Direction::Push, Some(callbacks(cfg, None)), None)
+        .map_err(git_err)?;
+    let list_res = remote.list().map(|_| ()).map_err(git_err);
+    let _ = remote.disconnect();
+    list_res
+}
+
+#[derive(Debug)]
+pub(crate) enum FetchMirrorError {
+    NotMirroredYet,
+    Backend(String),
+}
+
+/// G9b: fetches the remote branch and extracts all YAML directory files for `collection`.
+pub(crate) fn fetch_project_dir(
+    cfg: &GitRepoConfig,
+    collection: &CollectionId,
+    candidates: &[String],
+) -> Result<GitMirrorSnapshot, FetchMirrorError> {
+    let _guard = cfg.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure_private_dir(&cfg.cache_dir).map_err(FetchMirrorError::Backend)?;
+    let repo = open_or_init_bare(&cfg.cache_repo_path(), &cfg.url).map_err(FetchMirrorError::Backend)?;
+    fetch_remote(&repo, cfg).map_err(FetchMirrorError::Backend)?;
+
+    let remote_ref = format!("refs/remotes/origin/{}", cfg.branch);
+    let reference = match repo.find_reference(&remote_ref) {
+        Ok(reference) => reference,
+        Err(err) if err.code() == ErrorCode::NotFound => return Err(FetchMirrorError::NotMirroredYet),
+        Err(err) => return Err(FetchMirrorError::Backend(git_err(err))),
+    };
+    let commit = reference
+        .peel_to_commit()
+        .map_err(|err| FetchMirrorError::Backend(git_err(err)))?;
+    let commit_short = short_id(&commit.id().to_string()).to_string();
+    let root_tree = commit.tree().map_err(|err| FetchMirrorError::Backend(git_err(err)))?;
+    let Some((directory, subtree)) = find_project_subtree(&repo, &root_tree, collection, candidates)? else {
+        return Err(FetchMirrorError::NotMirroredYet);
+    };
+    let files = collect_yaml_files(&repo, &subtree, &directory)?;
+    Ok(GitMirrorSnapshot {
+        branch: cfg.branch.clone(),
+        commit: commit_short,
+        directory,
+        files,
+    })
+}
+
+fn find_project_subtree<'r>(
+    repo: &'r Repository,
+    root: &Tree<'r>,
+    collection: &CollectionId,
+    candidates: &[String],
+) -> Result<Option<(String, Tree<'r>)>, FetchMirrorError> {
+    let mut tried = HashSet::new();
+    for raw in candidates {
+        let dir = raw.trim_matches('/').to_string();
+        if dir.is_empty() || !tried.insert(dir.clone()) {
+            continue;
+        }
+        if let Some(tree) = subtree_if_project(repo, root, Path::new(&dir), collection)? {
+            return Ok(Some((dir, tree)));
+        }
+    }
+    let suffix = format!("-{}", short_id(collection.as_str()));
+    for owner_entry in root.iter() {
+        if owner_entry.kind() != Some(ObjectType::Tree) {
+            continue;
+        }
+        let Ok(owner_name) = owner_entry.name() else {
+            continue;
+        };
+        let owner_tree = owner_entry
+            .to_object(repo)
+            .and_then(|obj| obj.peel_to_tree())
+            .map_err(|err| FetchMirrorError::Backend(git_err(err)))?;
+        for proj_entry in owner_tree.iter() {
+            if proj_entry.kind() != Some(ObjectType::Tree) {
+                continue;
+            }
+            let Ok(proj_name) = proj_entry.name() else {
+                continue;
+            };
+            if !proj_name.ends_with(&suffix) {
+                continue;
+            }
+            let rel = format!("{owner_name}/{proj_name}");
+            if let Some(tree) = subtree_if_project(repo, root, Path::new(&rel), collection)? {
+                return Ok(Some((rel, tree)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn subtree_if_project<'r>(
+    repo: &'r Repository,
+    root: &Tree<'r>,
+    path: &Path,
+    expected_id: &CollectionId,
+) -> Result<Option<Tree<'r>>, FetchMirrorError> {
+    let entry = match root.get_path(path) {
+        Ok(entry) => entry,
+        Err(err) if err.code() == ErrorCode::NotFound => return Ok(None),
+        Err(err) => return Err(FetchMirrorError::Backend(git_err(err))),
+    };
+    if entry.kind() != Some(ObjectType::Tree) {
+        return Ok(None);
+    }
+    let tree = entry
+        .to_object(repo)
+        .and_then(|obj| obj.peel_to_tree())
+        .map_err(|err| FetchMirrorError::Backend(git_err(err)))?;
+    let matches_id = {
+        let Some(root_entry) = tree.get_name(cyberapi_core::dir_format::ROOT_FILE) else {
+            return Ok(None);
+        };
+        if root_entry.kind() != Some(ObjectType::Blob) {
+            return Ok(None);
+        }
+        let blob = root_entry
+            .to_object(repo)
+            .and_then(|obj| obj.peel_to_blob())
+            .map_err(|err| FetchMirrorError::Backend(git_err(err)))?;
+        let Ok(root_text) = std::str::from_utf8(blob.content()) else {
+            return Ok(None);
+        };
+        cyberapi_core::dir_format::root_project_id(root_text).as_ref() == Some(expected_id)
+    };
+    Ok(matches_id.then_some(tree))
+}
+
+fn collect_yaml_files(
+    repo: &Repository,
+    subtree: &Tree<'_>,
+    directory: &str,
+) -> Result<Vec<(String, String)>, FetchMirrorError> {
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut walk_err: Option<String> = None;
+
+    let res = subtree.walk(TreeWalkMode::PreOrder, |parent_rel, entry| {
+        let Ok(name) = entry.name() else {
+            return TreeWalkResult::Ok;
+        };
+        if name.starts_with('.') {
+            return if entry.kind() == Some(ObjectType::Tree) {
+                TreeWalkResult::Skip
+            } else {
+                TreeWalkResult::Ok
+            };
+        }
+        if entry.kind() != Some(ObjectType::Blob) {
+            return TreeWalkResult::Ok;
+        }
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".yaml") && !lower.ends_with(".yml") {
+            return TreeWalkResult::Ok;
+        }
+        if files.len() >= MAX_ZIP_ENTRIES {
+            walk_err = Some(format!("too many YAML files in {directory} (max {MAX_ZIP_ENTRIES})"));
+            return TreeWalkResult::Abort;
+        }
+        let rel = format!("{parent_rel}{name}");
+        let Ok(obj) = entry.to_object(repo) else {
+            walk_err = Some(format!("failed to read mirror entry {rel}"));
+            return TreeWalkResult::Abort;
+        };
+        let Ok(blob) = obj.peel_to_blob() else {
+            walk_err = Some(format!("mirror entry {rel} is not a blob"));
+            return TreeWalkResult::Abort;
+        };
+        let Ok(text) = std::str::from_utf8(blob.content()) else {
+            walk_err = Some(format!("mirror file {rel} is not valid UTF-8"));
+            return TreeWalkResult::Abort;
+        };
+        total_bytes = total_bytes.saturating_add(text.len());
+        if total_bytes > MAX_ZIP_TOTAL_BYTES {
+            walk_err = Some(format!("mirror YAML files in {directory} exceed size limit"));
+            return TreeWalkResult::Abort;
+        }
+        files.push((rel, text.to_string()));
+        TreeWalkResult::Ok
+    });
+    if let Some(msg) = walk_err {
+        return Err(FetchMirrorError::Backend(msg));
+    }
+    res.map_err(|err| FetchMirrorError::Backend(git_err(err)))?;
+    files.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(files)
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
@@ -550,6 +755,7 @@ mod tests {
             committer_name: "CyberAPI Bot".into(),
             committer_email: "bot@cyberapi.local".into(),
             cache_dir,
+            io_lock: Arc::new(Mutex::new(())),
         };
 
         // 1. Initial push to empty bare remote writes r1 in personal-ann subdir.
@@ -705,5 +911,74 @@ mod tests {
             verify_known_hosts(&known_hosts, "unknown.example.com", None, "ssh-ed25519", server_key).is_err(),
             "unknown host must be rejected"
         );
+    }
+
+    #[test]
+    fn check_push_access_and_fetch_project_dir_work_against_bare_remote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote_path = dir.path().join("remote.git");
+        let cache_dir = dir.path().join("cache");
+        let _remote = Repository::init_bare(&remote_path).expect("bare");
+        let cfg = GitRepoConfig {
+            url: url::Url::from_file_path(&remote_path).expect("file url").to_string(),
+            branch: "main".into(),
+            auth: GitAuth::None,
+            ssh_known_hosts: None,
+            committer_name: "CyberAPI Bot".into(),
+            committer_email: "bot@cyberapi.local".into(),
+            cache_dir,
+            io_lock: Arc::new(Mutex::new(())),
+        };
+
+        check_push_access(&cfg).expect("empty bare remote is reachable for push");
+        let col = CollectionId::new("01JAPROJ000000000000000009");
+        assert!(matches!(
+            fetch_project_dir(&cfg, &col, &["personal-ann/shop-01JAPROJ".into()]),
+            Err(FetchMirrorError::NotMirroredYet)
+        ));
+
+        let job = sample_job(
+            1,
+            col.as_str(),
+            1,
+            "Shop",
+            "personal-ann/shop-01JAPROJ",
+            None,
+            vec![("01JAPI0001", "List Users")],
+        );
+        push_batch(&cfg, &[job]).expect("push");
+
+        let collision = CollectionId::new("01JAPROJ000000000000000008");
+        let job_collision = sample_job(
+            2,
+            collision.as_str(),
+            1,
+            "Collision",
+            "personal-ann/collision-01JAPROJ",
+            None,
+            vec![("01JAPI0002", "Other Endpoint")],
+        );
+        push_batch(&cfg, &[job_collision]).expect("push collision project sharing short_id prefix");
+
+        let snap = fetch_project_dir(&cfg, &col, &["wrong-dir/nope".into()]).expect("fallback verifies exact ID");
+        assert_eq!(snap.branch, "main");
+        assert_eq!(snap.directory, "personal-ann/shop-01JAPROJ");
+        assert_eq!(snap.commit.len(), 8);
+        assert!(snap.files.iter().any(|(p, _)| p == "cyberapi.yaml"));
+        assert!(snap.files.iter().any(|(p, _)| p == "list-users.yaml"));
+        let parsed = cyberapi_core::dir_format::parse_dir(&snap.files).expect("valid dir");
+        assert_eq!(parsed.id, col);
+
+        let snap_collision =
+            fetch_project_dir(&cfg, &collision, &["wrong-dir/nope".into()]).expect("collision project resolves too");
+        assert_eq!(snap_collision.directory, "personal-ann/collision-01JAPROJ");
+
+        let missing_cfg = GitRepoConfig {
+            url: url::Url::from_file_path(dir.path().join("missing.git"))
+                .expect("url")
+                .to_string(),
+            ..cfg
+        };
+        assert!(check_push_access(&missing_cfg).is_err());
     }
 }

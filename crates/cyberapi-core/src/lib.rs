@@ -56,6 +56,7 @@ pub mod schema_docs;
 pub mod script;
 pub mod search;
 pub mod secrets;
+pub mod self_check;
 pub mod send;
 pub mod shared_script;
 pub mod sse;

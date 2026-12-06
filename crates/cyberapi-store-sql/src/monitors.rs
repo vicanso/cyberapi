@@ -661,6 +661,11 @@ impl SqlStore {
         self.monitors.keep_runs
     }
 
+    /// Whether a master key for encrypting scheduled monitor credentials is configured (`G10`).
+    pub fn has_monitor_key(&self) -> bool {
+        self.monitors.key.is_some()
+    }
+
     /// One account's view of scheduled monitors and notification channels.
     pub fn monitors(&self, account: AccountId) -> Arc<dyn MonitorStore> {
         Arc::new(Scoped::new(self.clone(), account))

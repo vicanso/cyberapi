@@ -20,6 +20,7 @@ This guide follows `main`. What a release does not have yet is marked with the v
 - [AI assistants (MCP)](#ai-assistants-mcp)
 - [Upgrading](#upgrading)
 - [Backups](#backups)
+- [Git mirror](#git-mirror)
 
 ## What you need
 
@@ -192,6 +193,8 @@ INFO cyberapi_bridge: no account yet: make the first administrator with this set
 
 Open the page; it asks for the token, a name, a display name and a password, and makes that account a system administrator. From then on the token does nothing, and new accounts come only from invitations. The token is random on each start unless `CYBERAPI_BRIDGE_SETUP_TOKEN` sets it; wrong tokens are slowed down.
 
+When a system administrator signs in for the first time (in the web app, or the first time from the desktop app), a **Deployment self-check** dialog runs live checks on the bridge for database connectivity, whether `--allow-target` permits private/intranet ranges, OpenID Connect reachability, Git mirror push access, AI endpoint connectivity, and monitor scheduler status, reporting **OK** / **Unconfigured** / **Error** with links to the corresponding sections of this guide. Results are not saved on the server; system administrators can re-open **Deployment self-check…** anytime from the Settings menu (and desktop **Settings → Server**).
+
 ## HTTPS behind a reverse proxy
 
 Let the proxy terminate TLS and pass everything to the bridge. Two settings matter: request bodies up to 64 MB (the bridge's own limit), and a read timeout above the app's default request timeout of 300 seconds, so a slow API's answer is not cut off by the proxy first.
@@ -302,5 +305,5 @@ Everything the server keeps is in its database: back it up as you back up any da
 *0.7.1.* With `--git-mirror-url`, the bridge maintains a **one-way mirror** of server projects to a remote Git repository without touching local/desktop-only projects. Secret variables stay masked just as in directory exports, and response history, cookies, user preferences and OAuth tokens are never written to Git.
 
 - **Layout and commits.** Each mirrored project lives in `<team-name or personal-username>/<project-slug>-<first 8 chars of id>/` in CyberAPI's deterministic YAML directory format. Renaming a project or moving it between teams renames its subdirectory, and deleting a project deletes its subdirectory. Every committed revision (`r1`, `r2`, …) produces one Git commit titled `<project name>: r<revision> by <username>`, with the editing account as commit author and `--git-mirror-committer-name` / `--git-mirror-committer-email` as committer.
-- **One-way and non-destructive.** The bridge never reads changes back from the Git repository and never force-pushes. If another commit landed on the remote branch meanwhile, it fetches the tip, replays the project's subdirectory update on top of it, and pushes normally (to bring manual Git edits back into CyberAPI, export/clone that project directory and import it with diff preview).
+- **One-way and non-destructive.** The bridge never reads changes back from the Git repository and never force-pushes. If another commit landed on the remote branch meanwhile, it fetches the tip, replays the project's subdirectory update on top of it, and pushes normally. To bring manual Git edits back into CyberAPI on a Git-mirrored project, editors can also choose **Import from mirror repository…** from the project menu (`⋯`), `+` menu, or Command Palette (`⌘/Ctrl-K`) to fetch the latest commit of that project's subdirectory directly into the ID-aligned diff preview dialog (or export/clone and import the directory manually).
 - **Failures never block sync.** Because the repository URL is operator-configured, private and intranet Git servers are reached without adding them to `--allow-target`. If a push fails, syncing and editing continue as normal; the failure is logged, **Versions…** flags the affected revisions as **Mirror not pushed**, and the bridge retries in the background and catches up every missed revision together on the next successful push (up to the newest 100 queued revisions per project). Across multiple replicas backed by PostgreSQL or MySQL, a database advisory lock ensures only one replica pushes at a time.

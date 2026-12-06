@@ -8,9 +8,12 @@ use crate::{AbortOnDrop, Bridge, auth::signed_in, ndjson};
 use axum::extract::{Json, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use cyberapi_core::ai_actions::{AiChatRequest, ServerAiStatus, build_openai_stream_body, chat_completions_url};
+use cyberapi_core::ai_actions::{
+    AiChatRequest, ServerAiStatus, build_openai_stream_body, chat_completions_url, parse_provider_error,
+};
 use cyberapi_core::model::HttpMethod;
 use cyberapi_core::prefs::{HttpVersion, Timeouts};
+use cyberapi_core::self_check::redact_url_credentials;
 use cyberapi_http::{HttpEngine, PreparedRequest, Watch, stop_signal};
 use cyberapi_store_bridge::{SendReply, StreamReply};
 use futures::StreamExt as _;
@@ -108,6 +111,59 @@ impl AiService {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn endpoint_url(&self) -> &str {
         &self.endpoint_url
+    }
+
+    /// G10: probes the configured OpenAI-compatible chat completions endpoint with a short timeout.
+    pub(crate) async fn check_connectivity(&self) -> Result<String, String> {
+        let _permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "AI proxy is busy".to_string())?;
+        let mut headers = vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("accept".to_string(), "application/json".to_string()),
+        ];
+        if let Some(key) = &self.api_key {
+            headers.push(("authorization".to_string(), format!("Bearer {key}")));
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "model": self.model,
+            "stream": false,
+            "messages": [{ "role": "user", "content": "Reply with OK." }],
+        }))
+        .map_err(|e| e.to_string())?;
+        let prepared = PreparedRequest {
+            method: HttpMethod::Post,
+            url: self.endpoint_url.clone(),
+            headers,
+            body,
+            timeouts: Timeouts {
+                connect: 10,
+                write: 10,
+                read: 15,
+            },
+            accept_invalid_certs: false,
+            http_version: HttpVersion::Auto,
+            streams: false,
+            ..Default::default()
+        };
+        let exchange = self.engine.send(prepared).await.map_err(|e| e.to_string())?;
+        if !(200..300).contains(&exchange.status) {
+            return Err(parse_provider_error(exchange.status, &exchange.body));
+        }
+        let valid_reply = serde_json::from_slice::<serde_json::Value>(&exchange.body)
+            .ok()
+            .and_then(|val| val.get("choices").and_then(|c| c.as_array()).map(|_| ()))
+            .is_some();
+        if !valid_reply {
+            return Err("AI endpoint did not return an OpenAI chat completions JSON response".into());
+        }
+        Ok(format!(
+            "{} ({})",
+            self.model,
+            redact_url_credentials(&self.endpoint_url)
+        ))
     }
 }
 

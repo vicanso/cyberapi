@@ -645,14 +645,16 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 ### 第 6 批
 
-#### G10 部署后自检页
+#### G10 部署后自检页（**已完成**）
 
 - 已定：系统管理员第一次登录时显示一页检查结果：数据库、`--allow-target` 是否放行了内网、OIDC、git 镜像能否推送、AI 端点是否连得上、监控的调度器是否在运行。
 - 默认：之后随时可以从设置菜单再打开。检查在 bridge 端执行，只有系统管理员能调用。每一项给出“正常 / 未配置 / 出错”，出错时写明原因，并链接到 `docs/DEPLOY*.md` 的对应小节。结果不保存。
+- 实现摘要：`crates/cyberapi-core/src/self_check.rs` 定义 6 项 `CheckSection`、`SelfCheckStatus`（`Ok` / `Unconfigured` / `Error`）、URL 凭据脱敏、`docs/DEPLOY*.md` 对应锚点跳转及 `AppPrefs.seen_self_check`；`crates/cyberapi-store-bridge` 新增 `run_self_check`（`POST /v1/self-check`）；`cyberapi-bridge/src/self_check.rs` 严格校验系统管理员会话（拒收未登录、`cat_` MCP 令牌与非管理员 `403`）并实时探测数据库连通、`--allow-target` 内网范围、OIDC discovery、Git 镜像推送认证连通性（`git_repo::check_push_access`）、OpenAI 兼容 AI 端点连通性（`AiService::check_connectivity`）与监控调度器运行/凭据密钥状态，结果仅内存展示不落库；GUI 在 `server_local.rs`、`states::{app,server,self_check}` 与 `views::self_check_dialog`（含 `fixed_rem` 与 GPUI 窗口渲染单测）中实现网页端与桌面端首次管理员登录自动弹出一次，以及右上角设置菜单与桌面端 **设置 → 服务器** 随时重开与重跑。
 
-#### G9b 从镜像仓库导入
+#### G9b 从镜像仓库导入（**已完成**）
 
 - 已定：G9 之后的小增量，只在配置了 git 镜像的部署上出现。编辑者在服务器项目菜单里选“从镜像仓库导入”，bridge 取镜像仓库里这个项目子目录的最新提交，交给 B12 的预览和导回流程。
+- 实现摘要：`cyberapi-store-sql` 新增 `SqlStore::resolve_git_mirror_project`（统一校验 `--git-mirror-allow` 白名单、编辑者权限并查询最近推送目录及回退路径）；`cyberapi-bridge/src/git_mirror.rs` 与 `git_repo::fetch_project_dir` 新增 `POST /v1/git-mirror` 与 `POST /v1/git-mirror/import`（直接读取远端目标分支最新提交并按 `dir_format::root_project_id` 校验项目目录后读取 YAML 快照）；`WorkspaceState`（`probe_git_mirror` / `can_import_from_git_mirror` / `fetch_git_mirror_dir`）在“可编辑的服务器项目且部署允许镜像”时暴露菜单入口，于项目 `⋯` 菜单、`+` 新建菜单与命令面板（`⌘/Ctrl-K`）打开 `views::workspace::mirror_import_dialog`，直接复用 B12 按 ID 对齐的差异预览、刷新重拉及可撤销导入流程；全套桌面/PostgreSQL+MySQL 集成/Wasm 门禁与隔离真窗口 Retina 巡检均已通过（并修复直开服务器项目启动探测竞态），发布包 `.wasm.zst` 为 `8,987,968` B（预算 `9,646,899` B）。
 
 ### 其余候选的分档（2026-12-06）
 

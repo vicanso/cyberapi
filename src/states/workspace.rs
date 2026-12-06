@@ -418,6 +418,8 @@ pub struct WorkspaceState {
     fetching: HashSet<ItemId>,
     /// Runs once each of its APIs' requests has been read, or the read failed.
     body_wait: Vec<(HashSet<ItemId>, BodyReady)>,
+    /// G9b: whether the connected bridge mirrors this server project to Git.
+    git_mirror_enabled: bool,
 }
 
 impl EventEmitter<WorkspaceEvent> for WorkspaceState {}
@@ -554,7 +556,19 @@ impl WorkspaceState {
             loaded: HashMap::new(),
             fetching: HashSet::new(),
             body_wait: Vec::new(),
+            git_mirror_enabled: false,
         };
+        if is_copy {
+            if let Some(server) = cx.try_global::<AppStore>().and_then(|store| store.server().cloned()) {
+                cx.observe(&server, |this, server, cx| {
+                    if matches!(server.read(cx).status(), ServerStatus::SignedIn(_)) && !this.git_mirror_enabled {
+                        this.probe_git_mirror(cx);
+                    }
+                })
+                .detach();
+            }
+            state.probe_git_mirror(cx);
+        }
         state.reload(cx);
         state
     }
@@ -685,6 +699,7 @@ impl WorkspaceState {
         if let Ok((found, _)) = &on_server {
             self.collection.role = found.role;
             self.collection.owner = found.owner.clone();
+            self.probe_git_mirror(cx);
         }
         // A viewer changes nothing: no changes kept count for them.
         let editable = self.editable();
@@ -1227,6 +1242,43 @@ impl WorkspaceState {
             && cx
                 .try_global::<AppStore>()
                 .is_some_and(|store| store.monitors(cx).is_some())
+    }
+
+    /// G9b: whether importing the latest mirrored commit from the bridge's Git
+    /// mirror repository should be offered for this server project.
+    pub fn can_import_from_git_mirror(&self) -> bool {
+        self.copy.is_some() && self.editable() && self.git_mirror_enabled
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_git_mirror_enabled_for_test(&mut self, enabled: bool) {
+        self.git_mirror_enabled = enabled;
+    }
+
+    pub(crate) fn probe_git_mirror(&mut self, cx: &mut Context<Self>) {
+        if self.copy.is_none() {
+            return;
+        }
+        let Some(transport) = cx.try_global::<AppStore>().and_then(|store| store.bridge_transport(cx)) else {
+            return;
+        };
+        let collection = self.collection.id.clone();
+        cx.spawn(async move |this, cx| {
+            let status = cx
+                .background_spawn(async move {
+                    cyberapi_store_bridge::git_mirror_status(&*transport, Some(collection))
+                        .await
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git_mirror_enabled != status.enabled {
+                    this.git_mirror_enabled = status.enabled;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// G4: reads the project's versions again.

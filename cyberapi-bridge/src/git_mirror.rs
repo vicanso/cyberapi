@@ -1,6 +1,15 @@
 //! G9: asynchronous git mirror coordinator, configuration validation, and leader loop.
 
-use crate::git_repo::{GitAuth, GitRepoConfig, push_batch};
+use crate::Bridge;
+use crate::auth::signed_in;
+use crate::git_repo::{FetchMirrorError, GitAuth, GitRepoConfig, fetch_project_dir, push_batch};
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use cyberapi_core::access::CollectionRole;
+use cyberapi_core::self_check::{GitMirrorImportRequest, GitMirrorStatus, GitMirrorStatusRequest};
+use cyberapi_store::StoreError;
 use cyberapi_store_sql::{CompletedMirrorJob, LeaderKey, SqlStore};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -83,6 +92,7 @@ impl GitMirrorService {
                 committer_name,
                 committer_email,
                 cache_dir,
+                io_lock: Arc::new(std::sync::Mutex::new(())),
             },
             allow: options.allow,
         }))
@@ -221,5 +231,91 @@ pub(crate) async fn process_once(store: &SqlStore, repo: &GitRepoConfig) -> Resu
                 .map_err(|e| e.to_string())?;
             Err(error)
         }
+    }
+}
+
+/// G9b: tells a signed-in client whether Git mirroring is active on the bridge (or for a project).
+pub(crate) async fn status(State(bridge): State<Bridge>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let account = match signed_in(&bridge.inner.store, &headers).await {
+        Ok(account) => account,
+        Err(status) => return status.into_response(),
+    };
+    let Some(_) = &bridge.inner.git_mirror else {
+        return Json(GitMirrorStatus { enabled: false }).into_response();
+    };
+    let collection = if body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<GitMirrorStatusRequest>(&body) {
+            Ok(req) => req.collection,
+            Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+        }
+    };
+    let Some(collection) = collection else {
+        return Json(GitMirrorStatus { enabled: true }).into_response();
+    };
+    match bridge
+        .inner
+        .store
+        .resolve_git_mirror_project(&account.id, &collection, CollectionRole::Viewer)
+        .await
+    {
+        Ok(paths) => Json(GitMirrorStatus {
+            enabled: paths.is_some(),
+        })
+        .into_response(),
+        Err(StoreError::NotFound { .. } | StoreError::Forbidden { .. }) => {
+            Json(GitMirrorStatus { enabled: false }).into_response()
+        }
+        Err(error) => crate::internal(error),
+    }
+}
+
+/// G9b: fetches the latest committed B12 YAML directory snapshot for `req.collection` from the mirror remote.
+pub(crate) async fn import_dir(
+    State(bridge): State<Bridge>,
+    headers: HeaderMap,
+    Json(req): Json<GitMirrorImportRequest>,
+) -> Response {
+    let account = match signed_in(&bridge.inner.store, &headers).await {
+        Ok(account) => account,
+        Err(status) => return status.into_response(),
+    };
+    let Some((service, _)) = &bridge.inner.git_mirror else {
+        return (StatusCode::NOT_FOUND, "git mirror is not enabled on this server").into_response();
+    };
+    let paths = match bridge
+        .inner
+        .store
+        .resolve_git_mirror_project(&account.id, &req.collection, CollectionRole::Editor)
+        .await
+    {
+        Ok(Some(paths)) => paths,
+        Ok(None) | Err(StoreError::NotFound { .. }) => {
+            return (StatusCode::NOT_FOUND, "this project is not mirrored to git").into_response();
+        }
+        Err(StoreError::Forbidden { .. }) => {
+            return (StatusCode::FORBIDDEN, "only editors may import into this project").into_response();
+        }
+        Err(error) => return crate::internal(error),
+    };
+
+    let mut candidates = Vec::new();
+    if let Some(last) = paths.last_pushed_dir {
+        candidates.push(last);
+    }
+    candidates.push(paths.current_dir);
+
+    let repo_cfg = service.repo().clone();
+    let collection = req.collection;
+    match tokio::task::spawn_blocking(move || fetch_project_dir(&repo_cfg, &collection, &candidates)).await {
+        Ok(Ok(snapshot)) => Json(snapshot).into_response(),
+        Ok(Err(FetchMirrorError::NotMirroredYet)) => (
+            StatusCode::NOT_FOUND,
+            "this project has not been pushed to the mirror branch yet",
+        )
+            .into_response(),
+        Ok(Err(FetchMirrorError::Backend(reason))) => (StatusCode::BAD_GATEWAY, reason).into_response(),
+        Err(error) => crate::internal(error),
     }
 }

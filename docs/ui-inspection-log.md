@@ -25,6 +25,7 @@
 
 | 轮次 | 日期 | Commit | 覆盖范围 | P0 / P1 / P2 | 结论 |
 | --- | --- | --- | --- | --- | --- |
+| Round 2 | 2026-12-07 | Batch 6（基线 `a1b0140`） | `G10` 部署后自检弹窗（首次自动弹出 / 二次不重开 / 浅深 / `zh-CN` & `en` / `14px` & `18px`）与 `G9b` Git 镜像导入（`⌘K` 触发 / `B12` 差异预览 / 确认应用 `Not synced`） | 0 / 1 / 0（1/1 已验证） | 1 个桌面端直开项目启动竞态 P1 已修复并在隔离真窗口复验通过 |
 | Round 1 | 2026-11-25 | `e8ecba0` | 桌面端首页（空/有内容、浅/深）、工作区（空/多协议/Scratch、浅/深）、窄窗 `900×600` + `18px` + `en`/`zh-CN`、`⌘K` 命令面板、`⌘,` 设置窗 | 0 / 3 / 4（7/7 已验证） | 3 个 P1 溢出/重叠与 4 个 P2 体验项已全部修复并在隔离真窗口复验通过 |
 
 ---
@@ -49,6 +50,20 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R1-01 | P1 | 视觉与布局 | 示例：描述具体现象与触发步骤 | `src/views/...:123` | `01-shot.png` -> `01-fixed.png` | 待修复 / 已验证 |
 ```
+
+---
+
+### Round 2 — 2026-12-07（Batch 6，基线 `a1b0140`）
+
+- **环境**：macOS `27.2.1`（Host `Dark`）/ Desktop Debug（`CYBERAPI_DATA_DIR=/tmp/cyberapi-inspect-b6/desktop`，隔离 `CYBERAPI_LEGACY_DIR=/tmp/cyberapi-inspect-b6/no-legacy`）+ 隔离 `cyberapi-bridge`（`127.0.0.1:17380`、`cyberapi_inspect_b6`、`--allow-target 10.1.0.0/16`、`file:///tmp/cyberapi-inspect-b6/remote.git`、`http://127.0.0.1:17399/v1`）
+- **覆盖矩阵**（共 8 张 Retina 截图，保存于会话产物目录 `ui-inspect-b6/`）：
+  - `G10` 部署后自检页：首登管理员自动弹出与 `Ok`/`Unconfigured`/`Error`+内网告警展示（Dark/`en`/`14px` `01-g10-self-check-auto.png`、Light/`zh-CN`/`18px` 滚动限高 `03-g10-self-check-light-zh.png`），二次启动不再自动弹出（Light/`zh-CN`/`14px` `02-dashboard-no-reopen-light-zh.png`）
+  - `G9b` 从镜像仓库导入：`⌘K` 命令面板入口（Light/`zh-CN` `04a-g9b-palette-light-zh.png`、Dark/`en` `05a-g9b-palette-dark-en.png`）、拉取远端最新提交并展示 `B12` 差异预览（`04b-g9b-mirror-import-light-zh.png`、`05b-g9b-mirror-import-dark-en.png`）、点击导入后更新本地副本并显示 `Not synced` 标与完成通知（`05c-g9b-applied-dark-en.png`）
+- **日志健康**：`app*.err.log` 均为空，`logs/cyberapi-dev.log.*` 与 `cyberapi-bridge` 守护日志内 `0` panic、`0` `ERROR`、`0` `WARN`
+
+| ID | 级别 | 维度 | 现象、修复方案与复现路径 | 源码位置 | 截图 / 复验 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| R2-01 | P1 | 交互与状态一致性 | **现象**：桌面端以 `--route <服务器项目>` 直接启动工作区时，`WorkspaceState::server_copy` 不等 `ServerState::check()` 完成即打开项目；此前 `ServerState::bridge_transport` 仅在 `ServerStatus::SignedIn(_)` 返回 `Some`，导致 `probe_git_mirror` 竞态失败后直接返回，`⌘K` 搜 `mirror` 无「Import from mirror repository…」入口。<br>**修复**：仅保留 `ServerState::ai_transport` 对 `SignedIn` 的门控，使 `bridge_transport` 与 `storage()`/`monitors()` 一致直接复用已保存会话令牌发起探测；并在 `WorkspaceState::with_poll` 监听 `ServerState` 状态变化，待转为 `SignedIn` 时若未启用则补探一次。 | [server.rs](file:///Users/tree/github/cyberapi-gpui/src/states/server.rs#L236-L249), [workspace.rs](file:///Users/tree/github/cyberapi-gpui/src/states/workspace.rs#L561-L571) | 原失效首拍 -> `ui-inspect-b6/05a-g9b-palette-dark-en.png`、`05b-g9b-mirror-import-dark-en.png`、`05c-g9b-applied-dark-en.png` | 已验证 |
 
 ---
 

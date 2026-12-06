@@ -21,6 +21,7 @@ mod name_dialog;
 mod password_dialog;
 mod pick;
 mod runtime_vars_section;
+mod self_check_dialog;
 mod server_section;
 mod settings;
 mod shortcuts_dialog;
@@ -53,6 +54,7 @@ pub use dashboard::DashboardView;
 pub use dashboard::{bind_keys as bind_dashboard_keys, bind_mac_page_keys as bind_dashboard_mac_page_keys};
 pub use mcp_dialog::open_mcp_dialog;
 pub use password_dialog::open_password_dialog;
+pub use self_check_dialog::open_self_check_dialog;
 #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 pub use settings::is_settings_window;
 pub use settings::open_settings;

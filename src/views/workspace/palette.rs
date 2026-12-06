@@ -54,6 +54,7 @@ enum Command {
     NewFolder,
     NewScratch,
     Import,
+    ImportFromGitMirror,
     SyncSource,
     Run,
     RunRecords,
@@ -75,6 +76,7 @@ impl Command {
             Self::NewFolder => t!("workspace.new_folder"),
             Self::NewScratch => t!("workspace.new_scratch"),
             Self::Import => t!("import.title"),
+            Self::ImportFromGitMirror => t!("import.from_mirror"),
             Self::SyncSource => t!("source.open"),
             Self::Run => t!("run.project"),
             Self::RunRecords => t!("run_records.open"),
@@ -97,6 +99,7 @@ impl Command {
             Self::NewFolder => Icons::FolderPlus,
             Self::NewScratch => Icons::FilePlus,
             Self::Import => Icons::Import,
+            Self::ImportFromGitMirror => Icons::Import,
             Self::SyncSource => Icons::RefreshCw,
             Self::Run => Icons::Play,
             Self::RunRecords => Icons::ListTree,
@@ -209,6 +212,9 @@ impl PaletteView {
                 Command::NewScratch,
                 Command::Import,
             ]);
+            if workspace.read(cx).can_import_from_git_mirror() {
+                commands.push(Command::ImportFromGitMirror);
+            }
             // B7: an editor's, as importing is.
             if workspace.read(cx).editable() {
                 commands.push(Command::SyncSource);
@@ -329,6 +335,9 @@ impl PaletteView {
                     });
                 }
                 (Command::Import, Some(weak), _) => open_import_dialog(weak, None, window, cx),
+                (Command::ImportFromGitMirror, Some(weak), _) => {
+                    super::mirror_import_dialog::open_mirror_import_dialog(weak, window, cx)
+                }
                 (Command::SyncSource, _, Some(state)) => super::source_dialog::open_source_dialog(state, window, cx),
                 (Command::Run, _, Some(state)) => open_run_dialog(state, None, window, cx),
                 (Command::RunRecords, _, Some(state)) => {

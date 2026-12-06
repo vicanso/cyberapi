@@ -21,6 +21,9 @@
 //! | `POST /v1/mcp` | an AI assistant's tools, signed in with an account's MCP token ([`mcp`]) |
 //! | `ANY /v1/mock/{project}`, `ANY /v1/mock/{project}/{*rest}` | a project's mock responses (`G2b`, [`mock`]), signed in by session or MCP token |
 //! | `GET /v1/docs/{project}` | a project's read-only HTML documentation (`G3`, [`docs`]); public when the project says so, otherwise a session or MCP token, and a signed-out browser is sent to the sign-in page |
+//! | `POST /v1/ai`, `POST /v1/ai/stream` | AI endpoint status and SSE streaming forwarding proxy (`H3`, [`ai`]) |
+//! | `POST /v1/self-check` | ephemeral post-deployment self-check diagnostics (`G10`, [`self_check`], system admin only) |
+//! | `POST /v1/git-mirror`, `POST /v1/git-mirror/import` | Git mirror status and subdirectory YAML import snapshot (`G9b`, [`git_mirror`]) |
 //! | anything else | the page's files ([`static_files`]) |
 //!
 //! Under `--base-path /prefix` all of it is below the prefix — `/prefix/`,
@@ -47,6 +50,7 @@ mod monitor;
 mod notify;
 mod oidc;
 pub mod script_worker;
+mod self_check;
 pub mod static_files;
 mod throttle;
 
@@ -67,8 +71,9 @@ use cyberapi_http::{HttpEngine, PreparedRequest, Watch, stop_signal};
 use cyberapi_service::ScriptEngine;
 use cyberapi_store::{Refusal, StoreError};
 use cyberapi_store_bridge::{
-    AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, Call, LoginForm, MODEL_HEADER, Reply, SEND_PATH, SEND_STREAM_PATH,
-    STORE_PATH, SendReply, StreamReply, dispatch, refused_as_too_old,
+    AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, Call, GIT_MIRROR_IMPORT_PATH, GIT_MIRROR_STATUS_PATH, LoginForm,
+    MODEL_HEADER, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, STORE_PATH, SendReply, StreamReply, dispatch,
+    refused_as_too_old,
 };
 use cyberapi_store_sql::{Acceptance, Account, NewAccount, SqlStore};
 use futures::StreamExt as _;
@@ -137,6 +142,8 @@ struct Inner {
     scripts: ScriptEngine,
     /// H3: server-side OpenAI-compatible AI forwarding proxy, when configured.
     ai: Option<ai::AiService>,
+    /// G10: configured `--allow-target` CIDR ranges reported in deployment self-check.
+    allow_targets: Vec<String>,
 }
 
 impl Bridge {
@@ -176,8 +183,17 @@ impl Bridge {
                 monitors,
                 scripts,
                 ai: None,
+                allow_targets: Vec::new(),
             }),
         }
+    }
+
+    /// G10: records configured `--allow-target` CIDR strings so deployment self-check
+    /// can inform administrators whether private/intranet ranges are allowed.
+    pub fn with_allow_targets(mut self, targets: Vec<String>) -> Result<Self, String> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| "the bridge is already shared".to_string())?;
+        inner.allow_targets = targets;
+        Ok(self)
     }
 
     /// A5b: overrides the worker executable path used by tests.
@@ -384,6 +400,12 @@ impl Bridge {
             .route(&at(SEND_STREAM_PATH), post(send_watched))
             .route(&at(AI_STATUS_PATH), get(ai::status).post(ai::status))
             .route(&at(AI_STREAM_PATH), post(ai::stream))
+            .route(&at(SELF_CHECK_PATH), get(self_check::handle).post(self_check::handle))
+            .route(
+                &at(GIT_MIRROR_STATUS_PATH),
+                get(git_mirror::status).post(git_mirror::status),
+            )
+            .route(&at(GIT_MIRROR_IMPORT_PATH), post(git_mirror::import_dir))
             .route(
                 &at("/v1/mcp"),
                 post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed),

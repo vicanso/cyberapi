@@ -27,6 +27,18 @@ pub struct DirProject {
     pub config: ProjectConfig,
 }
 
+/// Extracts only the recorded project ID from a root `cyberapi.yaml` text.
+pub fn root_project_id(root_yaml: &str) -> Option<CollectionId> {
+    #[derive(serde::Deserialize)]
+    struct MinimalRoot {
+        id: CollectionId,
+    }
+    serde_saphyr::from_str::<MinimalRoot>(root_yaml)
+        .ok()
+        .map(|root| root.id)
+        .filter(|id| !id.as_str().trim().is_empty())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
 pub enum DirFormatError {
     #[snafu(display("no {ROOT_FILE} found in the directory"))]

@@ -443,6 +443,7 @@ mod tests {
             address: "https://bridge.test".into(),
             token: Some("tok".into()),
             account: Some("a1".into()),
+            ..Default::default()
         });
 
         let store = MemoryStore::new();

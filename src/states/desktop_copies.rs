@@ -228,6 +228,7 @@ impl Machine {
             address: ADDRESS.into(),
             token: Some("tok".into()),
             account: Some(ACCOUNT.into()),
+            ..Default::default()
         });
         let bridge = Arc::new(Bridge {
             server: MemoryStore::new(),

@@ -474,6 +474,7 @@ pub const GIT_MIRROR_PROJECT_UPSERT: Pair = Pair {
          ON DUPLICATE KEY UPDATE last_dir = new.last_dir, pushed_revision = new.pushed_revision",
 };
 pub const GIT_MIRROR_PROJECT_DELETE: &str = "DELETE FROM git_mirror_projects WHERE collection = $1";
+pub const GIT_MIRROR_PROJECT_LAST_DIR: &str = "SELECT last_dir FROM git_mirror_projects WHERE collection = $1";
 
 // ---- A12 / G7: run records -------------------------------------------------------
 
@@ -699,6 +700,7 @@ mod tests {
         GIT_MIRROR_QUEUE_DELETE,
         GIT_MIRROR_QUEUE_MARK_FAILED,
         GIT_MIRROR_PROJECT_DELETE,
+        GIT_MIRROR_PROJECT_LAST_DIR,
         RUN_RECORD_INSERT,
         RUN_RECORD_MANUAL_OLDEST_KEPT,
         RUN_RECORDS_MANUAL_TRIM,

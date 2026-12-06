@@ -5,8 +5,9 @@ use crate::i18n;
 use crate::states::{AppEvent, AppStore, Route, WorkspaceState};
 use crate::views::{
     DashboardView, OpenPalette, ROOT_CONTEXT, WorkspaceView, follow_update, open_about_dialog, open_accounts_dialog,
-    open_cookies_dialog, open_mcp_dialog, open_palette, open_password_dialog, open_project_auth, open_settings,
-    open_shortcuts_dialog, open_teams_dialog, open_variables_dialog, update_chip,
+    open_cookies_dialog, open_mcp_dialog, open_palette, open_password_dialog, open_project_auth,
+    open_self_check_dialog, open_settings, open_shortcuts_dialog, open_teams_dialog, open_variables_dialog,
+    update_chip,
 };
 use cyberapi_core::model::VariableCategory;
 #[cfg(not(target_family = "wasm"))]
@@ -605,6 +606,11 @@ fn account_items(menu: PopupMenu, cx: &App) -> PopupMenu {
                 .icon(Icons::UserCog)
                 .on_click(|_, window, cx| open_accounts_dialog(window, cx)),
         )
+        .item(
+            PopupMenuItem::new(t!("self_check.menu").to_string())
+                .icon(Icons::Server)
+                .on_click(|_, window, cx| open_self_check_dialog(window, cx)),
+        )
     } else {
         menu
     };
@@ -674,6 +680,16 @@ impl Render for CyberApi {
         if crate::master_key::take_lost_key_notice() {
             cx.defer_in(window, |_, window, cx| {
                 window.push_notification(Notification::warning(t!("master_key.lost_notice").to_string()), cx);
+            });
+        }
+        let store = AppStore::global(cx);
+        let app_entity = store.state().clone();
+        let has_transport = store.bridge_transport(cx).is_some();
+        if has_transport && app_entity.read(cx).has_pending_self_check() && !window.has_active_dialog(cx) {
+            cx.defer_in(window, move |_, window, cx| {
+                if app_entity.update(cx, |app, _| app.take_pending_self_check()) {
+                    open_self_check_dialog(window, cx);
+                }
             });
         }
         let _ = window;

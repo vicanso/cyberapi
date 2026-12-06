@@ -638,6 +638,12 @@ async fn checked_token(
 }
 
 impl Service {
+    /// G10: live-probes the configured OpenID Connect discovery and JWKS endpoints.
+    pub(super) async fn check_health(&self, engine: &dyn HttpEngine) -> Result<String, String> {
+        self.discovery(engine, true).await?;
+        Ok(self.settings.issuer.clone())
+    }
+
     async fn discovery(&self, engine: &dyn HttpEngine, refresh: bool) -> Result<Discovery, String> {
         if !refresh && let Some(cache) = self.fresh() {
             return Ok(cache.discovery);

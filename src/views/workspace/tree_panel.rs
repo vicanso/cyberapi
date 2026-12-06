@@ -511,7 +511,9 @@ impl TreePanel {
                     .small()
                     .icon(IconName::Plus)
                     .tooltip(t!("workspace.new").to_string())
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| new_menu(menu, &state, editable)),
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                        new_menu(menu, &state, editable, cx)
+                    }),
             )
             .child(
                 Button::new("tree-more")
@@ -978,9 +980,12 @@ fn export_menu(
 }
 
 /// Creation and import actions for the `+` (`tree-new`) button in the tree header.
-fn new_menu(menu: PopupMenu, state: &WeakEntity<WorkspaceState>, editable: bool) -> PopupMenu {
+fn new_menu(menu: PopupMenu, state: &WeakEntity<WorkspaceState>, editable: bool, cx: &App) -> PopupMenu {
     let (for_api, for_folder) = (state.clone(), state.clone());
-    let (for_paste, for_import) = (state.clone(), state.clone());
+    let (for_paste, for_import, for_mirror) = (state.clone(), state.clone(), state.clone());
+    let has_mirror_import = state
+        .upgrade()
+        .is_some_and(|ws| ws.read(cx).can_import_from_git_mirror());
     let menu = if editable {
         menu.item(
             PopupMenuItem::new(t!("workspace.new_api").to_string())
@@ -1010,6 +1015,16 @@ fn new_menu(menu: PopupMenu, state: &WeakEntity<WorkspaceState>, editable: bool)
                 .icon(Icons::Import)
                 .on_click(move |_, window, cx| open_import_dialog(for_import.clone(), None, window, cx)),
         )
+        // G9b.
+        .when(has_mirror_import, |menu| {
+            menu.item(
+                PopupMenuItem::new(t!("import.from_mirror").to_string())
+                    .icon(Icons::Import)
+                    .on_click(move |_, window, cx| {
+                        super::mirror_import_dialog::open_mirror_import_dialog(for_mirror.clone(), window, cx)
+                    }),
+            )
+        })
         .separator()
     } else {
         menu
@@ -1035,7 +1050,11 @@ fn project_more_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let (for_source, for_replace, for_export) = (state.clone(), state.clone(), state.clone());
+    let (for_source, for_mirror, for_replace, for_export) =
+        (state.clone(), state.clone(), state.clone(), state.clone());
+    let has_mirror_import = state
+        .upgrade()
+        .is_some_and(|ws| ws.read(cx).can_import_from_git_mirror());
     let has_source_updates = state
         .upgrade()
         .is_some_and(|ws| ws.read(cx).source_updates(None).is_some());
@@ -1055,6 +1074,16 @@ fn project_more_menu(
                     }
                 }),
         )
+        // G9b.
+        .when(has_mirror_import, |menu| {
+            menu.item(
+                PopupMenuItem::new(t!("import.from_mirror").to_string())
+                    .icon(Icons::Import)
+                    .on_click(move |_, window, cx| {
+                        super::mirror_import_dialog::open_mirror_import_dialog(for_mirror.clone(), window, cx)
+                    }),
+            )
+        })
         // F15: project-wide find and replace.
         .item(
             PopupMenuItem::new(t!("find_replace.open").to_string())
@@ -1216,7 +1245,7 @@ fn project_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let menu = new_menu(menu, state, editable).separator();
+    let menu = new_menu(menu, state, editable, cx).separator();
     project_more_menu(menu, state, editable, window, cx)
 }
 

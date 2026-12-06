@@ -240,6 +240,13 @@ impl ServerState {
         Some(Arc::new(self.transport()?))
     }
 
+    /// G10 / G9b: transport targeting the desktop's configured bridge session.
+    /// Matches [`Self::storage`] and [`Self::monitors`] by using any saved
+    /// session token immediately instead of racing initial `check()`.
+    pub fn bridge_transport(&self) -> Option<Arc<dyn Transport>> {
+        Some(Arc::new(self.transport()?))
+    }
+
     pub fn signing_in(&self) -> bool {
         self.signing_in
     }
@@ -284,11 +291,24 @@ impl ServerState {
                     Ok(_) => 0,
                 };
                 this.ai = ai;
+                let mut auto_self_check = false;
                 this.status = match answer {
                     Ok(Some(me)) => {
                         let account = Some(me.account.id.as_str().to_string());
+                        let mut file_changed = false;
                         if this.file.account != account {
                             this.file.account = account;
+                            file_changed = true;
+                        }
+                        if me.account.admin {
+                            let seen_key = format!("{}|{}", this.file.address, me.account.id.as_str());
+                            if !this.file.seen_self_check.contains(&seen_key) {
+                                this.file.seen_self_check.push(seen_key);
+                                file_changed = true;
+                                auto_self_check = true;
+                            }
+                        }
+                        if file_changed {
                             server_local::write(&this.file);
                         }
                         ServerStatus::SignedIn(me)
@@ -303,6 +323,10 @@ impl ServerState {
                     }
                 };
                 this.tell_app(cx);
+                if auto_self_check && let Some(store) = cx.try_global::<AppStore>() {
+                    let app = store.state().clone();
+                    cx.defer(move |cx| app.update(cx, |app, cx| app.request_self_check(cx)));
+                }
                 cx.notify();
             });
         })
@@ -520,10 +544,12 @@ impl ServerState {
 
     fn keep_session(&mut self, address: String, token: String, cx: &mut Context<Self>) {
         self.signing_in = false;
+        let seen_self_check = std::mem::take(&mut self.file.seen_self_check);
         self.file = ServerFile {
             address,
             token: Some(token),
             account: None,
+            seen_self_check,
         };
         server_local::write(&self.file);
         self.check(cx);
@@ -709,6 +735,7 @@ mod tests {
             address: "https://bridge.test".into(),
             token: Some("tok".into()),
             account: Some("a1".into()),
+            ..Default::default()
         });
         let copies: Arc<dyn ServerCopyStore> = Arc::new(cyberapi_store::MemoryStore::new());
         let server = cx.new(|cx| ServerState::new(Arc::new(Silent), Some(copies), cx));

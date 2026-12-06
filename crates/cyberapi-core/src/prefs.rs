@@ -48,6 +48,8 @@ pub struct AppPrefs {
     pub updates: UpdatePrefs,
     /// F6: the desktop's own backups. A page leaves it as it is.
     pub backups: BackupPrefs,
+    /// G10: whether a browser administrator has seen the post-deployment self-check page.
+    pub seen_self_check: bool,
 }
 
 /// F6: whether the desktop backs its data up by itself, once a day

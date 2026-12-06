@@ -2,10 +2,11 @@
 //! by ID, and 10-second undo for local projects (`WorkspaceState`).
 
 use super::{WorkspaceEvent, WorkspaceState};
-use crate::states::run_serial;
+use crate::states::{AppStore, run_serial};
 use cyberapi_core::ItemId;
 use cyberapi_core::dir_format;
 use cyberapi_core::model::HttpRequest;
+use cyberapi_core::self_check::GitMirrorSnapshot;
 use cyberapi_core::sync::ProjectConfig;
 use cyberapi_store::{StoreError, StoreFuture};
 use gpui_kit::{App, AppContext as _, Context, Task};
@@ -57,6 +58,18 @@ impl WorkspaceState {
             Some(copy) => copy.copy.local_items().syncable(&config),
             None => config,
         }
+    }
+
+    /// G9b: fetches the latest committed YAML directory snapshot for this project
+    /// from the bridge's configured Git mirror repository.
+    pub fn fetch_git_mirror_dir(&self, cx: &App) -> Task<Result<GitMirrorSnapshot, String>> {
+        let Some(transport) = cx.try_global::<AppStore>().and_then(|store| store.bridge_transport(cx)) else {
+            return Task::ready(Err("not signed in to a bridge server".into()));
+        };
+        let collection = self.collection.id.clone();
+        cx.background_spawn(
+            async move { cyberapi_store_bridge::fetch_git_mirror_project(&*transport, collection).await },
+        )
     }
 
     /// B12: reads the complete current syncable [`ProjectConfig`] off the UI
@@ -466,5 +479,116 @@ mod tests {
             .await
             .expect("desktop tree config");
         assert_eq!(desktop_config.config.name, "Desktop Replaced");
+    }
+
+    #[gpui_kit::test]
+    async fn git_mirror_import_gating_requires_editable_server_copy_and_enabled_flag(cx: &mut TestAppContext) {
+        #[derive(Clone)]
+        struct Viewing(MemoryStore);
+
+        impl cyberapi_store::CollectionStore for Viewing {
+            fn list(&self) -> cyberapi_store::StoreFuture<Vec<Collection>> {
+                let call = self.0.list();
+                Box::pin(async move {
+                    let mut found = call.await?;
+                    for collection in &mut found {
+                        collection.role = cyberapi_core::access::CollectionRole::Viewer;
+                    }
+                    Ok(found)
+                })
+            }
+
+            fn get(&self, id: cyberapi_core::CollectionId) -> cyberapi_store::StoreFuture<Collection> {
+                let call = self.0.get(id);
+                Box::pin(async move {
+                    Ok(Collection {
+                        role: cyberapi_core::access::CollectionRole::Viewer,
+                        ..call.await?
+                    })
+                })
+            }
+
+            fn create(&self, input: NewCollection) -> cyberapi_store::StoreFuture<Collection> {
+                self.0.create(input)
+            }
+
+            fn update(
+                &self,
+                id: cyberapi_core::CollectionId,
+                edit: cyberapi_store::CollectionEdit,
+            ) -> cyberapi_store::StoreFuture<Collection> {
+                self.0.update(id, edit)
+            }
+
+            fn delete(&self, id: cyberapi_core::CollectionId) -> cyberapi_store::StoreFuture<()> {
+                cyberapi_store::CollectionStore::delete(&self.0, id)
+            }
+
+            fn api_counts(
+                &self,
+            ) -> cyberapi_store::StoreFuture<std::collections::BTreeMap<cyberapi_core::CollectionId, usize>>
+            {
+                self.0.api_counts()
+            }
+        }
+
+        let runtime = test_runtime();
+        let memory = MemoryStore::new();
+        let server = memory.storage();
+        let created = server
+            .collections()
+            .create(NewCollection {
+                name: "Mirrored".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create");
+
+        // 1. Local project -> never eligible even if flag were set.
+        let local_ws: Entity<WorkspaceState> = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let engine = Arc::new(NativeEngine::new(
+                runtime.handle().clone(),
+                cyberapi_http::TargetPolicy::Anywhere,
+            ));
+            AppStore::for_test(server.clone(), engine, cx);
+            let sender = AppStore::global(cx).sender(cx);
+            cx.new(|cx| WorkspaceState::new(sender, created.clone(), cx))
+        });
+        cx.run_until_parked();
+        local_ws.update(cx, |ws, _| ws.set_git_mirror_enabled_for_test(true));
+        assert!(!local_ws.read_with(cx, |ws, _| ws.can_import_from_git_mirror()));
+
+        // 2. Viewer server copy -> never eligible (server reports CollectionRole::Viewer).
+        let viewer_server = cyberapi_store::Storage::new(
+            Arc::new(Viewing(memory.clone())),
+            Arc::new(memory.clone()),
+            Arc::new(memory.clone()),
+            Arc::new(memory.clone()),
+            Arc::new(memory.clone()),
+            Arc::new(memory.clone()),
+            Arc::new(memory),
+        );
+        let mut viewer_col = created.clone();
+        viewer_col.role = cyberapi_core::access::CollectionRole::Viewer;
+        let viewer_copy = ServerCopy::page(&viewer_col, "viewer-reader".into());
+        let viewer_ws: Entity<WorkspaceState> = cx.update(|cx| {
+            let sender = AppStore::global(cx).sender(cx);
+            cx.new(|cx| WorkspaceState::server_copy(sender, viewer_col.clone(), viewer_server, viewer_copy, cx))
+        });
+        cx.run_until_parked();
+        viewer_ws.update(cx, |ws, _| ws.set_git_mirror_enabled_for_test(true));
+        assert!(!viewer_ws.read_with(cx, |ws, _| ws.can_import_from_git_mirror()));
+
+        // 3. Editor server copy -> eligible only when `git_mirror_enabled` is true.
+        let editor_copy = ServerCopy::page(&created, "editor-reader".into());
+        let editor_ws: Entity<WorkspaceState> = cx.update(|cx| {
+            let sender = AppStore::global(cx).sender(cx);
+            cx.new(|cx| WorkspaceState::server_copy(sender, created.clone(), server.clone(), editor_copy, cx))
+        });
+        cx.run_until_parked();
+        assert!(!editor_ws.read_with(cx, |ws, _| ws.can_import_from_git_mirror()));
+        editor_ws.update(cx, |ws, _| ws.set_git_mirror_enabled_for_test(true));
+        assert!(editor_ws.read_with(cx, |ws, _| ws.can_import_from_git_mirror()));
     }
 }
