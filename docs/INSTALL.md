@@ -6,6 +6,27 @@ Back to the [README](../README.md).
 
 ## Downloads
 
+### Package managers
+
+macOS (Homebrew):
+
+```sh
+brew install --cask vicanso/tap/cyberapi
+```
+
+Windows (winget or Scoop):
+
+```powershell
+winget install vicanso.CyberAPI
+```
+
+```powershell
+scoop bucket add vicanso https://github.com/vicanso/scoop-bucket
+scoop install cyberapi
+```
+
+### Manual download
+
 Download from [Releases](https://github.com/vicanso/cyberapi/releases). Each release lists its files in `SHA256SUMS`; `sha256sum -c SHA256SUMS --ignore-missing` checks the ones you downloaded.
 
 | Platform | File | Notes |

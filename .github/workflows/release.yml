@@ -51,3 +51,75 @@ jobs:
         with:
           files: dist/*
           body_path: ${{ runner.temp }}/notes.md
+
+  channels:
+    name: package channels
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: download SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir dist
+      - name: generate manifests
+        run: |
+          scripts/dist-manifests.sh dist/SHA256SUMS "$GITHUB_REF_NAME" manifests
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -c manifests/homebrew/Casks/cyberapi.rb
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-manifests
+          path: manifests/
+          if-no-files-found: error
+      - name: publish homebrew tap and scoop bucket
+        env:
+          PACKAGE_PUBLISH_TOKEN: ${{ secrets.PACKAGE_PUBLISH_TOKEN }}
+        run: |
+          if [ -z "$PACKAGE_PUBLISH_TOKEN" ]; then
+            echo "::warning::PACKAGE_PUBLISH_TOKEN is not set — skipping Homebrew tap and Scoop bucket push"
+            exit 0
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          git clone --depth 1 "https://x-access-token:${PACKAGE_PUBLISH_TOKEN}@github.com/vicanso/homebrew-tap.git" "$work/tap"
+          mkdir -p "$work/tap/Casks"
+          cp manifests/homebrew/Casks/cyberapi.rb "$work/tap/Casks/cyberapi.rb"
+          (
+            cd "$work/tap"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if [ -n "$(git status --porcelain)" ]; then
+              git add Casks/cyberapi.rb
+              git commit -m "chore(cyberapi): update to $GITHUB_REF_NAME"
+              git push
+            fi
+          )
+
+          git clone --depth 1 "https://x-access-token:${PACKAGE_PUBLISH_TOKEN}@github.com/vicanso/scoop-bucket.git" "$work/scoop"
+          mkdir -p "$work/scoop/bucket"
+          cp manifests/scoop/bucket/cyberapi.json "$work/scoop/bucket/cyberapi.json"
+          (
+            cd "$work/scoop"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if [ -n "$(git status --porcelain)" ]; then
+              git add bucket/cyberapi.json
+              git commit -m "chore(cyberapi): update to $GITHUB_REF_NAME"
+              git push
+            fi
+          )
+      - name: submit winget PR
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "::warning::WINGET_TOKEN is not set — skipping winget PR submission"
+            exit 0
+          fi
+          scripts/publish-winget.sh manifests/winget "$GITHUB_REF_NAME"

@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/297d1175-ae28-4d9b-a581-5bfd0e90b917
 
 ## 安装
 
-从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载 **macOS**、**Windows** 或 **Linux** 版，应用会自己检查更新。选哪个文件、nightly 版、从 Tauri 版迁移，见[安装说明](./docs/INSTALL_zh.md)。
+macOS 可通过 `brew install --cask vicanso/tap/cyberapi`，Windows 可通过 `winget install vicanso.CyberAPI` 或 Scoop 安装，也可从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载 **macOS**、**Windows** 或 **Linux** 安装包，应用会自己检查更新。选哪个文件、Scoop bucket、nightly 版、从 Tauri 版迁移，见[安装说明](./docs/INSTALL_zh.md)。
 
 ## 网页版（自行部署）
 

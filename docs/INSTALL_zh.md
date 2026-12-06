@@ -6,6 +6,27 @@
 
 ## 下载
 
+### 包管理器
+
+macOS（Homebrew）：
+
+```sh
+brew install --cask vicanso/tap/cyberapi
+```
+
+Windows（winget 或 Scoop）：
+
+```powershell
+winget install vicanso.CyberAPI
+```
+
+```powershell
+scoop bucket add vicanso https://github.com/vicanso/scoop-bucket
+scoop install cyberapi
+```
+
+### 手动下载
+
 从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载。每个版本附带 `SHA256SUMS`，`sha256sum -c SHA256SUMS --ignore-missing` 可以校验已下载的文件。
 
 | 平台 | 文件 | 说明 |

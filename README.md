@@ -55,7 +55,7 @@ Coming from Postman, Insomnia, Hoppscotch, Bruno, Yaak, Apidog or Swagger? **Imp
 
 ## Install
 
-Download for **macOS**, **Windows** or **Linux** from [Releases](https://github.com/vicanso/cyberapi/releases); the app checks for new versions itself. Which file to pick, nightly builds, and moving over from the Tauri version: [the install notes](./docs/INSTALL.md).
+Install with `brew install --cask vicanso/tap/cyberapi` (macOS), `winget install vicanso.CyberAPI` (Windows) or Scoop, or download for **macOS**, **Windows** or **Linux** from [Releases](https://github.com/vicanso/cyberapi/releases); the app checks for new versions itself. Which file to pick, the Scoop bucket, nightly builds, and moving over from the Tauri version: [the install notes](./docs/INSTALL.md).
 
 ## Web version (self-hosted)
 
