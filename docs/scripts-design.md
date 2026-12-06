@@ -1,14 +1,26 @@
-# 前置 / 后置脚本设计文档（A5 草案与 A5-spike 验证结论）
+# 前置 / 后置脚本设计规范（A5 & A5b）
 
-> 状态：草案（`A5-spike` 原型验证数据已实测完成，2026-12-06；第 3 批动手写 `A5` 代码前由维护者审阅拍板）。
+> 状态：待维护者审阅确认（`A5-spike` 原型实测已于 2026-12-06 完成；确认后进入第 3 批 `A5` 与 `A5b` 代码实现）。
 >
-> 依据：[ADR 0002（脚本只做计算，引擎用 Boa）](./adr/0002-scripts-are-pure-computation.md)、[ADR 0003（脚本写的变量只进会话级运行时变量）](./adr/0003-script-variable-writes-go-to-runtime-layer.md)、[issue-plan.md](./issue-plan.md#a5-前置--后置脚本) 与 [CONTEXT.md](../CONTEXT.md)。
+> 依据：[ADR 0002（脚本只做计算，引擎用 Boa）](./adr/0002-scripts-are-pure-computation.md)、[ADR 0003（脚本写的变量只进会话级运行时变量）](./adr/0003-script-variable-writes-go-to-runtime-layer.md)、[issue-plan.md](./issue-plan.md#a5-前置--后置脚本)、[CONTEXT.md](../CONTEXT.md)、[architecture-and-storage.md](../.agents/rules/architecture-and-storage.md) 与 [web-wasm-and-gates.md](../.agents/rules/web-wasm-and-gates.md)。
+
+## 术语对齐（依据 `CONTEXT.md`）
+
+| 本文使用术语 | 含义 | 禁用别名 |
+|---|---|---|
+| 前置脚本 / 后置脚本 | 挂在接口、目录或项目上，在发送前或收到响应后执行的纯计算 JS | 预请求脚本 / 测试脚本 |
+| 会话级运行时变量 | 发送后提取与脚本写入的变量层，按读者、按项目持久化，优先级高于环境且不属于项目内容 | 临时变量 / 当前值 / 运行变量 |
+| 共享脚本 | 第 4 批 `A13` 的项目/目录公共 JS 模块（本文预留扩展挂点） | 插件 / 扩展 |
+| 读者 / 查看者 / 编辑者 / 管理者 | 当前使用者及项目角色 | 用户（指当前使用者时） |
+| 本地项目 / 服务器项目 / 工作副本 | 桌面本机项目、bridge 上的服务器项目、读者本地或页面工作副本 | 离线项目 / 云项目 / 缓存 |
+| 监控 / 监控凭据 / 通知渠道 | `G7` 定时监控与专属秘密变量凭据及 webhook 去处 | 定时任务 / 巡检 / 监控密钥 |
+| 目录格式 | `B12` 的 YAML 目录表示（`cyberapi.yaml`、`_folder.yaml`、`<slug>.yaml`） | 文件存储 / git 存储 |
 
 ---
 
-## 1. A5-spike：Boa 原型验证实测结果
+## 1. `A5-spike`：Boa 原型验证实测结果与体积预算
 
-验证目标：`boa_engine = "0.22.0"`（`default-features = false, features = ["js"]`，不启用 `intl` 与 `temporal`）在主仓库 `nightly-2026-10-07` `wasm32-unknown-unknown` 与 macOS 原生 `--release` 下的体积、耗时、沙箱可控性及 `CryptoJS` 兼容度。**本次原型未合并进 `main` 的依赖。**
+验证目标：`boa_engine = "0.22.0"`（`default-features = false, features = ["js"]`，不启用 `intl` 与 `temporal`）在主仓库 `nightly-2026-10-07` `wasm32-unknown-unknown` 与 macOS 原生 `--release` 下的体积、耗时、沙箱可控性及 `CryptoJS` 兼容度。
 
 ### 1.1 第 1 项：网页版 `.wasm.zst` 真实体积增量
 
@@ -56,14 +68,6 @@
 - `fuzz` feature 在 `Context::execute_one` 中对**每条字节码指令**扣减全局 `instructions_remaining`（`ContextBuilder::instructions_remaining(n)`），一旦归零即返回不可恢复的 `EngineError::NoInstructionsRemain`，能够从根本上堵住“跨帧循环放大”和 `try { while(true){} } catch {}`（但会引入 `arbitrary` dev/fuzz 传递依赖，需在正式设计阶段决定是否开启，或只给 `cyberapi-core` 按需开启）。
 - 但是，**无论是否开启 `fuzz`，Boa 在单个原生函数/正则调用内都不会被字节码计数器打断，也不统计普通 JS 字符串和对象堆字节数。**
 
-#### 第 3 批建议采取的分端硬隔离方案（需维护者确认）
-
-不更换 Boa 引擎，按执行端特征补齐硬超时与内存上限：
-
-1. **桌面端（原生）**：在独立工作线程执行脚本并配合执行超时监控；在“第 3 批”设计阶段评估是否允许可选全局字节码预算。
-2. **网页版（`wasm32`）**：由于浏览器单线程无法抢占，若将脚本放在独立 Web Worker 中执行（或保留在主线程前先经明确超时决策），遇到死正则或内存膨胀时宿主页面可直接 `worker.terminate()` 释放整个 wasm 实例，不卡死主界面。
-3. **`cyberapi-bridge`（A5b，多账号服务器端，高风险隔离面）**：监控与 MCP `send_api` 都在公用服务器上跑团队成员编写的脚本，**必须**做到硬时间截断与硬内存限制，建议采用**短生命周期沙箱子进程**（`cyberapi-bridge --script-worker`，通过 stdin/stdout 传单次请求 JSON，无网络无文件权限、`kill_on_drop(true)` + `tokio::time::timeout` 硬杀超时，并配合进程级内存上限或计数型分配器限制单次脚本堆内存）。
-
 ### 1.4 第 4 项：`CryptoJS` 兼容层验证
 
 采用 Rust `NativeFunction`（底层复用工作区已有的 `md-5`、`sha1`、`sha2`、`hmac`、`base64`，**不新增加密库依赖**）+ 轻量 JS `WordArray` / `enc` 包装，已通过标准测试向量验证：
@@ -74,53 +78,471 @@
 - `CryptoJS.HmacSHA256(CryptoJS.enc.Utf8.parse("message"), CryptoJS.enc.Utf8.parse("secret")).toString(CryptoJS.enc.Hex)` 一致
 - `CryptoJS.MD5`、`CryptoJS.SHA1`、`CryptoJS.SHA256`、`CryptoJS.SHA512`（及对应的 `Hmac*`）均按相同模式支持。
 
+### 1.5 网页版 `.wasm.zst` 体积演进与预算调整方案（`scripts/wasm-size.sh`）
+
+1. **基线变化**：`PERF-17` 设定 `BUDGET_ZST_BYTES=8625164`（`8.23 MiB`）时尚未合并第 1 批（`B12` 已使 `cyberapi_web_bg.wasm.zst` 升至 `7,971,433` bytes）和第 2 批（`A12`、`G7`、`R16a` 界面及逻辑）。在此之上接入 `boa_engine 0.22.0`（`+725,178` bytes）与 `A5` 完整桥接 / 编辑器 UI（预计 `+60–100 KiB`），release 包总大小将达到 **`~8.75–8.85 MiB`**。
+2. **正式定案规则**：
+   - 将 `boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }` 加入根 `Cargo.toml` 的 `[workspace.dependencies]`（加依赖前先检查是否存在与工作区 `icu_* 2.4.0` 对齐的 `boa_engine` 修订版；严禁全量运行 `cargo update`，确保不破坏 `gpui-fast-web` 锁定的 `unicode-properties =0.1.3`）。
+   - 将 `scripts/wasm-size.sh` 中的 `BUDGET_ZST_BYTES` 从 `8625164` 上调至 **`9646899`（`9.20 MiB`）**，并更新注释说明原因，同时为第 4 批（`A13` 共享脚本）与第 5 批（`H3` AI 动作）预留约 `350–450 KiB` 空间。
+   - **必须保持单包构建**：网页版不引入独立 Worker wasm 二进制，避免将两份 `cyberapi_web_bg.wasm` 打包进发布镜像与 `cyberapi-bridge` 内嵌静态资源。
+
 ---
 
-## 2. 第 3 批 A5 设计草案（待第 1、2 批期间细化并由维护者确认）
+## 2. 五层架构、Crate 边界与模块拆分
 
-### 2.1 支持的 `pm.*` / `bru.*` 成员清单（初稿）
+严格遵守 `.agents/rules/architecture-and-storage.md` 的五层单向依赖（`L0 Domain` → `L1 Infrastructure` → `L2 Services` → `L3 State` → `L4 View`）与文件复杂度门禁（新增模块目标 `<= 600` 行、单函数目标 `<= 80` 行、不向既有超大文件继续追加大块系统）。
 
-只做纯计算与请求/响应/变量操作；**明确不提供** `pm.sendRequest`、`require`、文件系统与任何远程加载能力。
+```text
+L0  crates/cyberapi-core          纯模型、继承链、RuntimeValues、B12/M3/Postman/MCP/RunRecord 规则（无 Boa、无 IO、无时钟）
+        ▲
+L1  crates/cyberapi-script        Boa 0.22.0 引擎、SandboxHooks、pm.*/bru.*/CryptoJS/Chai expect、ThreadedRunner / WasmRunner
+L1  crates/cyberapi-store*        PrefStore::{runtime_values, set_runtime_values} + Call::PrefsRuntimeValues / PrefsSetRuntimeValues
+        ▲
+L2  crates/cyberapi-service       Sender.scripts 管线、run/load/mcp 统一编排、SendFailure::PreScript
+L2  cyberapi-bridge (A5b)         --script-worker 自举子进程、CapAllocator 64 MiB 堆上限、监控与 /v1/mcp 沙箱执行器
+        ▲
+L3  src/states/                   WorkspaceState / ApiState / RunState / LoadState 持久化运行时变量与执行状态
+        ▲
+L4  src/views/workspace/          scripts_editor.rs（独立子模块）、console_panel.rs（独立子模块）、variables_dialog.rs（清空运行时层）
+```
 
-- **日志**：`console.log` / `info` / `warn` / `error`（写入脚本输出面板；输出前经 `secrets::mask_sent` / `secrets::mask` 打码）。
-- **变量读写**（全部写入会话级运行时变量，见 [ADR 0003](./adr/0003-script-variable-writes-go-to-runtime-layer.md)）：
-  - `pm.variables.get/set/unset/has/toObject`
-  - `pm.environment.get/set/unset/has/toObject`
-  - `pm.collectionVariables.get/set/unset/has/toObject`
-  - `pm.globals.get/set/unset/has/toObject`
-  - `pm.variables.replaceIn(str)`（复用 `cyberapi-core` 模板求值）
-  - `bru.getVar/setVar/getEnvVar/setEnvVar`
-- **请求对象（`pm.request` / `req`）**：
-  - 只读与前置修改：`url`、`method`、`headers`（`get/add/upsert/remove`）、`body`（raw 读取与替换）；前置脚本修改只作用于本次发送的临时请求副本，**不改写**保存的接口定义。
-- **Cookie（`pm.cookies`）**：
-  - `get/has/toObject`（遵循 `R19` 按项目配置的 `CookieScope`）。
-- **响应对象（仅后置脚本，`pm.response` / `res`）**：
-  - `code`、`status`、`responseTime`、`headers`（`get/has`）、`text()`、`json()`。
-- **测试与断言（`pm.test` / `pm.expect`）**：
-  - `pm.test(name, fn)`、`pm.expect(val).to.{eql,equal,be.a,be.an,include,match,have.property,have.lengthOf,be.below,be.above,be.true,be.false,be.null,be.undefined}` 及 `.not` 取反链。
-  - 结果结构化为断言列表（`TestResult`），和原生断言一同显示在响应面板、运行器、运行记录（`A12`）、命令行 JUnit / HTML 及 MCP 回答中。
-- **全局工具**：`CryptoJS`（见 1.4）、`atob` / `btoa`（Boa 未内置 Web API，需由宿主提供）、`URL` / `URLSearchParams`（常用签名与查询参数构造评估）。
+### 2.1 L0：`crates/cyberapi-core`（零 `boa_engine`、零时钟、零随机数）
 
-### 2.2 数据模型字段与版本（`MODEL` +1）
+1. **新增模块 `crates/cyberapi-core/src/script.rs`**（同步在 `crates/cyberapi-core/src/lib.rs` 导出 `pub mod script;`）：
+   - `MAX_SCRIPT_SOURCE_BYTES: usize = 64 * 1024`（单层脚本文本上限 64 KiB）
+   - `MAX_SCRIPT_CONSOLE_LINES: usize = 100`、`MAX_SCRIPT_CONSOLE_LINE_BYTES: usize = 4 * 1024`、`MAX_SCRIPT_CONSOLE_TOTAL_BYTES: usize = 64 * 1024`
+   - `MAX_SCRIPT_TESTS_PER_PHASE: usize = 200`
+   - `MAX_RUNTIME_VAR_KEY_BYTES: usize = 1024`、`MAX_RUNTIME_VAR_VALUE_BYTES: usize = 64 * 1024`、`MAX_RUNTIME_TOTAL_BYTES: usize = 512 * 1024`
+   - `MAX_BRIDGE_RESPONSE_BODY_FOR_SCRIPT: usize = 2 * 1024 * 1024`（bridge 子进程向后置脚本传递响应体的上限，与历史保存上限 `HISTORY_BODY_LIMIT` 一致）
+   - 核心数据结构（全部实现 `Clone, Debug, PartialEq, Eq, Serialize, Deserialize` 且所有新字段加 `#[serde(default)]`）：
+     - `pub enum ScriptPhase { PreRequest, PostResponse }`
+     - `pub enum ScriptScope { Project, Folder { id: ItemId, name: String }, Api { id: ItemId, name: String } }`（带格式化展示标签方法）
+     - `pub struct ScriptLayer { pub scope: ScriptScope, pub source: String }`
+     - `pub enum ScriptLogLevel { Log, Info, Warn, Error, Debug }`
+     - `pub struct ScriptLogEntry { pub level: ScriptLogLevel, pub scope: ScriptScope, pub message: String, pub elapsed_ms: u64 }`
+     - `pub struct ScriptTestResult { pub name: String, pub scope: ScriptScope, pub passed: bool, pub error: Option<String> }`
+     - `pub enum ScriptErrorKind { TooLarge, Syntax, UncaughtException, ForbiddenApi, RuntimeLimit, Timeout, MemoryLimit }`
+     - `pub struct ScriptError { pub kind: ScriptErrorKind, pub scope: ScriptScope, pub message: String, pub line: Option<u32>, pub column: Option<u32>, pub stack: Option<String> }`
+     - `pub struct RuntimeValues(pub BTreeMap<String, String>)`（`#[serde(transparent)]`，与 `SecretValues` 同构；提供 `get`、`is_empty`、`apply_mutations(&mut self, &[RuntimeMutation]) -> bool`）
+     - `pub enum RuntimeMutation { Set { key: String, value: String }, Unset { key: String }, ClearAll }`
+     - `pub struct ScriptRequestDraft`：发送前可变副本，字段为 `method: HttpMethod`, `uri: String`, `query: Vec<KvParam>`, `headers: Vec<KvParam>`, `inherited_headers: Vec<KvParam>`, `removed_inherited_headers: Vec<String>`, `content_type: ContentType`, `body: String`。提供只读合并查询/头视图及 `apply_to_request(&self, &mut HttpRequest)`、`effective_inherited_headers(&self, inherited: &[KvParam]) -> Vec<KvParam>`。
+     - `pub struct ScriptResponseView`：后置脚本只读视图：`status: u16`, `status_text: String`, `latency_ms: u64`, `body_size: u64`, `headers: Vec<(String, String)>`, `body: Vec<u8>`, `body_omitted_for_script: bool`。
+     - `pub struct ScriptInfo`：`event_name: String`, `request_name: String`, `request_id: String`, `iteration: u32`, `iteration_count: u32`。
+     - `pub struct ScriptVariableLayers`：按层拆分的明文变量视图（仅在沙箱内部使用，不离开 `script` 模块暴露给日志/历史）：
+       - `shared_vars: Vec<(String, String)>`
+       - `env_name: String`
+       - `env_vars: Vec<(String, String)>`
+       - `folder_vars: Vec<(String, String)>`（外层 → 内层，同名后者优先）
+       - `api_vars: Vec<(String, String)>`
+       - `run_row_vars: Vec<(String, String)>`（运行器 / CLI `--var` / `--data` 当前行）
+       - `runtime: RuntimeValues`
+       - `dynamic_vars_seed: u64`（供 `pm.variables.replaceIn` 中 `{{uuid()}}` / `{{$guid}}` 等函数使用，不要求 core 读系统时钟）
+     - `pub struct ScriptPhaseInput` & `pub struct ScriptPhaseOutput`：`ScriptPhaseInput` 含 `phase`、`layers: Vec<ScriptLayer>`、`request: ScriptRequestDraft`、`response: Option<ScriptResponseView>`、`cookies: BTreeMap<String, String>`、`variables: ScriptVariableLayers`、`info: ScriptInfo`；`ScriptPhaseOutput` 含 `request: ScriptRequestDraft`、`runtime: RuntimeValues`、`mutations: Vec<RuntimeMutation>`、`logs: Vec<ScriptLogEntry>`、`tests: Vec<ScriptTestResult>`、`error: Option<ScriptError>`。
+     - 纯打码辅助函数 `mask_phase_output(output: &mut ScriptPhaseOutput, secrets: &SecretValues)` 与 `mask_error(err: &mut ScriptError, secrets: &SecretValues)`，统一调用 `secrets::mask` 对所有 `logs[i].message`、`tests[i].error`、`error.message`、`error.stack` 打码。
+2. **既有 `cyberapi-core` 模块改动点**：
+   - `crates/cyberapi-core/src/version.rs`：`pub const MODEL: u32 = 28;`（从 `27` 递增到 `28`），更新注释记录 `28: pre-request and post-response scripts (A5)`。
+   - `crates/cyberapi-core/src/model.rs`：
+     - `FolderSettings`、`ProjectSettings`、`HttpRequest`（以及 `StoredRequest`）分别新增 `pre_request_script: String` 与 `post_response_script: String`（`#[serde(default, skip_serializing_if = "String::is_empty")]`）；
+     - 核对 `FolderSettings::is_empty` 与 `ProjectSettings::is_empty`（两者均使用 `*self == Self::default()`，自动包含新字段）。
+   - `crates/cyberapi-core/src/inherit.rs`：
+     - `Inherited` 新增 `pub pre_scripts: Vec<ScriptLayer>` 与 `pub post_scripts: Vec<ScriptLayer>`，由 `inherited(tree, item)` 按 `Project → 最外层 Folder → … → 最近层 Folder` 收集非空白脚本文本；
+     - 提供 `Inherited::pre_layers(&self, api: &ApiSetting) -> Vec<ScriptLayer>` 与 `Inherited::post_layers(&self, api: &ApiSetting) -> Vec<ScriptLayer>`，在末尾追加 `ScriptScope::Api`。
+   - `crates/cyberapi-core/src/response.rs`：
+     - `HttpResponse` 新增：
+       ```rust
+       #[serde(default, skip_serializing_if = "Vec::is_empty")]
+       pub script_logs: Vec<ScriptLogEntry>,
+       #[serde(default, skip_serializing_if = "Vec::is_empty")]
+       pub script_tests: Vec<ScriptTestResult>,
+       ```
+     - **关键不变量**：`HttpResponse::summary(self)` **必须**清空 `script_logs: Vec::new()` 与 `script_tests: Vec::new()`（保持 `PERF-9` 摘要列表轻量）；`HttpResponse::for_history(&self)` 在截断大于 `2 MiB` 响应体时 **必须**保留并克隆 `script_logs` 与 `script_tests`（不能丢失脚本测试与 Console 记录）。
+   - `crates/cyberapi-core/src/run.rs` 与 `crates/cyberapi-core/src/run_record.rs`：
+     - `crates/cyberapi-core/src/run_record.rs:73` 已预留 `CheckKind::ScriptTest`；从 `ScriptTestResult` 转换为 `CheckRecord`（经 `sanitize_text` 打码并截断至 `1 KB`）及 `run::Case`（进入 CLI 与运行记录的 JUnit XML / HTML 导出，详见第 5 / 7 节）。
 
-- `HttpRequest` 新增 `pre_request_script: String` 与 `post_response_script: String`（`#[serde(default, skip_serializing_if = "String::is_empty")]`）。
-- `FolderSettings` 与 `ProjectSettings` 同理新增可选的 `pre_request_script` / `post_response_script`。
-- `cyberapi_core::version::MODEL` 递增 1；所有 `ProjectConfig`、备份、`B12` 目录格式与 Postman 导入/导出（写回 `event`）同步带上。
+### 2.2 L1：`crates/cyberapi-script`（新增工作区 Crate，原生与 `wasm32` 同源）
 
-### 2.3 执行顺序、各端落点与出错表现
+为避免把 `boa_engine` 编译开销和时钟/随机数能力带入纯逻辑 `L0 cyberapi-core`，新增工作区 crate `crates/cyberapi-script`，加入根 `Cargo.toml` 的 `[workspace.dependencies]`（`cyberapi-script = { path = "crates/cyberapi-script" }`），支持全端编译（原生 + `wasm32-unknown-unknown`）。
 
-- **执行顺序**：
-  1. **发送前**：先按 `项目 → 外层目录 → 内层目录 → 接口` 依次执行前置脚本（每步对请求副本和会话级运行时变量的修改传递到下一步与模板求值）；随后做模板求值、Cookie 附加与认证签名（SigV4 / JWT Bearer / OAuth）。
-  2. **收到响应后**：先执行声明式**提取**，再按 `项目 → 外层目录 → 内层目录 → 接口` 执行后置脚本（写入会话级运行时变量与生成 `pm.test` 结果），最后运行原生**断言**。
-- **出错表现**：
-  - **前置脚本抛错或超限**：中止发送，不发请求，清晰展示错误堆栈及出错脚本所属层级（项目 / 目录名 / 接口）。
-  - **后置脚本抛错或超限**：响应体正常显示与存入历史，该段后置脚本记为一条失败的测试并展示报错位置。
-- **各端执行位置**：
-  - 桌面端、命令行（`cyberapi-cli`）：本机执行；压测仅执行前置脚本。
-  - 网页版：在浏览器端执行（运行完前置脚本并定稿请求副本后再交给 bridge 发送；查看者发送时也执行）。
-  - 监控与 MCP（`A5b`）：在 `cyberapi-bridge` 的沙箱隔离工作单元内执行。
+依赖清单全部复用工作区既有 crate + `boa_engine`：
+`cyberapi-core`, `boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }`, `md-5`, `sha1`, `sha2`, `hmac`, `base64`, `url`, `percent-encoding`, `jsonschema`, `serde`, `serde_json`, `getrandom`, `web-time`, `futures`。
 
-### 2.4 会话级运行时变量持久化与 Console 面板
+内部文件拆分为职责单一的小模块（每个文件控制在 `600` 行以内）：
 
-- **持久化（取代启动重算）**：移除当前打开项目时用历史响应重算提取值的逻辑（`WorkspaceState::hydrate_extractions`）；改为按读者、按项目持久化会话级运行时变量（桌面端存在本机 `TursoStore` 并用 `F18` 主密钥加密；网页版随账号存在服务器 `prefs` 范围；不同步、不进备份）。变量弹窗提供一键清空该层入口。
-- **Console 面板**：接口请求/响应区内嵌或可折叠显示脚本输出（按时间、级别、来源脚本层级展示），所有与当前项目秘密变量值匹配的子串在展示与记录前强制打码。
+- `src/lib.rs`：导出 `ScriptFuture`、`ScriptRunner` trait、`run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput` 及跨端 `default_runner() -> Arc<dyn ScriptRunner>`。
+- `src/vm.rs`：`SandboxHooks`（实现 `boa_engine::context::HostHooks`）、`RuntimeLimits` 配置、逐层循环执行（**每层单独新建干净的 `Context`，互不污染局部 `let/const`/全局变量**，上一层对 `ScriptRequestDraft` 与 `RuntimeValues` 的修改立即传入下一层）、以及源码大小 / 异常堆栈提取 / 为第 4 批 `A13` 共享脚本预留的模块注入挂点。
+- `src/pm.rs`：注入 `pm.variables`、`pm.environment`、`pm.collectionVariables`、`pm.globals`、`pm.request`、`pm.cookies`、`pm.response`、`pm.info` 与 Bruno 兼容对象 `bru`、`req`、`res`。
+- `src/expect.rs`：实现 `pm.test` / `test`、`pm.expect` / `expect`（Chai BDD 断言链）及 `pm.response.to.have.*` / `pm.response.to.be.*`（其中 `jsonSchema` 通过 Rust `NativeFunction` 复用无网络 `jsonschema` crate）。
+- `src/crypto_js.rs`：实现 `CryptoJS`（`MD5`、`SHA1`、`SHA256`、`SHA512`、`HmacMD5`、`HmacSHA1`、`HmacSHA256`、`HmacSHA512`、`WordArray`、`enc.{Hex, Base64, Base64url, Utf8, Latin1}`）。
+- `src/web_globals.rs`：注入 `console.{log, info, warn, error, debug}`、`atob` / `btoa`、`URL` / `URLSearchParams`、`require('crypto-js')` 别名及禁用接口陷阱。
+- `src/runner_native.rs`（`#[cfg(not(target_family = "wasm"))]`）：`ThreadedScriptRunner`（桌面 / CLI 使用，详见第 4 节）。
+- `src/runner_wasm.rs`（`#[cfg(target_family = "wasm")]`）：`WasmScriptRunner`（浏览器页内运行，封装为 `Send` 的就绪 Future，确保 `!Send` 的 `boa_engine::Context` 从不跨越 `.await` 边界）。
+
+---
+
+## 3. 支持与禁止的 JS API 逐项规范
+
+### 3.1 变量作用域与读写语义（遵循 `ADR 0003`）
+
+所有变量读写必须严格遵守 `ADR 0003` 与 `CONTEXT.md`：
+
+1. **读取优先级**：
+   - `pm.variables.get(key)` / `pm.variables.has(key)` / `pm.variables.toObject()` 与 `bru.getVar(key)` / `bru.hasVar(key)`：
+     **`Run 数据行 (run_row_vars)` > `会话级运行时变量 (RuntimeValues)` > `接口自有变量 (api_vars)` > `目录继承变量 (folder_vars，内层优先于外层)` > `当前命名环境 (env_vars)` > `项目公共变量 (shared_vars)`**。
+   - `pm.environment.get(key)` / `pm.environment.has(key)` / `pm.environment.toObject()` 与 `bru.getEnvVar(key)`：
+     先查 `RuntimeValues`（因为脚本写入全部落在这里，同一次发送内的后续读取必须立刻命中），未命中再查当前激活的命名环境 `env_vars`。
+   - `pm.collectionVariables.get(key)` / `has` / `toObject` 与 `pm.globals.get(key)` / `has` / `toObject`：
+     先查 `RuntimeValues`，未命中再查 `api_vars` / `folder_vars` / `shared_vars`（`globals` 若在 `RuntimeValues` 中写入过也可读取）。
+   - **秘密变量真实值**：传入 `ScriptVariableLayers` 的各层变量已由发送管线按读者（或监控凭据）填入秘密变量的真实明文值，以确保 HMAC / 摘要签名正常计算；任何日志、错误堆栈与历史记录在输出前都会统一打码（见 §3.7 与 §7.1）。
+2. **写入 / 删除语义（全部进 `RuntimeValues`，不改项目内容）**：
+   - `set(key, value)`：写入 `RuntimeValues` 并记录 `RuntimeMutation::Set`。类型强制规则如下：
+     - `string`：原样写入；
+     - `number` / `boolean` / `bigint`：转标准十进制或 `"true"`/`"false"` 字符串；
+     - `null` / `undefined`：转 `""`；
+     - `object` / `array` / `symbol`：尝试 `JSON.stringify`（失败或为 `undefined` 则抛 `TypeError`）。
+   - `key.trim()` 为空时忽略；单键名上限 `1 KiB`、单键值上限 `64 KiB`、单个项目 `RuntimeValues` 总字节上限 **`512 KiB`**，超出时立即抛 `RangeError` 防止把持久化 `prefs` 撑爆。
+   - `unset(key)` / `bru.deleteVar(key)`：仅从 `RuntimeValues` 移除 `key`（记录 `RuntimeMutation::Unset`），**绝不修改或删除项目内容里的环境变量或公共变量**。
+   - `clear()`：清空当前 `RuntimeValues`（记录 `RuntimeMutation::ClearAll`）。
+   - **持久写回约束**：同一层的后续语句以及同一次发送中的下一层脚本、`{{…}}` 模板求值立即可见上述修改；**只有当整个发送前置脚本阶段成功完成时才向运行器 / 持久存储提交修改**，前置脚本失败中止时回滚该阶段的变量修改（详见 §7.1）。
+3. **模板插值**：
+   - `pm.variables.replaceIn(templateStr)` 与 `bru.interpolate(templateStr)` 调用 `cyberapi_core::template::render`，支持 `{{VAR}}`、工作区内置模板函数（`{{uuid()}}`、`{{timestamp()}}`、`{{now()}}`、`{{md5(...)}}`、`{{sha256(...)}}`、`{{hmacSha256(...)}}`、`{{base64(...)}}` 等）及 Postman 动态占位符（`{{$guid}}`、`{{$timestamp}}`、`{{$isoTimestamp}}`、`{{$randomInt}}` 等）。
+   - 注意：模板中遇到脚本沙箱不支持的桌面能力（如 `{{readFile(...)}}`、`{{env(...)}}`）时，在桌面/CLI 沿用对应运行器传入的 `FileReader` / `EnvReader` 能力；在网页与 bridge 上传 `NoFiles` / `NoEnv`，缺失时抛清晰模板错误。
+
+| 对象 | 成员签名 | 可用阶段 | 返回类型 / 行为 |
+|---|---|---|---|
+| `pm.variables` | `get(key: string)` | Pre / Post | `string \| undefined` |
+| `pm.variables` | `has(key: string)` | Pre / Post | `boolean` |
+| `pm.variables` | `set(key: string, value: any)` | Pre / Post | `void`（写 `RuntimeValues`） |
+| `pm.variables` | `unset(key: string)` | Pre / Post | `void`（仅移出 `RuntimeValues`） |
+| `pm.variables` | `clear()` | Pre / Post | `void`（仅清 `RuntimeValues`） |
+| `pm.variables` | `toObject()` | Pre / Post | 合并优先级后的普通 JS 对象 |
+| `pm.variables` | `replaceIn(str: string)` | Pre / Post | `string` |
+| `pm.environment` | `name`（只读属性） | Pre / Post | `string`（未选环境为 `""`） |
+| `pm.environment` | `get / set / unset / clear / has / toObject` | Pre / Post | 同上作用域规则 |
+| `pm.collectionVariables` | `get / set / unset / clear / has / toObject` | Pre / Post | 同上作用域规则 |
+| `pm.globals` | `get / set / unset / clear / has / toObject` | Pre / Post | 同上作用域规则 |
+| `bru` | `getVar(k) / setVar(k, v) / deleteVar(k) / hasVar(k)` | Pre / Post | 读写 `RuntimeValues` |
+| `bru` | `getEnvVar(k) / setEnvVar(k, v)` | Pre / Post | 同 `pm.environment` |
+| `bru` | `getEnvName()` | Pre / Post | `string`（当前环境名） |
+| `bru` | `interpolate(str)` | Pre / Post | `string` |
+
+### 3.2 请求对象（`pm.request` 与 Bruno `req`）
+
+- **阶段权限**：
+  - 前置脚本（`PreRequest`）：读写当前发送的请求草稿副本（`ScriptRequestDraft`），**绝不修改保存的 `ApiSetting.request` 与编辑器内容**。
+  - 后置脚本（`PostResponse`）：只读（展示前置修改后最终发送前的请求草稿）；调用任何修改方法均抛出 `TypeError("pm.request / req cannot be mutated in post-response scripts")`。
+- **大小写与继承头语义**：
+  - `pm.request.headers` 与 `req.getHeader/setHeader/deleteHeader` 合并呈现项目全局头 + 启用目录继承头 + 接口自身头，且键名比较大小写不敏感；
+  - 前置脚本中对某头调用 `upsert` 或 `remove`（或 `req.setHeader` / `req.deleteHeader`）且目标包含继承头时，会把该头名加入 `ScriptRequestDraft.removed_inherited_headers`，保证发送阶段不会让旧全局头 / 目录头再次冒出覆盖脚本修改。
+- **`ContentType::Binary` 保护**：可读 `pm.request.body.mode === "file"`，但禁止通过 `pm.request.body.update(...)` 改写本地二进制文件路径，防止脚本诱导读取任意本地文件（抛 `TypeError("binary file request body path cannot be modified from scripts")`）。
+
+| 对象 | 成员签名 | 返回 / 行为 |
+|---|---|---|
+| `pm.request.url` | 属性可读可写：`pm.request.url = "..."` 或 `String(pm.request.url)` | `Url` 对象（支持 `toString()` / `valueOf()`、`getHost()`、`getPath()`、`getPathWithQuery()`） |
+| `pm.request.url.query` | `get(k)` / `has(k)` / `add({key, value})` / `upsert({key, value})` / `remove(k)` / `clear()` / `toObject()` / `each(fn)` | 操作当前请求的 `query` 参数列表 |
+| `pm.request.method` | 字符串属性（Pre 阶段可赋值新 HTTP 方法名） | 仅 HTTP 方法（对 `GRPC`/`WS` 接口修改抛 `TypeError`） |
+| `pm.request.headers` | `get(k)` / `has(k, v?)` / `add({key, value} \| "K: V")` / `upsert({key, value})` / `remove(k)` / `toObject()` / `each(fn)` | 大小写不敏感操作请求头 |
+| `pm.request.body` | 属性 `{ mode, raw, urlencoded, formdata, graphql }` + `.raw = "..."` + `toString()` + `update(rawOrObj)` | 读取或替换原始请求体文本；JSON / GraphQL / URL-encoded 按文本更新 |
+| `req` | `getUrl()` / `setUrl(url)` | 读取 / 替换 `uri` |
+| `req` | `getMethod()` / `setMethod(method)` | 读取 / 修改 HTTP 方法 |
+| `req` | `getHeader(name)` / `setHeader(name, value)` / `deleteHeader(name)` / `getHeaders()` / `setHeaders(obj)` | 大小写不敏感读写请求头 |
+| `req` | `getBody(options?)` / `setBody(data)` | `getBody()` 在 `Json` 请求体默认自动 `JSON.parse`（`{ raw: true }` 返回原串）；`setBody(obj)` 用 4 空格 `JSON_INDENT` 格式化写入并置 `ContentType::Json`，字符串直接写入 |
+
+### 3.3 Cookie 只读视图（`pm.cookies`）
+
+遵循 `R19` 按项目配置的 `CookieScope`（共享库或项目独立库）：发送管线在构造 `ScriptPhaseInput` 时按当前 `uri` 的域名、路径与 `https` 状态筛选匹配且未过期的 Cookie，注入只读 `pm.cookies`：
+
+| 成员签名 | 可用阶段 | 行为 |
+|---|---|---|
+| `pm.cookies.get(name: string)` | Pre / Post | `string \| undefined` |
+| `pm.cookies.has(name: string)` | Pre / Post | `boolean` |
+| `pm.cookies.toObject()` | Pre / Post | `Record<string, string>`（只读副本） |
+| `pm.cookies.jar()` | 禁止 | 抛 `ForbiddenApi` 并提示使用请求头或服务端 `Set-Cookie` |
+
+### 3.4 响应对象（仅后置脚本：`pm.response` 与 Bruno `res`）
+
+前置脚本中访问 `pm.response` 或 `res` 立即抛 `TypeError("pm.response / res is only available in post-response scripts")`。
+
+| 对象 | 成员签名 | 返回 / 行为 |
+|---|---|---|
+| `pm.response.code` | `number` | HTTP 状态码（如 `200`） |
+| `pm.response.status` | `string` | HTTP 状态短语（如 `"OK"`） |
+| `pm.response.responseTime` | `number` | 请求总耗时（毫秒） |
+| `pm.response.responseSize` | `number` | 响应体字节大小（`body_size`） |
+| `pm.response.headers` | `get(k)` / `has(k, v?)` / `toObject()` / `each(fn)` | 大小写不敏感读取响应头 |
+| `pm.response.text()` | `string` | UTF-8 解码响应体（`body_omitted_for_script` 时提示超限） |
+| `pm.response.json()` | `any` | 首次解析响应体并缓存在本次 `Context`；非法 JSON 抛 `SyntaxError` |
+| `pm.response.to.have.*` | `status(code \| text)`、`header(k, v?)`、`body(str \| regex)`、`jsonBody(val \| path, val?)`、`jsonSchema(schemaObj)` | 支持 `.not` 取反；`jsonSchema` 通过 Rust `NativeFunction` 复用无网络 `jsonschema` crate |
+| `pm.response.to.be.*` | `ok` (200)、`accepted` (202)、`badRequest` (400)、`unauthorized` (401)、`forbidden` (403)、`notFound` (404)、`rateLimited` (429)、`success` (2xx)、`redirection` (3xx)、`clientError` (4xx)、`serverError` (5xx)、`error` (4xx/5xx)、`info` (1xx)、`json` | 支持 `.not` 取反 |
+| `res` | `status`（`number`）、`statusText`（`string`）、`headers`（`object`）、`body`（`any`，合法 JSON 时解析为对象，否则字符串）、`responseTime`（`number`） | Bruno 属性风格 |
+| `res` | `getStatus()`、`getBody()`、`getHeader(name)`、`getHeaders()`、`getResponseTime()` | Bruno 方法风格 |
+
+### 3.5 元信息、测试块与 Chai BDD 断言链
+
+1. **`pm.info`（Pre / Post 只读）**：
+   - `eventName`: `"prerequest"` 或 `"test"`
+   - `requestName`: 当前接口名
+   - `requestId`: 当前接口 ULID
+   - `iteration`: 从 `0` 开始的当前迭代序号（单次发送为 `0`）
+   - `iterationCount`: 本次运行总迭代次数（单次发送为 `1`）
+2. **`pm.test(name, fn)` 与 `test(name, fn)`（Pre / Post，主要在 PostResponse 使用）**：
+   - 同步调用 `fn()`；
+   - **禁止静默假阳性**：若 `fn()` 返回带 `.then` 方法的对象（`async` 函数 / `Promise`），立即判定该条测试**失败**（`error = "async tests are not supported in pure-computation scripts"`）；
+   - `fn()` 抛出断言失败或运行时异常时，记录 `ScriptTestResult { name, scope, passed: false, error: Some(...) }`，**不中止后续 `pm.test` 语句执行**；
+   - 单次阶段最多收集 `200` 条 `ScriptTestResult`（超出抛出 `RuntimeLimit`）。
+3. **`pm.expect(actual, message?)` 与 `expect(actual, message?)`（Chai BDD 风格）**：
+   - **语义连接词（No-op 属性链）**：`to`, `be`, `been`, `is`, `that`, `which`, `and`, `has`, `have`, `with`, `at`, `of`, `same`, `but`, `does`, `still`, `also`；
+   - **断言修饰符**：`.not`（取反）、`.deep`（深度结构比较）、`.nested`（支持 `a.b[0]` 路径访问）、`.own`（仅自身可枚举属性）、`.any` / `.all`（配合 `.keys(...)`）；
+   - **属性型终止断言**：`.ok`、`.true`、`.false`、`.null`、`.undefined`、`.NaN`、`.exist`、`.empty`；
+   - **方法型终止断言**：
+     - `.equal(val)` / `.equals(val)` / `.eq(val)`（`===`；配合 `.deep` 做深比较）
+     - `.eql(val)`（始终深结构相等）
+     - `.a(type)` / `.an(type)`（`string`/`number`/`boolean`/`object`/`array`/`null`/`undefined`/`function`/`regexp`）
+     - `.include(sub)` / `.includes(sub)` / `.contain(sub)` / `.contains(sub)`（字符串子串、数组元素、对象子集，支持 `.deep`）
+     - `.above(n)` / `.gt(n)` / `.greaterThan(n)`、`.least(n)` / `.gte(n)`、`.below(n)` / `.lt(n)` / `.lessThan(n)`、`.most(n)` / `.lte(n)`、`.within(start, finish)`、`.closeTo(expected, delta)` / `.approximately(expected, delta)`
+     - `.match(regexp)` / `.matches(regexp)`、`.string(substr)`
+     - `.property(name, val?)`（支持 `.nested` 点路径）
+     - `.keys(...keys)` / `.key(...keys)`（支持传入字符串列表、多参数或数组）
+     - `.lengthOf(n)`（支持 `.above`/`.below` 或精确长度）
+     - `.oneOf(list)`、`.satisfy(predicate)` / `.satisfies(predicate)`、`.throw(expected?)`。
+
+### 3.6 加密、编码、日志与兼容全局函数
+
+| API | 行为与约束 |
+|---|---|
+| `CryptoJS` | 内置：`MD5`, `SHA1`, `SHA256`, `SHA512`, `HmacMD5`, `HmacSHA1`, `HmacSHA256`, `HmacSHA512`, `WordArray` (`.words`, `.sigBytes`, `.concat(other)`, `.toString(enc?)`), `enc.{Hex, Base64, Base64url, Utf8, Latin1}` (`.stringify(wa)`, `.parse(str)`)。底层由工作区 `md-5` / `sha1` / `sha2` / `hmac` / `base64` NativeFunction 驱动。 |
+| `require(specifier)` | **仅允许纯内存内置别名 `require('crypto-js')` 返回全局 `CryptoJS`（无任何文件系统、模块解析或网络 IO）**；传入任何其他模块名（如 `lodash`、`moment`、`axios`、`fs` 等）立即抛出 `Error("module '<name>' is not available: CyberAPI scripts run in a pure-computation sandbox without dynamic require")`（注：若维护者要求零例外禁用所有 `require`，见 §8 第 3 项拍板）。 |
+| `atob(b64)` / `btoa(str)` | 标准 Base64 解码 / 编码（遵循 Web Latin1 字节规则，非 Latin1 字符在 `btoa` 抛 `DOMException/InvalidCharacterError`，非法 Base64 在 `atob` 抛错）。 |
+| `URL` / `URLSearchParams` | 基于工作区 `url` crate NativeFunction 封装：支持 `new URL(input, base?)` 常用只读/可写属性（`href`, `origin`, `protocol`, `host`, `hostname`, `port`, `pathname`, `search`, `hash`, `searchParams`, `toString()`）及 `URLSearchParams`（`get`, `getAll`, `has`, `set`, `append`, `delete`, `toString`, `forEach`, `entries`, `keys`, `values`）。 |
+| `console.{log, info, warn, error, debug}` | 将参数安全序列化（处理 `Error`、普通对象/数组、截断循环引用与超大输出）追加到 `logs`；记录前立刻经 `secrets::mask` 打码，并受单阶段 `100` 行 / 单行 `4 KiB` / 总量 `64 KiB` 截断上限约束。 |
+
+### 3.7 明确禁止的 API 与可行动报错提示
+
+| 禁用能力 | 触发行为 | 报错提示方向 |
+|---|---|---|
+| `pm.sendRequest` / `bru.sendRequest` | 调用时立即抛 `Error`（对应 `ScriptErrorKind::ForbiddenApi`） | `"pm.sendRequest is disabled by CyberAPI's pure-computation sandbox; extract variables and chain requests in a Runner"` |
+| `fetch` / `XMLHttpRequest` / `WebSocket` | 若脚本访问均抛 `ForbiddenApi`（或不注入网络全局） | 同上，明确指出禁止在脚本中发起网络请求 |
+| `postman.setNextRequest` / `pm.execution.setNextRequest` / `bru.setNextRequest` | 调用时立即抛 `ForbiddenApi` | `"setNextRequest is not supported; CyberAPI runs folders and collections in tree order"` |
+| 非内置 `require(...)`（除已确认的 `require('crypto-js')` 外） | 调用时立即抛 `ForbiddenApi` | `"require('<name>') is not supported; built-in CryptoJS, URL, and atob/btoa are already available"` |
+| `setTimeout` / `setInterval` / `queueMicrotask` / `fs` / `process` | 未定义或显式拒绝对象 | 脚本保持确定性同步执行，禁止异步定时器与宿主机访问 |
+
+---
+
+## 4. 沙箱限制与四端硬隔离实现（`A5` + `A5b`）
+
+根据 `A5-spike` §1.3 实测结论，Boa 的 `RuntimeLimits` 与 `HostHooks::max_buffer_size` **不能**单独拦住跨帧循环放大、JS 字符串倍增爆内存（22 次 `s = s + s`）或灾难性正则回溯。本设计采用**两级联防**：
+
+### 4.1 第一级：VM 内置限额（所有 4 个运行端共用）
+
+- **快速跳过**：当 `input.layers.is_empty()`（或全为空白注释前已检查无非空脚本）时，零开销直接返回原请求草稿，**不起线程、不起子进程、不初始化 Boa `Context`**。
+- **源码体积上限**：单层脚本字节数 `<= 64 KiB`（`MAX_SCRIPT_SOURCE_BYTES`），超出直接在执行前返回 `ScriptErrorKind::TooLarge`。
+- **VM 限制参数**：
+  - `RuntimeLimits::set_recursion_limit(64)`
+  - `RuntimeLimits::set_loop_iteration_limit(100_000)`
+  - `RuntimeLimits::set_stack_size_limit(1024)`
+  - `HostHooks::max_buffer_size() -> 8 * 1024 * 1024`（`8 MiB`）
+- **不启用 Boa `fuzz` feature**：避免在生产依赖引入 `arbitrary`。跨帧循环放大由第二级 `1,000 ms` 墙钟超时兜底硬杀。
+- **时钟与随机数位置**：`SandboxHooks::utc_now` 经 `web_time::SystemTime`、`Math.random` 经 `getrandom` 在 `L1 crates/cyberapi-script` 中实现，**严禁进入 `L0 cyberapi-core`**。
+
+### 4.2 第二级：分端硬超时与内存上限
+
+| 运行端 | 执行器 | 超时机制 | 内存边界 | 多租户风险与说明 |
+|---|---|---|---|---|
+| **桌面端 & `cyberapi-cli`** | `ThreadedScriptRunner` | 独立 OS 工作线程（`2 MiB` 栈）+ `futures::channel::oneshot` + **`1,000 ms` 墙钟超时**；挂起正则线程受并发上限 `4` 的信号量保护 | 第一级 `8 MiB` Buffer + 单线程瞬时超时中止 | 本机仅当前读者自己使用；独立线程保证正则回溯永不卡死 GPUI 主 UI 线程 |
+| **网页版（`wasm32`）** | `WasmScriptRunner` | 浏览器单包同步 `run_phase_in_process` + 第一级 VM 限额 | 浏览器 Tab 自身 Wasm 线性内存 | 脚本在读者自己的浏览器标签页执行，零多账号服务器风险；不拆第二份 Worker wasm 包以守住 `.wasm` 体积预算（未来若确有死正则需求，可再评估独立轻量脚本 Worker） |
+| **`cyberapi-bridge`（`A5b`：监控 + HTTP `/v1/mcp` `send_api`）** | `SubprocessScriptRunner` | **`cyberapi-bridge --script-worker` 短生命周期沙箱子进程**：`tokio::time::timeout(1_000 ms)` + `kill_on_drop(true)`（超时立即 `SIGKILL`） | **`CapAllocator<System>` `64 MiB` 硬堆内存上限** + stdin/stdout 单次荷载 `<= 4 MiB` | **高危多账号隔离面**；完整设计与不变量见 §4.3 |
+| **桌面本地 MCP（`H2`）** | `ThreadedScriptRunner` | 同桌面端（`1,000 ms` 工作线程） | 同桌面端 | 仅监听 `127.0.0.1` 回环且跑当前读者本地项目 |
+
+### 4.3 `cyberapi-bridge --script-worker` 与 `CapAllocator` 硬隔离细节（`A5b`）
+
+1. **自举入口**：在 `cyberapi-bridge/src/main.rs` 的 `main()` 最顶部（初始化 Tokio 运行时、解析数据库与主服务参数之前）检查 `std::env::args().nth(1).as_deref() == Some("--script-worker")`。命中则：
+   - 将全局计数分配器上限切换为 **`64 * 1024 * 1024`（`64 MiB`）**；
+   - 同步从 `stdin` 读取受限长度（`<= 4 MiB`）的 `ScriptPhaseInput` JSON；
+   - 调用 `cyberapi_script::run_phase_in_process(input)`；
+   - 将 `ScriptPhaseOutput` JSON 写回 `stdout` 并立刻 `exit(0)`（子进程天然销毁全部 VM / 堆，**绝对没有跨租户或跨运行的状态残留**）。
+2. **跨平台硬堆限制 `CapAllocator<System>`**（解决 `A5-spike` §1.3 提到的 Linux `distroless` / macOS / Windows 上 `RLIMIT_AS` 不可靠问题）：
+   - 仅定义在 `cyberapi-bridge` 二进制（或仅供 `cyberapi-bridge` 使用的小模块）：内部维护 `ALLOCATED: AtomicUsize` 与 `LIMIT: AtomicUsize`（默认值 `usize::MAX`，因此常规主 server 进程几乎零开销，只多一次 Relaxed 原子加减，绝不阻塞、绝不限制主 server）；
+   - 当 `--script-worker` 激活后，先把 `LIMIT` 设为 `64 MiB`（`alloc`/`realloc` 超限直接返回 `null_mut()`）；配合 `set_oom_hook` 或子进程异常退出码：一旦恶意脚本写出 `28` 次 `s = s + s` 字符串倍增，子进程在 `64 MiB` 处**立即中止且只杀掉该子进程本身**，父进程 `SubprocessScriptRunner` 将其转换为干净的 `ScriptErrorKind::MemoryLimit` 返回给调用方。
+3. **子进程环境与并发受控**：
+   - `Command::new(current_exe).arg("--script-worker").env_clear()`（确保子进程读不到 `CYBERAPI_BRIDGE_STORE`、`CYBERAPI_BRIDGE_OIDC_CLIENT_SECRET`、`CYBERAPI_BRIDGE_GIT_MIRROR_TOKEN`、环境变量密钥等任何敏感环境变量！）；
+   - `stdin/stdout` 管道通讯，`stderr` 截断收集至多 `4 KiB`（绝不向子进程传文件句柄、不打开网络套接字）；
+   - 子进程并发由 bridge 专属信号量 `Semaphore`（容量 `min(max_sends, 8)`）限流，避免大量并发监控 / MCP 同时派生海量 worker 进程，同时受既有 `InFlight::start(&account.id)` 与全局 `InFlight` 限流保护；
+   - **响应体大小上限**：bridge 调用后置脚本构造 `ScriptResponseView` 时，若 HTTP 响应体超过 **`2 MiB`（`MAX_BRIDGE_RESPONSE_BODY_FOR_SCRIPT`）**，不向 worker 传全量 64 MiB body，而是截断/置空并设 `body_omitted_for_script = true`（若后置脚本调用 `.text()` / `.json()` 则报错提示响应体超过脚本 `2 MiB` 上限）。
+
+---
+
+## 5. 数据模型（`MODEL` `27 → 28`）、目录格式、历史对比、`M3` 导入导出与 MCP
+
+### 5.1 模型与序列化（`crates/cyberapi-core`）
+
+- `cyberapi_core::version::MODEL`: `27` → **`28`**。
+- `HttpRequest`（含 `StoredRequest`）、`FolderSettings`、`ProjectSettings`（在 `crates/cyberapi-core/src/model.rs`）：
+  ```rust
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub pre_request_script: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub post_response_script: String,
+  ```
+- **向后兼容不变量**：所有结构体均保留 `#[serde(default)]` / `#[serde(from = "StoredRequest")]`，旧版本客户端序列化结果不含新字段时默认读取为空串；老版本号（`< 28`）仍走现有的同步只读保护机制（见 `version.rs:19`），`HttpRequest.extra` 机制保持不变。
+
+### 5.2 `B12` 目录格式与 `G9` git 镜像（`crates/cyberapi-core/src/dir_format/`）
+
+- `DirProjectSettings`（`cyberapi.yaml` 的 `settings` 节）、`FolderDoc`（`_folder.yaml`）与 `ApiDoc`（`<slug>.yaml`）同步增加可选 `pre_request_script` 与 `post_response_script`（均规范化换行并忽略空串）。
+- 导出时使用 `normalize_newlines` 输出为确定性的 YAML 多行块标量（`|`），保证导出后再导入 **字节级往返无损**。
+
+### 5.3 `G8` 历史版本对比（`crates/cyberapi-core/src/versions.rs`）
+
+- `versions::request_text(request: &HttpRequest)`：把 `pre_request_script` 与 `post_response_script` 从首段 JSON 剥离，改由 `part("pre-request script", &request.pre_request_script)` 与 `part("post-response script", &request.post_response_script)` 按行展示，确保脚本换行改动能以逐行 Diff 高亮显示（遵循 `BUG-20` 约定）。
+- 项目与目录设置的对比同样因为 `FolderSettings` / `ProjectSettings` 包含这两个字段而自动进入变更检测（`ProjectChanges`）。
+
+### 5.4 `M3` 导入改造与各格式导出策略
+
+1. **导入策略升级（`crates/cyberapi-core/src/import/script.rs` 与 `lost.rs` + 各导入器）**：
+   - **前置脚本**：Postman `prerequest`、Bruno `script:pre-request`、OpenCollection `/runtime/scripts` (`before-request`)、Insomnia `preRequestScript` 等**直接原样写入对应 `HttpRequest::pre_request_script`、`FolderSettings::pre_request_script` 或 `ProjectSettings::pre_request_script`**（不再写入 `description` 也不记为整个脚本丢失）。
+   - **后置 / 测试脚本（声明式优先，剩余转入脚本）**：
+     - 继续执行现有静态转换 `convert_script(PostResponse, source)` 提取原生 `Assertion` 与 `Extraction`；
+     - **关键防重与依赖保留**：`convert_script` 只把能完整转为原生 `Assertion` / `Extraction` 的语句消耗掉；任何剩余的 `unconverted` 语句（连同它所依赖的 `AliasDecl` 局部变量声明，如 `const data = pm.response.json();`）**不再追加到 `description`**，而是直接写入 `HttpRequest::post_response_script`（或 `FolderSettings`/`ProjectSettings::post_response_script`）；**已转成原生断言/提取的语句不保留在 `post_response_script` 里**，避免同一断言在发送时既跑声明式又跑 JS 跑两遍。
+     - 保留特例：Bruno `.bru` 非 JS 的声明式 KV 语法段落 `apply_bru_asserts` / `apply_bru_post_vars` 若某行语法无法解析，仍保留现有写入 `description` + `Lost` 的行为（因其本身不是可执行的 JavaScript）。
+     - **不迁移历史已导入的 `description`**：早先版本导入时已经拼进 `description` 的旧代码块保持不动。
+   - **精确的 `Lost` 导入报告**：
+     - 不再把正常可执行的 JS 脚本整体列入 `LostKind::Script`；
+     - 新增轻量文本扫描：仅当导出的 `pre_request_script` 或 `post_response_script` 中检测到**本沙箱明确不支持的调用**（`pm.sendRequest`、`bru.sendRequest`、`setNextRequest`、`pm.cookies.jar`、除 `require('crypto-js')` 外的 `require(...)`、`fetch(`、`fs.`、`process.env`）时，才在 `Lost` 中列出对应条目与调用名称；
+     - 若脚本中包含环境变量写操作（`pm.environment.set`、`pm.collectionVariables.set`、`pm.globals.set`、`bru.setEnvVar`），在导入报告中附带一条说明提示（依据 `ADR 0003`：脚本写入会在运行时进会话级运行时变量，不会改动共享环境定义）。
+2. **导出与复制为代码策略**：
+   - **Postman v2.1 导出（`crates/cyberapi-core/src/export/postman.rs`）**：将非空的 `pre_request_script` / `post_response_script` 写回集合根（`collection.event`）、目录（`folder.event`）与接口（`item.event`），格式为标准 `{ "listen": "prerequest" | "test", "script": { "type": "text/javascript", "exec": [...] } }`；
+   - **CyberAPI 原生 JSON 导出 & `B12` 目录导出**：全量无损保留；
+   - **OpenAPI / HAR / `.http`**：不导出脚本；
+   - **复制为代码（`cyberapi_service::code`）**：直接使用读者当前持久化的 `RuntimeValues` 与 `{{…}}` 模板求值生成目标代码，**不执行前置脚本**（保证代码生成纯正、瞬时、无副作用）。
+
+### 5.5 `H1` 与 `A5b` MCP 工具（`crates/cyberapi-core/src/mcp.rs` & `crates/cyberapi-service/src/mcp.rs`）
+
+- `get_api`：返回字段新增 `"preRequestScript"`（`request.pre_request_script`）、`"postResponseScript"`（`request.post_response_script`）以及 `"inheritedScripts"`（列出项目与外层目录是否存在前置/后置脚本，供 AI 助手理解完整上下文，大文本经 `MAX_TEXT_CHARS` 截断）；
+- `create_api` / `update_api`（`can_write` 令牌）：`cyberapi_core::mcp::written` 新增接受可选字符串字段 `preRequestScript` 与 `postResponseScript`（各自校验 `<= 64 KiB`）；
+- `send_api`（`can_send` 令牌）：按 §6 / §7 执行前置脚本与后置脚本；响应 JSON 除了原有的 `"assertions"` 外，合并或附带 `"scriptTests"`（含名称、作用域、通过状态、打码后报错）与打码后的 `"console"` 日志摘要。
+
+---
+
+## 6. 会话级运行时变量持久化规范（`ADR 0003`）
+
+### 6.1 零迁移复用 `prefs` 存储层
+
+不新增数据库表，**零 SQLite / Turso 与 SQL 迁移**，直接沿用现有的 `prefs` 表及 `secrets/{collection}` 的架构模式：
+
+- **`PrefStore` trait（`crates/cyberapi-store/src/lib.rs`）新增两方法**：
+  ```rust
+  /// A5 / ADR 0003: the reader's persisted session runtime variables for
+  /// `collection` (written by extractions and scripts). Never synced or backed up.
+  fn runtime_values(&self, collection: CollectionId) -> StoreFuture<RuntimeValues>;
+  fn set_runtime_values(&self, collection: CollectionId, values: RuntimeValues) -> StoreFuture<()>;
+  ```
+- **作用域键约定**：`fn runtime_scope(collection: &CollectionId) -> String { format!("runtime/{collection}") }`。
+- **各 Store 实现细则**：
+  1. **`MemoryStore`（`crates/cyberapi-store/src/memory.rs`）**：按项目存放 `RuntimeValues`；`CollectionStore::delete` 时清零；纳入 `Probe::rows_of` 验证。
+  2. **`TursoStore`（`crates/cyberapi-store-turso/src/lib.rs`）**：
+     - 对每一个非空 value 在写入前使用 `inner.cipher`（即 `F18` 的 `MasterKeyCipher` AES-256-GCM `enc:v1:…`）逐条加密，读取时逐条解密（与 `secret_values` / `set_secret_values` 第 1693–1730 行完全一致）；
+     - 同时覆盖桌面**本地项目**与桌面登录后持有的**服务器项目工作副本（`ServerCopy::desktop`）**，绝不触发项目 `revision` 递增或标记未同步；
+     - `CollectionStore::delete` 的清理数组（第 927 行）补充 `runtime_scope(&id)`；
+     - **绝不进入备份与导出**。
+  3. **`SqlStore`（`crates/cyberapi-store-sql/src/scoped.rs`）**：
+     - 按 `(account, scope = "runtime/{collection}")` 读写 `prefs` 表，复用现有 `PREF_GET`、`PREF_UPSERT`、`PREFS_DELETE_SCOPE`；
+     - **权限**：允许 `CollectionRole::Viewer` 以上（`Viewer`、`Editor`、`Manager`）调用（只检查该账号对该项目有读取权限即可读写自己的 `runtime_values`），确保网页端只读查看者发送接口也能正常驱动登录脚本并保持自己的运行时令牌；
+     - **安全与隔离**：不递增项目 `revision`，不写入 `project_versions` 与 `git_mirror_queue`，不同账号完全隔离，`CollectionStore::delete` 随项目一并清理 `PREFS_DELETE_SCOPE`；
+     - 检查 `crates/cyberapi-store-sql/src/sql.rs`：若新增了清理语句 `PREFS_CLEAR_RUNTIME` 或按现有 `PREFS_DELETE_SCOPE` 清理，确保任何新 SQL 常量加入 `placeholders_count_up_from_one_in_order` 的 `ALL` 列表。
+  4. **`BridgeStore` & `Call`（`crates/cyberapi-store-bridge/src/lib.rs`）**：
+     - 新增 `Call::PrefsRuntimeValues { collection: CollectionId }` 与 `Call::PrefsSetRuntimeValues { collection: CollectionId, values: RuntimeValues }`；
+     - 在 `Call::changes_project(&self)` 中显式返回 `false`；
+     - 在 `cyberapi-store-bridge` 的服务端 `dispatch` 中转发到 `storage.prefs()`，在 `BridgeStore` 转发 `Call`。
+  5. **一致性测试（`crates/cyberapi-store/src/conformance.rs`）**：
+     - 新增一致性检查：验证 `runtime_values` 读写往返、`Viewer` 可读写、`A/B` 账号隔离、`CollectionStore::delete` 删除时连同清理；实施期间照规范临时改坏 `MemoryStore` 确认测试会挂并立即还原核对 `git diff`。
+
+### 6.2 各执行入口的隔离矩阵与移除 `hydrate_extractions`
+
+- **打开工作区时**：
+  - `WorkspaceState` 直接通过 `storage.prefs().runtime_values(collection)` 加载已持久化的 `RuntimeValues`；
+  - **彻底删除 `WorkspaceState::hydrate_extractions` 及其调用**（`src/states/workspace.rs:1823`、`:2046`、`:3162` 等相关逻辑），停止在打开项目或同步后用历史响应重算运行时变量。
+- **不同执行模式的变量隔离矩阵**：
+
+| 执行入口 | 初始运行时层 | 发送期间变量流转 | 结束后持久化目标 |
+|---|---|---|---|
+| **GUI 单次发送**（含网页查看者） | 读者该项目的 `RuntimeValues` | 提取与前后置脚本写入更新该层 | 串行 `run_serial` 写回 `prefs().set_runtime_values` |
+| **GUI 运行器（`A3`）** | 读者该项目的 `RuntimeValues` | 各步骤之间延续提取与脚本写入；CSV/JSON 数据行仅作临时 `run_row_vars`（优先级更高但只活当前轮次，**不混入**持久化层） | 运行步骤结束后（或每步成功后）持久化非数据行的 `RuntimeValues` |
+| **压测（`A7`）** | 读者初始 `RuntimeValues` 的**只读快照** | 仅执行**前置脚本**；脚本写入仅对当前那一次虚拟请求的模板生效，**丢弃不写回** | 不写 `prefs`（避免高并发竞态写库） |
+| **监控（`G7` + `A5b`）** | **空 `RuntimeValues::default()`** | 仅在该次监控多步骤之间流转（用完即弃） | **不落库、不碰任何读者 `prefs`** |
+| **MCP `send_api`（`A5b` & `H2`）** | 调用者账号的 `prefs().runtime_values(collection)` | 提取与前后置脚本写入更新该层 | 保存回调用者账号的 `prefs().set_runtime_values(collection, ...)` |
+| **`cyberapi-cli run`** | 空内存 `RuntimeValues`（仅本次 CLI 运行存活） | `--var` / `--data` 作只读 `run_row_vars`，提取与脚本写入贯穿步骤 | 不写存储 |
+
+- **变量弹窗（`src/views/variables_dialog.rs`）**：
+  - 原展示 `session_extracted` 的区域统一升级为展示当前项目的 `RuntimeValues`（含提取与脚本写入的键值，标明“会话级运行时变量”，对匹配项目秘密变量值或敏感变量名的条目默认掩码并支持切换明文预览）；
+  - 支持单条删除（从 `RuntimeValues` 移除该键并保存）与保留并语义更新一键清空按钮 **`"清空运行时变量"` / `"Clear runtime variables"`**（立即置空并持久化到 `prefs`）。
+
+---
+
+## 7. 执行管线、出错语义、编辑器与 Console 面板规范
+
+### 7.1 单次请求执行管线与原子错误语义
+
+```mermaid
+flowchart TD
+    S0["1. 组装层级链: 项目 -> 外层目录 -> 内层目录 -> 接口"] --> S1["2. 克隆为 ScriptRequestDraft 与 RuntimeValues 工作副本"]
+    S1 --> S2{"有前置脚本?"}
+    S2 -->|有| S3["3. 逐层执行前置脚本（每层全新 Boa Context）"]
+    S2 -->|无| S4
+    S3 -->|抛错 / 超限 / 超时| E1["中止发送: 返回 SendFailure::PreScript（回滚 RuntimeValues, 保留已输出日志并打码, 不入历史）"]
+    S3 -->|成功| S4["4. 应用请求草稿修改与 RuntimeValues -> 模板求值 -> R19 Cookie -> Auth 签名"]
+    S4 --> S5["5. HttpEngine 发送请求（重定向各跳不重复跑脚本）"]
+    S5 --> S6["6. 记录 Set-Cookie -> 执行声明式提取（更新 RuntimeValues）"]
+    S6 --> S7{"有后置脚本?"}
+    S7 -->|有| S8["7. 逐层执行后置脚本（出错/超限仅记为失败的 ScriptTestResult, 不丢响应, 继续下层）"]
+    S7 -->|无| S9
+    S8 --> S9["8. 执行声明式断言 -> 持久化 RuntimeValues -> 秘密打码日志与测试 -> 写入历史"]
+```
+
+关键边界规则：
+
+1. **前置脚本执行在模板求值与 `Auth` 签名之前**：允许前置脚本设置请求头、路径或更新 `RuntimeValues` 变量（例如生成时间戳/随机串供 `{{…}}` 或 `Auth` 使用），然后统一过模板求值、Cookie 附加与 `AwsSigV4` / `JwtBearer` / `OAuth2` / `Digest` 签名。
+2. **前置脚本出错行为**：
+   - 返回 `SendFailure::PreScript { error: ScriptError, logs: Vec<ScriptLogEntry> }`（所有内容已打码）；
+   - **不发送网络请求、不写入响应历史、不向存储写入本轮前置脚本刚修改一半的 `RuntimeValues`（避免半成品脏状态污染后续发送）**；
+   - 响应区显示醒目错误提示卡（精确展示出错作用域如 `[前置脚本 · 目录 Auth] 第 12 行第 5 列：ReferenceError: foo is not defined`），并把错误发生前收集到的 `logs` 填入当前标签页的 Console 面板便于排查。
+3. **后置脚本出错行为**：
+   - HTTP 响应体、头与耗时**照常显示并写入历史**（包括脚本 `console` 输出）；
+   - 该出错层之前已经通过的 `pm.test` 结果全部保留；为出错层额外追加一条失败的 `ScriptTestResult { name: "<scope> post-response script", scope, passed: false, error: Some(...) }`；后续更内层的后置脚本与声明式断言仍照常执行；
+   - 声明式**提取**先于后置脚本执行（以便后置脚本直接读取刚刚提取的变量），声明式**断言**最后执行（若只发生 HTTP 传输失败且无交换响应 `Exchange`，则跳过声明式提取和后置脚本，仅保留已有前置日志）。
+4. **独立执行边界**：
+   - WebSocket 与客户端流式 gRPC 在 `send_with` 入口前仍返回 `SendFailure::WebSocket` / `SendFailure::GrpcStream`，不运行 HTTP 脚本管线；
+   - 运行器单步在前置脚本失败时，该步骤在界面与 `RunRecord`（`A12`）记为 `StepStatus::Failed` 并带一条 `CheckKind::ScriptTest` 失败记录，遵循 `--bail` / `bail` 停止策略。
+
+### 7.2 UI 编辑器与 Console 面板拆分（`src/views/workspace/`）
+
+为严控现有超大文件行数（`request_editor.rs` 与 `response_panel.rs`），新增组件全部拆为独立子模块：
+
+1. **接口脚本标签页**：
+   - 在 `crates/cyberapi-core/src/prefs.rs` 的 `RequestTab` 中新增 `Scripts`（放在 `Auth` 之后、`Assertions` 之前，对所有方法含 `gRPC` 与常规 HTTP 均可见）；当 `pre_request_script` 或 `post_response_script` 非空时在标签标题上展示圆点提示；
+   - 新建 **`src/views/workspace/scripts_editor.rs`**：提供“前置脚本 / 后置脚本”两段切换（带各自非空状态标识）、继承链只读提示条（“继承上级脚本：项目、目录 Auth”）、等宽代码编辑器（遵循界面与代码字号设置 `TextPrefs` 及 `soft_wrap` 设置）、常用代码片段插入下拉菜单（“读写环境变量”、“HMAC-SHA256 签名头”、“状态码与 JSONPath 断言”、“响应耗时校验”）。对 `Viewer`（`!editable`）禁用编辑；
+   - 修改时复用 `ApiState` 现有 `300 ms` 防抖保存并走 `states::run_serial` 串行队列；同样遵守“同一接口同时只能有一个活跃编辑器（`apart_window`）”。
+2. **目录设置 / 项目设置中的脚本编辑（`src/views/workspace/settings_dialogs.rs`）**：
+   - 在 `FolderSettingsView` 与 `ProjectSettingsView`（使用独立子视图或 `scripts_editor` 中的可复用组件）开放编辑该目录 / 该项目的 `pre_request_script` 与 `post_response_script`；保存时保留 `ProjectSettings` / `FolderSettings` 其余全部字段；`Viewer` 为只读展示。
+3. **响应区 Console 面板**：
+   - 在 `src/views/workspace/response_panel.rs` 的 `ResponseTab` 新增 `Console` 标签页（有日志或前置脚本错误日志时显示数量角标）；
+   - 新建 **`src/views/workspace/console_panel.rs`**：按时间顺序展示 `ScriptLogEntry`（含级别色标 `LOG` / `INFO` / `WARN` / `ERROR` / `DEBUG`、来源层级标签如 `项目` / `目录 Auth` / `接口`、相对耗时 `+4ms` 及已打码日志内容），支持按级别过滤（全部 / 警告+错误）、复制全部、清空当前显示。
+   - **断言结果聚合**：响应面板现有的断言列表与 `A12` 运行记录统一展示 `Assertion`（`CheckKind::Assertion`）与 `ScriptTestResult`（`CheckKind::ScriptTest`），通过/失败统计合并计算。
+
+### 7.3 实施阶段强制验证门禁（供第 3 批编码 Agent 逐项验收）
+
+第 3 批 `A5` 与 `A5b` 编码完成提交前，必须全部通过：
+
+1. 静态与全量单测：`cargo fmt --check`、`make lint`、`cargo test --all`（含 `crates/cyberapi-script` 全套 JS API、沙箱绕过攻击向量、Chai 断言、CryptoJS 测试向量，以及 `M3` / `B12` / `G8` / `Postman` 导出单测）。
+2. 数据库与一致性：`crates/cyberapi-store` 一致性测试（含 `MemoryStore` 临时改坏验证并还原核对）、`make db-up && make test-sql && make db-down`（覆盖 `SqlStore` 新增 `runtime_values` 与 `cyberapi-bridge` `--script-worker` 超时 / 64 MiB 堆溢 / 环境变量隔离 / 监控 & MCP 集成测试）。
+3. 浏览器 Wasm 端验证（不得与 `make lint` 并行）：`make check-web`、`make web-release` 与 `./scripts/wasm-size.sh`（核实实际 `.wasm.zst` 处于调整后的预算 `9,646,899` bytes 以内）。
+4. 双语与 UI 实测：补齐 `locales/zh-CN.toml` 与 `locales/en.toml`、双语用户文档（`docs/FEATURES*.md`、`docs/CHECKS*.md`、`docs/IMPORT*.md`、`docs/DEPLOY*.md`），并按 `.agents/rules/ui-inspection.md` 在 `/tmp` 隔离环境下拉起桌面版与网页版实拍 Retina 双主题中英文截图（覆盖脚本编辑器、继承条、前置报错态、Console 面板、变量弹窗运行时变量管理与窄窗表现）。
+
+---
+
+## 8. 待维护者确认事项（拍板后即刻进入 `A5` / `A5b` 编码）
+
+以下 5 项涉及预算调整、安全边界与接口策略的关键设计，请维护者审阅确认：
+
+1. **网页版 `.wasm.zst` 体积预算**：同意将 `scripts/wasm-size.sh` 的 `BUDGET_ZST_BYTES` 从 `8,625,164`（`8.23 MiB`）调整为 **`9,646,899`（`9.20 MiB`）**，覆盖 `boa_engine 0.22.0`（`+708 KiB`）、`A5` 全量实现及为 `A13` / `H3` 预留空间；不拆第二个 Worker wasm 包。
+2. **四端沙箱硬隔离机制**：桌面端与 CLI 采用工作线程 + `1,000 ms` 超时；网页端在浏览器标签内运行；`cyberapi-bridge`（`A5b`）采用自举子进程 `cyberapi-bridge --script-worker` + `env_clear()` + `1,000 ms` `SIGKILL` 超时 + 跨平台 `CapAllocator` **`64 MiB`** 硬堆内存上限。
+3. **`require('crypto-js')` 纯内存兼容别名**：严格禁止任意动态 `require(...)`，但允许 `require('crypto-js')` 直接返回内置全局 `CryptoJS`（零文件/网络 IO），让存量 Postman / Bruno HMAC 签名脚本无需手动删改即可运行。（若需“零例外”禁止包括 `require('crypto-js')` 在内的一切 `require`，请明确指出。）
+4. **L1 独立 Crate `crates/cyberapi-script`**：将 Boa 引擎、原生线程与 wasm 运行器封装在 L1 `crates/cyberapi-script`，使 L0 `crates/cyberapi-core` 保持纯数据类型、无时钟、无随机数和极速编译。
+5. **压测与“复制为代码”的边界**：压测在有前置脚本时每次虚拟请求基于初始 `RuntimeValues` 只读副本执行前置脚本且**不回写**存储、**不执行**后置脚本；“复制为代码”直接按当前 `RuntimeValues` 与模板求值，**不触发**前置脚本执行。
