@@ -47,7 +47,7 @@ mod thunder;
 mod yaak;
 
 pub use lost::{Lost, LostGroup, LostKind, ScriptPhase, group as group_lost};
-pub use own::{api_config, export, parse_own, tree_data};
+pub use own::{api_config, export, export_project, parse_own, tree_data};
 
 use crate::ItemId;
 use crate::auth::Auth;
@@ -109,6 +109,14 @@ pub struct ImportBundle {
 pub struct ImportEnvironment {
     pub name: String,
     pub variables: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<crate::environments::EnvironmentColor>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protected: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Ids given to a bundle's items, depth first, and the records to write.
@@ -243,6 +251,7 @@ pub fn detect(text: &str) -> Result<(Format, Option<serde_json::Value>), ImportE
     }
     let json = document(text)?;
     let format = match &json {
+        serde_json::Value::Object(map) if map.contains_key("cyberapi") => Format::CyberApi,
         serde_json::Value::Object(map) if map.contains_key("swagger") => Format::Swagger,
         serde_json::Value::Object(map) if map.contains_key("openapi") => Format::OpenApi,
         serde_json::Value::Object(map) if map.contains_key("item") => Format::Postman,
@@ -376,7 +385,10 @@ pub fn parse(text: &str) -> Result<ImportBundle, ImportError> {
     if format != Format::CyberApi {
         lost::scan_templates(&mut bundle);
     }
-    Ok(ImportBundle { name, ..bundle })
+    Ok(ImportBundle {
+        name: name.or(bundle.name),
+        ..bundle
+    })
 }
 
 /// A collection's own name: Postman's and OpenCollection's `info.name`,
@@ -408,8 +420,8 @@ fn json_name(format: Format, json: &serde_json::Value) -> Option<String> {
         | Format::Bruno
         | Format::OpenCollection
         | Format::Http
-        | Format::HttpEnvironment
-        | Format::CyberApi => None,
+        | Format::HttpEnvironment => None,
+        Format::CyberApi => text(json.get("name")),
     };
     name.filter(|name| !name.is_empty()).map(str::to_string)
 }

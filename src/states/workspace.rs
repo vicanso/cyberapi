@@ -24,7 +24,7 @@ use cyberapi_core::Timestamp;
 use cyberapi_core::assertions::{self, ExtractedValue, MissingExtraction, enabled_extraction_names};
 use cyberapi_core::auth::Auth;
 use cyberapi_core::code::CodeTarget;
-use cyberapi_core::environments;
+use cyberapi_core::environments::{self, EnvironmentColor};
 use cyberapi_core::export::ExportFormat;
 use cyberapi_core::graphql_schema::Schema;
 use cyberapi_core::import::{ImportBundle, ImportEnvironment, ImportItem, Lost};
@@ -1366,6 +1366,60 @@ impl WorkspaceState {
     /// D6: whether `environment` is marked as production.
     pub fn protects(&self, environment: &EnvironmentId) -> bool {
         self.data.settings.protects(Some(environment))
+    }
+
+    /// R4: effective palette color for `environment` (falls back to `Red` when
+    /// it is marked as production without an explicit color).
+    pub fn environment_color(&self, environment: Option<&EnvironmentId>) -> Option<EnvironmentColor> {
+        self.data.settings.environment_color(environment)
+    }
+
+    /// R4: explicit palette color chosen for `environment`, if any.
+    pub fn explicit_environment_color(&self, environment: &EnvironmentId) -> Option<EnvironmentColor> {
+        self.data.settings.environment_colors.get(environment).copied()
+    }
+
+    /// R4: sets or clears `environment`'s palette color in the project settings.
+    pub fn set_environment_color(
+        &mut self,
+        environment: EnvironmentId,
+        color: Option<EnvironmentColor>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.explicit_environment_color(&environment) == color {
+            return;
+        }
+        let mut settings = self.data.settings.clone();
+        match color {
+            Some(color) => {
+                settings.environment_colors.insert(environment, color);
+            }
+            None => {
+                settings.environment_colors.remove(&environment);
+            }
+        }
+        self.set_project_settings(settings, cx);
+    }
+
+    /// BUG-4 / D6 / R4: cleans secret values, `protected_environments`, and
+    /// `environment_colors` when an environment is deleted.
+    pub fn clean_deleted_environment(
+        &mut self,
+        environment: &EnvironmentId,
+        removed_secrets: &[VariableId],
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_secret_variables(removed_secrets, cx);
+        if !self.editable() {
+            return;
+        }
+        let mut settings = self.data.settings.clone();
+        let before = settings.clone();
+        settings.protected_environments.retain(|kept| kept != environment);
+        settings.environment_colors.remove(environment);
+        if settings != before {
+            self.set_project_settings(settings, cx);
+        }
     }
 
     /// D6: `environment` marked as production, or not; an editor's, as the
@@ -4415,6 +4469,7 @@ impl WorkspaceState {
             let failed = |error, cx: &mut gpui_kit::AsyncApp| {
                 let _ = this.update(cx, |_, cx| cx.emit(WorkspaceEvent::Failed(error)));
             };
+            let mut imported_meta: Vec<(EnvironmentId, Option<EnvironmentColor>, bool)> = Vec::new();
             for imported in environments {
                 let name = imported.name.trim().to_string();
                 let id = match named
@@ -4433,6 +4488,7 @@ impl WorkspaceState {
                         }
                     }
                 };
+                imported_meta.push((id.clone(), imported.color, imported.protected));
                 for (name, value) in imported.variables {
                     let has = known
                         .iter()
@@ -4454,11 +4510,34 @@ impl WorkspaceState {
                 }
             }
             let _ = this.update(cx, |this, cx| {
+                this.apply_imported_environment_settings(&imported_meta, cx);
                 this.refresh_environments(cx);
                 this.refresh_variables(VariableCategory::Environment, cx);
             });
         })
         .detach();
+    }
+
+    fn apply_imported_environment_settings(
+        &mut self,
+        imported: &[(EnvironmentId, Option<EnvironmentColor>, bool)],
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable() || imported.is_empty() {
+            return;
+        }
+        let mut settings = self.data.settings.clone();
+        for (id, color, protected) in imported {
+            if let Some(color) = color {
+                settings.environment_colors.entry(id.clone()).or_insert(*color);
+            }
+            if *protected && !settings.protected_environments.contains(id) {
+                settings.protected_environments.push(id.clone());
+            }
+        }
+        if settings != self.data.settings {
+            self.set_project_settings(settings, cx);
+        }
     }
 
     fn add_environment(&mut self, variables: Vec<(String, String)>, cx: &mut Context<Self>) {
@@ -4598,7 +4677,10 @@ impl WorkspaceState {
         match format {
             ExportFormat::CyberApi => (
                 format!("cyberapi-{name}.json"),
-                cyberapi_core::import::export(&self.data, folder),
+                match folder {
+                    None => cyberapi_core::import::export_project(&self.data, &name, &self.environment, &self.named),
+                    Some(_) => cyberapi_core::import::export(&self.data, folder),
+                },
             ),
             ExportFormat::Postman => {
                 let shared = pairs(
@@ -5645,10 +5727,12 @@ mod tests {
                         ("host".into(), "https://theirs.test".into()),
                         ("token".into(), "t".into()),
                     ],
+                    ..Default::default()
                 },
                 ImportEnvironment {
                     name: "dev".into(),
                     variables: vec![("host".into(), "http://localhost".into())],
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -6872,6 +6956,54 @@ mod tests {
         cx.run_until_parked();
         let kept = storage.tree().load(collection.id.clone()).await.expect("the tree");
         assert!(kept.settings.protected_environments.is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn environment_colors_persist_default_to_red_when_protected_and_clean_on_delete(cx: &mut TestAppContext) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let staging = storage
+            .variables()
+            .create_environment(collection.id.clone(), "staging".into())
+            .await
+            .expect("staging");
+        let prod = storage
+            .variables()
+            .create_environment(collection.id.clone(), "prod".into())
+            .await
+            .expect("prod");
+        let state = open(&storage, collection.clone(), cx);
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| {
+            state.set_environment_color(staging.id.clone(), Some(EnvironmentColor::Blue), cx);
+            state.set_production(prod.id.clone(), true, cx);
+        });
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.explicit_environment_color(&staging.id),
+                Some(EnvironmentColor::Blue)
+            );
+            assert_eq!(state.environment_color(Some(&staging.id)), Some(EnvironmentColor::Blue));
+            assert_eq!(state.explicit_environment_color(&prod.id), None);
+            assert_eq!(state.environment_color(Some(&prod.id)), Some(EnvironmentColor::Red));
+        });
+
+        let kept = storage.tree().load(collection.id.clone()).await.expect("load").settings;
+        assert_eq!(kept.environment_color(Some(&staging.id)), Some(EnvironmentColor::Blue));
+        assert_eq!(kept.environment_color(Some(&prod.id)), Some(EnvironmentColor::Red));
+
+        state.update(cx, |state, cx| {
+            state.clean_deleted_environment(&prod.id, &[], cx);
+            state.clean_deleted_environment(&staging.id, &[], cx);
+        });
+        cx.run_until_parked();
+
+        let kept = storage.tree().load(collection.id.clone()).await.expect("load").settings;
+        assert!(kept.protected_environments.is_empty());
+        assert!(kept.environment_colors.is_empty());
     }
 
     /// Each change saves the whole state; the last one made is the one kept,

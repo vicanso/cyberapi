@@ -1772,12 +1772,15 @@ async fn merge_bundle_into_storage(
         }
     }
     let existing_envs = storage.variables().environments(collection.clone()).await?;
+    let mut imported_env_meta = Vec::new();
     for imported_env in bundle.environments {
         let name = imported_env.name.trim().to_string();
-        if !name.is_empty()
-            && !existing_envs.iter().any(|e| e.name.eq_ignore_ascii_case(&name))
-            && let Ok(created) = storage.variables().create_environment(collection.clone(), name).await
-        {
+        if name.is_empty() {
+            continue;
+        }
+        let env_id = if let Some(existing) = existing_envs.iter().find(|e| e.name.eq_ignore_ascii_case(&name)) {
+            Some(existing.id.clone())
+        } else if let Ok(created) = storage.variables().create_environment(collection.clone(), name).await {
             for (var_name, value) in imported_env.variables {
                 if !var_name.trim().is_empty() || !value.trim().is_empty() {
                     let _ = storage
@@ -1793,7 +1796,32 @@ async fn merge_bundle_into_storage(
                         .await;
                 }
             }
+            Some(created.id)
+        } else {
+            None
+        };
+        if let Some(id) = env_id {
+            imported_env_meta.push((id, imported_env.color, imported_env.protected));
         }
+    }
+    let mut settings_changed = false;
+    for (id, color, protected) in imported_env_meta {
+        if let Some(color) = color
+            && !data.settings.environment_colors.contains_key(&id)
+        {
+            data.settings.environment_colors.insert(id.clone(), color);
+            settings_changed = true;
+        }
+        if protected && !data.settings.protected_environments.contains(&id) {
+            data.settings.protected_environments.push(id);
+            settings_changed = true;
+        }
+    }
+    if settings_changed {
+        storage
+            .tree()
+            .set_project_settings(collection.clone(), data.settings.clone())
+            .await?;
     }
     Ok(data.apis.len())
 }

@@ -620,6 +620,13 @@ async fn settings_are_kept(storage: &Storage) {
         }),
         // D6: and which environments are production.
         protected_environments: vec![cyberapi_core::EnvironmentId::from("e1")],
+        // R4: and each environment's palette color.
+        environment_colors: [(
+            cyberapi_core::EnvironmentId::from("e1"),
+            cyberapi_core::environments::EnvironmentColor::Red,
+        )]
+        .into_iter()
+        .collect(),
         // The online page can be opened without signing in.
         public_docs: true,
     };

@@ -374,6 +374,7 @@ mod tests {
             environments: vec![ImportEnvironment {
                 name: "dev".into(),
                 variables: vec![("ok".into(), "{{uuid()}}".into())],
+                ..Default::default()
             }],
             items: vec![ImportItem::Folder {
                 name: "Orders".into(),

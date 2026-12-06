@@ -10,7 +10,9 @@
 //! Beside it, the reader's environment (#61), to switch.
 
 use crate::states::WorkspaceState;
+use crate::views::env_color::{env_dot, env_menu_row, style_env_button};
 use crate::views::{open_project_auth, open_variables_dialog};
+use cyberapi_core::environments::EnvironmentColor;
 use cyberapi_core::model::VariableCategory;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -59,10 +61,17 @@ impl ProjectTitle {
         let current = state.current_environment().map(|environment| environment.id.clone());
         // D6: production stands out, and says so in the menu.
         let production = state.in_production();
-        let named: Vec<(cyberapi_core::model::Environment, bool)> = state
+        let explicit = current.as_ref().and_then(|id| state.explicit_environment_color(id));
+        let named: Vec<(cyberapi_core::model::Environment, bool, Option<EnvironmentColor>)> = state
             .named_environments()
             .iter()
-            .map(|environment| (environment.clone(), state.protects(&environment.id)))
+            .map(|environment| {
+                (
+                    environment.clone(),
+                    state.protects(&environment.id),
+                    state.environment_color(Some(&environment.id)),
+                )
+            })
             .collect();
         let mut label = state
             .current_environment()
@@ -72,11 +81,11 @@ impl ProjectTitle {
             label += &t!("environments.production_mark");
         }
         let workspace = self.state.downgrade();
-        Button::new("environment-switch")
-            .when(production, |button| button.danger())
-            .when(!production, |button| button.ghost())
+        let button = Button::new("environment-switch");
+        style_env_button(button, explicit, production, cx)
             .xsmall()
-            .icon(Icons::Globe)
+            .when_some(explicit, |button, color| button.child(env_dot(color, false, cx)))
+            .when(explicit.is_none(), |button| button.icon(Icons::Globe))
             .label(label)
             .tooltip(if production {
                 t!("environments.production_tooltip").to_string()
@@ -98,17 +107,20 @@ impl ProjectTitle {
                 let menu = if named.is_empty() {
                     menu
                 } else {
-                    named.iter().fold(menu.separator(), |menu, (environment, production)| {
-                        let mut name = environment.name.clone();
-                        if *production {
-                            name += &t!("environments.production_mark");
-                        }
-                        menu.item(
-                            PopupMenuItem::new(name)
-                                .checked(current.as_ref() == Some(&environment.id))
-                                .on_click(pick(Some(environment.id.clone()))),
-                        )
-                    })
+                    named
+                        .iter()
+                        .fold(menu.separator(), |menu, (environment, production, color)| {
+                            let mut name = environment.name.clone();
+                            if *production {
+                                name += &t!("environments.production_mark");
+                            }
+                            let color = *color;
+                            menu.item(
+                                PopupMenuItem::element(move |_, cx| env_menu_row(name.clone(), color, cx))
+                                    .checked(current.as_ref() == Some(&environment.id))
+                                    .on_click(pick(Some(environment.id.clone()))),
+                            )
+                        })
                 };
                 // UI-4: project-wide variables, global headers and auth right
                 // beside the environments they work with.

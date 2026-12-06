@@ -203,6 +203,7 @@ fn parse_environments(root: &Value) -> (Vec<(String, String)>, Vec<ImportEnviron
                     Some(ImportEnvironment {
                         name: env_name,
                         variables: vars,
+                        ..Default::default()
                     })
                 })
                 .collect()
@@ -1479,6 +1480,7 @@ mod tests {
                         ("BASE_URL".into(), "https://dev.api.test".into()),
                         ("tenant".into(), "acme".into()),
                     ],
+                    ..Default::default()
                 },
                 ImportEnvironment {
                     name: "Prod".into(),
@@ -1486,6 +1488,7 @@ mod tests {
                         ("BASE_URL".into(), "https://api.test".into()),
                         ("CDN_URL".into(), "https://cdn.test".into()),
                     ],
+                    ..Default::default()
                 },
             ]
         );

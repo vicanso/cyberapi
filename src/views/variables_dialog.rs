@@ -6,7 +6,9 @@
 
 use crate::i18n;
 use crate::states::{Load, VariablesEvent, VariablesState, WorkspaceState};
+use crate::views::env_color::{color_picker, env_dot};
 use crate::views::inline_confirm::inline_confirm;
+use cyberapi_core::environments::EnvironmentColor;
 use cyberapi_core::model::VariableCategory;
 use cyberapi_core::{EnvironmentId, VariableId};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -197,32 +199,41 @@ impl VariablesEditor {
         let matrix = self.matrix && has_environments;
         let duplicates = state.duplicate_count();
         let muted = cx.theme().muted_foreground;
-        let button = |id: gpui_kit::ElementId, label: String, chosen: Option<EnvironmentId>| {
-            let selected = !matrix && layer == chosen;
-            Button::new(id)
-                .small()
-                .when(selected, |button| button.primary())
-                .when(!selected, |button| button.ghost())
-                .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let was_matrix = this.matrix;
-                    this.matrix = false;
-                    this.naming = None;
-                    this.deleting = None;
-                    let chosen = chosen.clone();
-                    this.state.update(cx, |state, cx| state.set_layer(chosen, cx));
-                    if was_matrix {
-                        this.sync_rows(window, cx);
-                    }
-                }))
-        };
+        let button =
+            |id: gpui_kit::ElementId, label: String, chosen: Option<EnvironmentId>, color: Option<EnvironmentColor>| {
+                let selected = !matrix && layer == chosen;
+                Button::new(id)
+                    .small()
+                    .when(selected, |button| button.primary())
+                    .when(!selected, |button| button.ghost())
+                    .when_some(color, |button, color| {
+                        button
+                            .accessibility_label(label.clone())
+                            .child(env_dot(color, selected, cx))
+                            .child(div().min_w_0().truncate().child(label.clone()))
+                    })
+                    .when(color.is_none(), |button| button.label(label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let was_matrix = this.matrix;
+                        this.matrix = false;
+                        this.naming = None;
+                        this.deleting = None;
+                        let chosen = chosen.clone();
+                        this.state.update(cx, |state, cx| state.set_layer(chosen, cx));
+                        if was_matrix {
+                            this.sync_rows(window, cx);
+                        }
+                    }))
+            };
         let mut buttons = vec![button(
             "variables-layer-shared".into(),
             t!("variables.shared").to_string(),
             None,
+            None,
         )];
         for (index, environment) in state.environments().iter().enumerate() {
             let mut name = environment.name.clone();
+            let color = self.workspace.read(cx).environment_color(Some(&environment.id));
             if self.workspace.read(cx).protects(&environment.id) {
                 name += &t!("environments.production_mark");
             }
@@ -230,6 +241,7 @@ impl VariablesEditor {
                 ("variables-layer", index).into(),
                 name,
                 Some(environment.id.clone()),
+                color,
             ));
         }
         let shown = (!matrix)
@@ -355,13 +367,17 @@ impl VariablesEditor {
             )
         } else if let (Some(environment), true) = (&shown, editable) {
             let (rename, delete) = (environment.id.clone(), environment.id.clone());
-            let (production, marked) = (
+            let (production, marked, explicit_color) = (
                 environment.id.clone(),
                 self.workspace.read(cx).protects(&environment.id),
+                self.workspace.read(cx).explicit_environment_color(&environment.id),
             );
+            let workspace_for_color = self.workspace.downgrade();
+            let env_for_color = environment.id.clone();
             Some(
                 h_flex()
                     .gap_1()
+                    .flex_wrap()
                     .items_center()
                     // D6.
                     .child(
@@ -375,6 +391,16 @@ impl VariablesEditor {
                                     .update(cx, |workspace, cx| workspace.set_production(id, on, cx));
                             })),
                     )
+                    // R4.
+                    .child(color_picker(
+                        explicit_color,
+                        move |picked, _, cx| {
+                            let id = env_for_color.clone();
+                            let _ = workspace_for_color
+                                .update(cx, |workspace, cx| workspace.set_environment_color(id, picked, cx));
+                        },
+                        cx,
+                    ))
                     .child(
                         Button::new("environment-rename")
                             .ghost()

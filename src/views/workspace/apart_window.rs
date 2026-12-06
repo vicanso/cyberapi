@@ -9,12 +9,14 @@ use super::request_editor::{RequestEditor, RequestEditorEvent};
 use super::response_panel::ResponsePanel;
 use super::{FocusUrl, KEY_CONTEXT, Send};
 use crate::states::{ApiState, AppStore, Route, WorkspaceState};
+use crate::views::env_color::{env_dot, env_menu_row, style_env_button};
 use crate::views::open_variables_dialog;
 use crate::{APP_NAME, CloseWindow};
+use cyberapi_core::environments::EnvironmentColor;
 use cyberapi_core::model::VariableCategory;
 use cyberapi_core::{EnvironmentId, ItemId};
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_flex};
@@ -228,14 +230,22 @@ impl ApartView {
         let override_env: Option<Option<EnvironmentId>> = api.environment_override().map(|inner| inner.cloned());
         let effective = api.effective_environment(state);
         let production = effective.is_some_and(|env| state.protects(&env.id));
+        let explicit = effective.and_then(|env| state.explicit_environment_color(&env.id));
+        let workspace_env_color = state.environment_color(state.current_environment().map(|env| &env.id));
         let workspace_env_label = state
             .current_environment()
             .map(|environment| environment.name.clone())
             .unwrap_or_else(|| t!("environments.none").to_string());
-        let named: Vec<(cyberapi_core::model::Environment, bool)> = state
+        let named: Vec<(cyberapi_core::model::Environment, bool, Option<EnvironmentColor>)> = state
             .named_environments()
             .iter()
-            .map(|environment| (environment.clone(), state.protects(&environment.id)))
+            .map(|environment| {
+                (
+                    environment.clone(),
+                    state.protects(&environment.id),
+                    state.environment_color(Some(&environment.id)),
+                )
+            })
             .collect();
         let mut label = effective
             .map(|environment| environment.name.clone())
@@ -245,11 +255,10 @@ impl ApartView {
         }
         let api_handle = self.api.downgrade();
         let workspace = self.workspace.downgrade();
-        Button::new("apart-environment-switch")
-            .when(production, |button| button.danger())
-            .when(!production, |button| button.ghost())
+        style_env_button(Button::new("apart-environment-switch"), explicit, production, cx)
             .xsmall()
-            .icon(Icons::Globe)
+            .when_some(explicit, |button, color| button.child(env_dot(color, false, cx)))
+            .when(explicit.is_none(), |button| button.icon(Icons::Globe))
             .label(label)
             .tooltip(if production {
                 t!("environments.production_tooltip").to_string()
@@ -265,11 +274,16 @@ impl ApartView {
                         });
                     }
                 };
+                let follow_label = workspace_env_label.clone();
                 let menu = menu
                     .item(
-                        PopupMenuItem::new(
-                            t!("environments.follow_workspace", name = workspace_env_label.clone()).to_string(),
-                        )
+                        PopupMenuItem::element(move |_, cx| {
+                            env_menu_row(
+                                t!("environments.follow_workspace", name = follow_label.clone()).to_string(),
+                                workspace_env_color,
+                                cx,
+                            )
+                        })
                         .checked(override_env.is_none())
                         .on_click(pick(None)),
                     )
@@ -282,18 +296,21 @@ impl ApartView {
                 let menu = if named.is_empty() {
                     menu
                 } else {
-                    named.iter().fold(menu.separator(), |menu, (environment, production)| {
-                        let mut name = environment.name.clone();
-                        if *production {
-                            name += &t!("environments.production_mark");
-                        }
-                        let checked = override_env.as_ref() == Some(&Some(environment.id.clone()));
-                        menu.item(
-                            PopupMenuItem::new(name)
-                                .checked(checked)
-                                .on_click(pick(Some(Some(environment.id.clone())))),
-                        )
-                    })
+                    named
+                        .iter()
+                        .fold(menu.separator(), |menu, (environment, production, color)| {
+                            let mut name = environment.name.clone();
+                            if *production {
+                                name += &t!("environments.production_mark");
+                            }
+                            let color = *color;
+                            let checked = override_env.as_ref() == Some(&Some(environment.id.clone()));
+                            menu.item(
+                                PopupMenuItem::element(move |_, cx| env_menu_row(name.clone(), color, cx))
+                                    .checked(checked)
+                                    .on_click(pick(Some(Some(environment.id.clone())))),
+                            )
+                        })
                 };
                 let manage = workspace.clone();
                 menu.separator().item(

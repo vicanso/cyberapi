@@ -13,6 +13,7 @@ use super::lost::{self, Lost, ScriptPhase};
 use super::script;
 use super::{ImportBundle, ImportEnvironment, ImportItem, api, content_type_of, guess_content_type, kv};
 use crate::auth::{Auth, KeyPlace};
+use crate::environments::EnvironmentColor;
 use crate::graphql::GraphQlBody;
 use crate::model::{ContentType, FolderSettings, HttpRequest, KvParam};
 use crate::oauth::{ClientAuth, Grant, OAuth2};
@@ -412,6 +413,8 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
             .map(|resource| ImportEnvironment {
                 name: text(resource, "name").trim().to_string(),
                 variables: data(resource),
+                color: EnvironmentColor::from_external(text(resource, "color")),
+                protected: false,
             })
             .filter(|environment| !environment.name.is_empty())
             .collect(),
@@ -519,6 +522,7 @@ mod tests {
                     ("host".into(), "http://localhost:8080".into()),
                     ("token".into(), "{{secret}}".into())
                 ],
+                ..Default::default()
             }]
         );
         let ImportItem::Folder { settings, children, .. } = &bundle.items[0] else {
@@ -720,5 +724,25 @@ mod tests {
                 ..Default::default()
             })
         );
+    }
+
+    #[test]
+    fn sub_environment_color_maps_into_palette() {
+        let doc = r##"{
+            "_type": "export",
+            "__export_format": 4,
+            "resources": [
+                {"_id": "wrk_1", "_type": "workspace", "name": "Shop"},
+                {"_id": "env_base", "_type": "environment", "parentId": "wrk_1", "name": "Base", "data": {}},
+                {"_id": "env_stg", "_type": "environment", "parentId": "env_base", "name": "Staging", "color": "#3b82f6", "data": {"host": "https://stg.test"}},
+                {"_id": "env_prod", "_type": "environment", "parentId": "env_base", "name": "Prod", "color": "#ef4444", "data": {"host": "https://api.test"}}
+            ]
+        }"##;
+        let bundle = super::super::parse(doc).expect("parsed");
+        assert_eq!(bundle.environments.len(), 2);
+        assert_eq!(bundle.environments[0].name, "Staging");
+        assert_eq!(bundle.environments[0].color, Some(EnvironmentColor::Blue));
+        assert_eq!(bundle.environments[1].name, "Prod");
+        assert_eq!(bundle.environments[1].color, Some(EnvironmentColor::Red));
     }
 }

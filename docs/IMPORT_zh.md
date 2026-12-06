@@ -12,10 +12,10 @@
 | --- | --- |
 | CyberAPI | 应用自己的导出。 |
 | Postman | 集合。保存的响应成为示例。环境文件成为命名环境。条目上的变量也会进来。常见的 `test` 脚本转为断言和提取。 |
-| Insomnia | 请求、目录认证、子环境。常见的 `afterResponseScript` 断言和变量提取也会转换。 |
+| Insomnia | 请求、目录认证、子环境（含映射为调色板颜色的环境颜色）。常见的 `afterResponseScript` 断言和变量提取也会转换。 |
 | Hoppscotch | 单个集合、“全部导出”，或环境。 |
 | Thunder Client | 集合（目录、`baseUrl`、认证、表单/GraphQL/二进制请求体、声明式测试与 `set-env-var` 提取）或环境导出。脚本与不支持的规则记入导入报告。 |
-| Yaak | 导出 JSON（工作区、目录、HTTP / GraphQL / WebSocket / gRPC 请求、共享与命名环境、认证）。常见的 `${[ var ]}`、`${[ uuid.v4() ]}`、`${[ timestamp.unix() ]}` 与 `${[ timestamp.iso8601() ]}` 自动转换；其余 `${[ … ]}` 标签及不支持的认证与请求体记入导入报告。 |
+| Yaak | 导出 JSON（工作区、目录、HTTP / GraphQL / WebSocket / gRPC 请求、共享与含颜色的命名环境、认证）。常见的 `${[ var ]}`、`${[ uuid.v4() ]}`、`${[ timestamp.unix() ]}` 与 `${[ timestamp.iso8601() ]}` 自动转换；其余 `${[ … ]}` 标签及不支持的认证与请求体记入导入报告。 |
 | Apidog | 项目导出 JSON（`apidogProject` / `apifoxProject`：目录、环境与 Base URL、参数说明及 Schema 元信息、请求与响应 Schema、响应示例、认证、声明式后置断言/提取，以及常见 `customScript` 脚本静态转换）。未转换的脚本或规则记入导入报告。 |
 | Bruno | `.bru` 请求或环境，或 OpenCollection 的 YAML 导出。`{{process.env.NAME}}` 变成 `{{env(NAME)}}`。常见的 `tests`、`script:post-response`、`vars:post-response` 和 `assert` 块转为断言和提取。 |
 | Swagger 2 / OpenAPI 3 | JSON 或 YAML。安全方案成为项目认证，值由你填。操作自己的方案写在那个接口上。第一个 2xx 的 JSON 响应 Schema 成为一条来自导入的 Schema 检查。 |
@@ -67,7 +67,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 和 Apidog `customScri
 
 ## 导出
 
-接口、目录或项目可以导出为本应用自己的文件。
+接口、目录或项目可以导出为本应用自己的文件（若项目包含认证、环境变量、环境颜色或生产环境标记，完整项目导出会在脱敏密钥值的同时保留这些设置并在重新导入时恢复）。
 
 目录和项目还可以导出为 Postman 集合（v2.1）、OpenAPI 3（YAML）、HAR 1.2（`.har`）、HTTP 文件（`.http`）、单文件离线 HTML 文档（`.html`）或独立 Markdown 文档（`.md`）：
 

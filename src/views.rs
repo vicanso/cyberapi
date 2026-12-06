@@ -6,6 +6,7 @@ mod access_dialog;
 mod accounts_dialog;
 mod cookies_dialog;
 mod dashboard;
+mod env_color;
 mod fixed_rem;
 mod graphql_hints;
 mod group_dialog;

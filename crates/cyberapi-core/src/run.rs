@@ -349,6 +349,12 @@ pub fn add_environments(config: &mut ProjectConfig, shared: &[(String, String)],
                 id
             }
         };
+        if let Some(color) = environment.color {
+            config.settings.environment_colors.insert(id.clone(), color);
+        }
+        if environment.protected && !config.settings.protected_environments.contains(&id) {
+            config.settings.protected_environments.push(id.clone());
+        }
         layers.push((Some(id), &environment.variables));
     }
     for (environment, variables) in layers {
@@ -886,6 +892,7 @@ mod tests {
             &[ImportEnvironment {
                 name: "CI".into(),
                 variables: vec![("token".into(), "t".into())],
+                ..Default::default()
             }],
         );
         let shared: Vec<&str> = config

@@ -12,6 +12,7 @@ use crate::auth::Auth;
 use crate::prefs::RequestSettings;
 use crate::{CollectionId, EnvironmentId, ItemId, TeamId, Timestamp, VariableId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A project: the top-level container. Variables are scoped to it too.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +104,10 @@ pub struct ProjectSettings {
     /// something there is asked about first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub protected_environments: Vec<EnvironmentId>,
+    /// R4: an explicit palette color per named environment. An environment
+    /// marked as production without an explicit color defaults to `Red`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub environment_colors: BTreeMap<EnvironmentId, crate::environments::EnvironmentColor>,
     /// The online documentation page (`GET /v1/docs/{project}`) can be
     /// opened without signing in. Off until an editor turns it on. Secret
     /// values stay masked either way.
@@ -122,6 +127,19 @@ impl ProjectSettings {
     /// D6: whether `environment` is marked as production; none never is.
     pub fn protects(&self, environment: Option<&EnvironmentId>) -> bool {
         environment.is_some_and(|environment| self.protected_environments.contains(environment))
+    }
+
+    /// R4: effective palette color for `environment`, falling back to `Red`
+    /// when it is marked as production without an explicit color.
+    pub fn environment_color(
+        &self,
+        environment: Option<&EnvironmentId>,
+    ) -> Option<crate::environments::EnvironmentColor> {
+        let id = environment?;
+        self.environment_colors.get(id).copied().or_else(|| {
+            self.protects(Some(id))
+                .then_some(crate::environments::EnvironmentColor::Red)
+        })
     }
 }
 

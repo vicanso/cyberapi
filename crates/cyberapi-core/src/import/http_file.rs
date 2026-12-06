@@ -652,6 +652,7 @@ pub(super) fn parse_environment(json: &Value) -> ImportBundle {
             name => bundle.environments.push(ImportEnvironment {
                 name: name.to_string(),
                 variables: variables(environment),
+                ..Default::default()
             }),
         }
     }
@@ -954,6 +955,7 @@ DELETE https://shop.test/orders/1
                         ("host".into(), "http://localhost:8080".into()),
                         ("port".into(), "8080".into())
                     ],
+                    ..Default::default()
                 },
                 ImportEnvironment {
                     name: "prod".into(),
@@ -961,6 +963,7 @@ DELETE https://shop.test/orders/1
                         ("host".into(), "https://shop.test".into()),
                         ("debug".into(), "false".into())
                     ],
+                    ..Default::default()
                 },
             ]
         );

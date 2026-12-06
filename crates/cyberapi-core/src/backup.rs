@@ -475,6 +475,10 @@ mod tests {
                     }),
                     // D6: and which environments are production.
                     protected_environments: vec!["e".into()],
+                    // R4: and each environment's palette color.
+                    environment_colors: [("e".into(), crate::environments::EnvironmentColor::Red)]
+                        .into_iter()
+                        .collect(),
                     // The online page can be opened without signing in.
                     public_docs: true,
                 },

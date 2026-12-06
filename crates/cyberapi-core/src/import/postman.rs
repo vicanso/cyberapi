@@ -484,6 +484,7 @@ pub(super) fn parse_environment(json: &Value) -> ImportBundle {
                 name.to_string()
             },
             variables,
+            ..Default::default()
         }],
         ..Default::default()
     }
@@ -648,6 +649,7 @@ mod tests {
                     ("host".into(), "https://staging.test".into()),
                     ("port".into(), "8443".into())
                 ],
+                ..Default::default()
             }]
         );
         assert!(bundle.items.is_empty() && bundle.name.is_none());

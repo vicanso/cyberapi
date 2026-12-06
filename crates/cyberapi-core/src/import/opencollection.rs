@@ -358,6 +358,7 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
             .map(|environment| ImportEnvironment {
                 name: text(environment, "name").trim().to_string(),
                 variables: variables_of(environment.get("variables")),
+                ..Default::default()
             })
             .filter(|environment| !environment.name.is_empty())
             .collect(),
@@ -512,6 +513,7 @@ items:
                     ("host".into(), "http://localhost:3000".into()),
                     ("token".into(), "{{env(TOKEN)}}".into())
                 ],
+                ..Default::default()
             }]
         );
         let ImportItem::Folder {

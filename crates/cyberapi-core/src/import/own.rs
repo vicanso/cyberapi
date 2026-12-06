@@ -4,13 +4,31 @@
 //! other writes; a folder's settings (#66) are this app's alone, in
 //! `settings`, which the old app passes over.
 
-use super::{ImportBundle, ImportItem};
+use super::{ImportBundle, ImportEnvironment, ImportItem};
 use crate::ItemId;
-use crate::model::{ApiSetting, Folder, FolderSettings, HttpRequest, legacy};
+use crate::auth::Auth;
+use crate::model::{ApiSetting, Environment, Folder, FolderSettings, HttpRequest, Variable, VariableCategory, legacy};
 use crate::tree::TreeData;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectExport {
+    #[serde(default)]
+    cyberapi: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Auth::is_inherit")]
+    auth: Auth,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    environment: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    environments: Vec<ImportEnvironment>,
+    #[serde(default)]
+    records: Vec<Record>,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +59,23 @@ pub fn parse_own(text: &str) -> Option<ImportBundle> {
     serde_json::from_str::<Value>(text).ok().map(|json| parse_value(&json))
 }
 
-/// One record or an array of them. The top level is what no folder lists;
-/// a folder's children keep its order; what lists itself, or loops, is cut.
+/// One record, an array of them, or a [`ProjectExport`] envelope carrying
+/// project auth and environments. The top level is what no folder lists; a
+/// folder's children keep its order; what lists itself, or loops, is cut.
 pub(super) fn parse_value(json: &Value) -> ImportBundle {
+    if let Value::Object(map) = json
+        && (map.contains_key("cyberapi") || map.get("records").is_some_and(Value::is_array))
+        && let Ok(exported) = serde_json::from_value::<ProjectExport>(json.clone())
+    {
+        return ImportBundle {
+            items: bundle_items(&exported.records),
+            environment: exported.environment,
+            name: exported.name.filter(|name| !name.trim().is_empty()),
+            auth: exported.auth,
+            environments: exported.environments,
+            ..Default::default()
+        };
+    }
     let values: Vec<&Value> = match json {
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
@@ -52,6 +84,13 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
         .into_iter()
         .filter_map(|value| serde_json::from_value(value.clone()).ok())
         .collect();
+    ImportBundle {
+        items: bundle_items(&records),
+        ..Default::default()
+    }
+}
+
+fn bundle_items(records: &[Record]) -> Vec<ImportItem> {
     let by_id: HashMap<&str, &Record> = records.iter().map(|record| (record.id.as_str(), record)).collect();
     let children_of = |record: &Record| -> Vec<ItemId> {
         record
@@ -97,15 +136,11 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
     }
 
     let mut visiting = HashSet::new();
-    let items = records
+    records
         .iter()
         .filter(|record| !listed.contains(&ItemId::new(record.id.as_str())))
         .filter_map(|record| build(record, &by_id, &children_of, &mut visiting))
-        .collect();
-    ImportBundle {
-        items,
-        ..Default::default()
-    }
+        .collect()
 }
 
 /// A4: the tree an export holds, with the ids it was written with — a
@@ -115,6 +150,11 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
 pub fn tree_data(json: &Value) -> TreeData {
     let values: Vec<&Value> = match json {
         Value::Array(items) => items.iter().collect(),
+        Value::Object(map) if map.contains_key("cyberapi") || map.get("records").is_some_and(Value::is_array) => map
+            .get("records")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().collect())
+            .unwrap_or_default(),
         other => vec![other],
     };
     let records: Vec<Record> = values
@@ -239,6 +279,68 @@ pub fn export(data: &TreeData, folder: Option<&ItemId>) -> String {
     pretty(&records)
 }
 
+/// F11.1 / R4: exports the whole project, keeping project auth, shared and
+/// named environment variables (with secrets masked), and environment colors /
+/// production flags when present; falls back to the plain record array when
+/// none of that project metadata is set.
+pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], environments: &[Environment]) -> String {
+    let secrets = &data.settings.secret_variables;
+    let shown_value = |variable: &Variable| -> String {
+        if secrets.contains(&variable.id) {
+            String::new()
+        } else {
+            variable.value.clone()
+        }
+    };
+    let shared: Vec<(String, String)> = variables
+        .iter()
+        .filter(|variable| {
+            variable.category == VariableCategory::Environment && variable.environment.is_none() && variable.enabled
+        })
+        .map(|variable| (variable.name.clone(), shown_value(variable)))
+        .collect();
+    let named: Vec<ImportEnvironment> = environments
+        .iter()
+        .map(|environment| ImportEnvironment {
+            name: environment.name.clone(),
+            variables: variables
+                .iter()
+                .filter(|variable| {
+                    variable.category == VariableCategory::Environment
+                        && variable.environment.as_ref() == Some(&environment.id)
+                        && variable.enabled
+                })
+                .map(|variable| (variable.name.clone(), shown_value(variable)))
+                .collect(),
+            color: data.settings.environment_colors.get(&environment.id).copied(),
+            protected: data.settings.protects(Some(&environment.id)),
+        })
+        .collect();
+    let trimmed_name = name.trim();
+    let records: Vec<Record> = data
+        .folders
+        .iter()
+        .map(folder_record)
+        .chain(data.apis.iter().map(api_record))
+        .collect();
+    if data.settings.auth.is_inherit()
+        && shared.is_empty()
+        && named.is_empty()
+        && data.settings.environment_colors.is_empty()
+        && data.settings.protected_environments.is_empty()
+    {
+        return pretty(&records);
+    }
+    pretty(&ProjectExport {
+        cyberapi: crate::version::MODEL,
+        name: (!trimmed_name.is_empty()).then(|| trimmed_name.to_string()),
+        auth: data.settings.auth.clone(),
+        environment: shared,
+        environments: named,
+        records,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +443,80 @@ mod tests {
         assert_eq!(names(&bundle.items), ["solo"]);
         let single = parse_own(r#"{"id": "z", "category": "http", "name": "one", "setting": "{}"}"#).expect("JSON");
         assert_eq!(names(&single.items), ["one"]);
+    }
+
+    #[test]
+    fn project_export_keeps_environment_colors_and_masks_secrets() {
+        use crate::environments::EnvironmentColor;
+        use crate::model::ProjectSettings;
+
+        let mut data = sample();
+        data.settings = ProjectSettings {
+            auth: Auth::Bearer { token: "t".into() },
+            secret_variables: vec!["v-sec".into()],
+            protected_environments: vec!["e-prod".into()],
+            environment_colors: [
+                ("e-stg".into(), EnvironmentColor::Blue),
+                ("e-prod".into(), EnvironmentColor::Red),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let envs = vec![
+            Environment {
+                id: "e-stg".into(),
+                name: "Staging".into(),
+                ..Default::default()
+            },
+            Environment {
+                id: "e-prod".into(),
+                name: "Prod".into(),
+                ..Default::default()
+            },
+        ];
+        let vars = vec![
+            Variable {
+                id: "v-shared".into(),
+                collection: "c".into(),
+                category: VariableCategory::Environment,
+                name: "HOST".into(),
+                value: "https://example.test".into(),
+                enabled: true,
+                environment: None,
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+            Variable {
+                id: "v-sec".into(),
+                collection: "c".into(),
+                category: VariableCategory::Environment,
+                name: "API_KEY".into(),
+                value: "top-secret".into(),
+                enabled: true,
+                environment: Some("e-prod".into()),
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+        ];
+        let exported = export_project(&data, "Shop", &vars, &envs);
+        assert!(!exported.contains("top-secret"));
+        let bundle = super::super::parse(&exported).expect("parse CyberAPI export");
+        assert_eq!(bundle.name.as_deref(), Some("Shop"));
+        assert_eq!(bundle.auth, Auth::Bearer { token: "t".into() });
+        assert_eq!(bundle.environment, [("HOST".into(), "https://example.test".into())]);
+        assert_eq!(bundle.environments.len(), 2);
+        assert_eq!(bundle.environments[0].color, Some(EnvironmentColor::Blue));
+        assert!(!bundle.environments[0].protected);
+        assert_eq!(bundle.environments[1].color, Some(EnvironmentColor::Red));
+        assert!(bundle.environments[1].protected);
+        assert_eq!(bundle.environments[1].variables, [("API_KEY".into(), String::new())]);
+        let config = crate::run::project(&exported).expect("run::project");
+        assert_eq!(config.folders.len(), 2);
+        assert_eq!(
+            config.settings.environment_color(Some(&config.environments[0].id)),
+            Some(EnvironmentColor::Blue)
+        );
+        assert!(config.settings.protects(Some(&config.environments[1].id)));
     }
 }

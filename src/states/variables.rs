@@ -245,11 +245,9 @@ impl VariablesState {
             this.environments.retain(|environment| environment.id != id);
             this.variables
                 .retain(|variable| variable.environment.as_ref() != Some(&id));
-            if !removed_ids.is_empty() {
-                let _ = this
-                    .workspace
-                    .update(cx, |workspace, cx| workspace.remove_secret_variables(&removed_ids, cx));
-            }
+            let _ = this.workspace.update(cx, |workspace, cx| {
+                workspace.clean_deleted_environment(&id, &removed_ids, cx)
+            });
             if this.layer.as_ref() == Some(&id) {
                 this.layer = None;
             }

@@ -438,6 +438,7 @@ pub(super) fn parse_environment(json: &Value) -> ImportBundle {
             .map(|environment| ImportEnvironment {
                 name: text(environment, "name").trim().to_string(),
                 variables: collection_variables(environment),
+                ..Default::default()
             })
             .filter(|environment| !environment.name.is_empty())
             .collect(),
@@ -630,10 +631,12 @@ mod tests {
                         ("host".into(), "http://localhost".into()),
                         ("token".into(), "{{secret}}".into())
                     ],
+                    ..Default::default()
                 },
                 ImportEnvironment {
                     name: "prod".into(),
                     variables: vec![],
+                    ..Default::default()
                 },
             ]
         );

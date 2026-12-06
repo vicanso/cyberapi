@@ -8,6 +8,147 @@
 use crate::graphql::GraphQlBody;
 use crate::model::{ContentType, Environment, HttpMethod, HttpRequest, Variable, VariableCategory};
 use crate::{EnvironmentId, VariableId};
+use serde::{Deserialize, Serialize};
+
+/// R4: an explicit palette hue assigned to a named environment for visual
+/// distinction in the workspace switcher, detached window, and variables dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnvironmentColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+    Gray,
+}
+
+impl EnvironmentColor {
+    pub const ALL: [Self; 7] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Purple,
+        Self::Gray,
+    ];
+
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+            Self::Gray => "gray",
+        }
+    }
+
+    /// Maps an external color string (palette key, CSS name, `#rgb`/`#rrggbb`,
+    /// or `rgb(...)`) into the nearest CyberAPI palette color.
+    pub fn from_external(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() || matches!(lower.as_str(), "none" | "transparent" | "default") {
+            return None;
+        }
+        let named = match lower.as_str() {
+            "red" | "crimson" | "rose" | "pink" => Some(Self::Red),
+            "orange" | "coral" => Some(Self::Orange),
+            "yellow" | "amber" | "gold" => Some(Self::Yellow),
+            "green" | "emerald" | "teal" | "lime" | "mint" => Some(Self::Green),
+            "blue" | "cyan" | "sky" | "indigo" => Some(Self::Blue),
+            "purple" | "violet" | "magenta" | "plum" => Some(Self::Purple),
+            "gray" | "grey" | "slate" | "zinc" | "neutral" => Some(Self::Gray),
+            _ => None,
+        };
+        if named.is_some() {
+            return named;
+        }
+        let (r, g, b) = parse_hex_rgb(&lower).or_else(|| parse_rgb_fn(&lower))?;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        if delta < 24 || (max > 0 && (delta as f32 / max as f32) < 0.14) {
+            return Some(Self::Gray);
+        }
+        let (rf, gf, bf, df) = (r as f32, g as f32, b as f32, delta as f32);
+        let mut hue = 60.0
+            * if max == r {
+                ((gf - bf) / df).rem_euclid(6.0)
+            } else if max == g {
+                (bf - rf) / df + 2.0
+            } else {
+                (rf - gf) / df + 4.0
+            };
+        if hue < 0.0 {
+            hue += 360.0;
+        }
+        Some(if !(18.0..335.0).contains(&hue) {
+            Self::Red
+        } else if hue < 42.0 {
+            Self::Orange
+        } else if hue < 72.0 {
+            Self::Yellow
+        } else if hue < 168.0 {
+            Self::Green
+        } else if hue < 255.0 {
+            Self::Blue
+        } else {
+            Self::Purple
+        })
+    }
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let hex = raw.strip_prefix('#')?;
+    match hex.len() {
+        3 | 4 => {
+            let nibble = |i| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| v * 17);
+            if hex.len() == 4 && nibble(3)? == 0 {
+                return None;
+            }
+            Some((nibble(0)?, nibble(1)?, nibble(2)?))
+        }
+        6 | 8 => {
+            let byte = |i| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+            if hex.len() == 8 && byte(6)? == 0 {
+                return None;
+            }
+            Some((byte(0)?, byte(2)?, byte(4)?))
+        }
+        _ => None,
+    }
+}
+
+fn parse_rgb_fn(raw: &str) -> Option<(u8, u8, u8)> {
+    let inner = raw
+        .strip_prefix("rgba(")
+        .or_else(|| raw.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let (channels, alpha) = match inner.split_once('/') {
+        Some((ch, a)) => (ch, Some(a.trim())),
+        None => (inner, None),
+    };
+    let parts: Vec<&str> = channels
+        .split([',', ' ', '\t'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 3 || parts.len() > 4 {
+        return None;
+    }
+    if parts.len() == 4 && parts[3].parse::<f32>().ok().is_some_and(|a| a <= 0.0) {
+        return None;
+    }
+    if alpha.and_then(|a| a.parse::<f32>().ok()).is_some_and(|a| a <= 0.0) {
+        return None;
+    }
+    let ch = |s: &str| s.parse::<u8>().ok();
+    Some((ch(parts[0])?, ch(parts[1])?, ch(parts[2])?))
+}
 
 /// D6: whether sending `request` in an environment marked as production is
 /// asked about first: whatever may change something there — an HTTP method
@@ -297,5 +438,33 @@ mod tests {
             duplicate_ids(&vars, Environment),
             vec![VariableId::from("HOST-dup-dev")]
         );
+    }
+
+    #[test]
+    fn external_colors_map_into_the_environment_palette() {
+        assert_eq!(EnvironmentColor::from_external("#ef4444"), Some(EnvironmentColor::Red));
+        assert_eq!(EnvironmentColor::from_external("#f00"), Some(EnvironmentColor::Red));
+        assert_eq!(
+            EnvironmentColor::from_external("rgb(249, 115, 22)"),
+            Some(EnvironmentColor::Orange)
+        );
+        assert_eq!(
+            EnvironmentColor::from_external("#eab308"),
+            Some(EnvironmentColor::Yellow)
+        );
+        assert_eq!(
+            EnvironmentColor::from_external("emerald"),
+            Some(EnvironmentColor::Green)
+        );
+        assert_eq!(EnvironmentColor::from_external("#3b82f6"), Some(EnvironmentColor::Blue));
+        assert_eq!(
+            EnvironmentColor::from_external("purple"),
+            Some(EnvironmentColor::Purple)
+        );
+        assert_eq!(EnvironmentColor::from_external("#6b7280"), Some(EnvironmentColor::Gray));
+        assert_eq!(EnvironmentColor::from_external("#ffffff"), Some(EnvironmentColor::Gray));
+        assert_eq!(EnvironmentColor::from_external("#00000000"), None);
+        assert_eq!(EnvironmentColor::from_external("transparent"), None);
+        assert_eq!(EnvironmentColor::from_external("not-a-color"), None);
     }
 }

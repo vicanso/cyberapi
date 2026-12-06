@@ -12,6 +12,7 @@ use super::lost::{self, Lost};
 use super::{ImportBundle, ImportEnvironment, ImportItem, api, content_type_of, guess_content_type, kv};
 use crate::auth::{Auth, KeyPlace};
 use crate::aws_sigv4::AwsSigV4;
+use crate::environments::EnvironmentColor;
 use crate::graphql::GraphQlBody;
 use crate::grpc::GrpcBody;
 use crate::jwt_bearer::{JwtAlgorithm, JwtBearer};
@@ -505,6 +506,8 @@ fn parse_environments(environments: &[Value]) -> (Vec<(String, String)>, Vec<Imp
                 named.push(ImportEnvironment {
                     name: env_name,
                     variables: vars,
+                    color: EnvironmentColor::from_external(text(env, "color")),
+                    protected: false,
                 });
             }
         }
@@ -1040,6 +1043,7 @@ mod tests {
             vec![ImportEnvironment {
                 name: "Dev".into(),
                 variables: vec![("TAG".into(), "{{$isoTimestamp}}".into())],
+                ..Default::default()
             }]
         );
 
@@ -1360,5 +1364,24 @@ mod tests {
         assert_eq!(first_name, "Alpha");
         assert_eq!(first_settings.auth, Auth::Bearer { token: "t1".into() });
         assert_eq!(first_children.len(), 1);
+    }
+
+    #[test]
+    fn named_environment_color_maps_into_palette() {
+        let doc = json!({
+            "yaakVersion": "2025.4.0",
+            "yaakSchema": 4,
+            "resources": {
+                "workspaces": [{ "id": "w1", "name": "Shop" }],
+                "environments": [
+                    { "id": "e_base", "parentModel": "workspace", "name": "Global", "variables": [] },
+                    { "id": "e_qa", "environmentId": "e_base", "name": "QA", "color": "#eab308", "variables": [{ "name": "HOST", "value": "https://qa.test", "enabled": true }] }
+                ]
+            }
+        });
+        let bundle = parse(&doc);
+        assert_eq!(bundle.environments.len(), 1);
+        assert_eq!(bundle.environments[0].name, "QA");
+        assert_eq!(bundle.environments[0].color, Some(EnvironmentColor::Yellow));
     }
 }

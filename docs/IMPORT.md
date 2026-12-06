@@ -12,10 +12,10 @@ Paste, pick a file, or fetch an address (the web version fetches through its ser
 | --- | --- |
 | CyberAPI | The app's own export. |
 | Postman | A collection. Saved responses become examples. An environment file becomes named environments. Item variables come in. Common `test` scripts convert to assertions and extractions. |
-| Insomnia | Requests, folder auth, sub-environments. Common `afterResponseScript` assertions and variable sets convert. |
+| Insomnia | Requests, folder auth, sub-environments (including environment colors mapped to the palette). Common `afterResponseScript` assertions and variable sets convert. |
 | Hoppscotch | One collection, an "export all", or an environment. |
 | Thunder Client | A collection (folders, `baseUrl`, auth, form/GraphQL/binary bodies, declarative tests and `set-env-var` extractions) or environment files. Unsupported rules and scripts go to the import report. |
-| Yaak | Export JSON (workspaces, folders, HTTP / GraphQL / WebSocket / gRPC requests, shared and named environments, auth). Simple `${[ var ]}`, `${[ uuid.v4() ]}`, `${[ timestamp.unix() ]}` and `${[ timestamp.iso8601() ]}` expressions convert automatically; unrecognized `${[ … ]}` tags and unsupported auth/bodies go to the import report. |
+| Yaak | Export JSON (workspaces, folders, HTTP / GraphQL / WebSocket / gRPC requests, shared and named environments including colors, auth). Simple `${[ var ]}`, `${[ uuid.v4() ]}`, `${[ timestamp.unix() ]}` and `${[ timestamp.iso8601() ]}` expressions convert automatically; unrecognized `${[ … ]}` tags and unsupported auth/bodies go to the import report. |
 | Apidog | Project JSON exports (`apidogProject` / `apifoxProject`): folders, environments and base URLs, parameter descriptions and schema metadata, request and response schemas, response examples, auth, declarative post-processors, and static conversion of common `customScript` assertions/extractions. Unconverted scripts or rules go to the import report. |
 | Bruno | A `.bru` request or environment, or an OpenCollection YAML export. `{{process.env.NAME}}` becomes `{{env(NAME)}}`. Common `tests`, `script:post-response`, `vars:post-response` and `assert` blocks convert to assertions and extractions. |
 | Swagger 2 / OpenAPI 3 | JSON or YAML. Security schemes become the project's auth, values left for you. An operation's own scheme is written on that API. The first 2xx JSON response schema becomes an imported schema check. |
@@ -67,7 +67,7 @@ Choose this when the file should not touch APIs the project already has. Matchin
 
 ## Export
 
-Export an API, a folder or a project as CyberAPI's own file.
+Export an API, a folder or a project as CyberAPI's own file (project exports with auth, environment variables, environment colors or production flags preserve them cleanly on re-import, with secret values masked).
 
 A folder or a project can also be a Postman collection (v2.1), OpenAPI 3 YAML, a HAR 1.2 archive (`.har`), an HTTP file (`.http`), a standalone HTML documentation file (`.html`), or standalone Markdown documentation (`.md`):
 

@@ -154,6 +154,7 @@ pub(super) fn parse_environment(json: &Value) -> ImportBundle {
             Some(ImportEnvironment {
                 name: env_name,
                 variables: vars,
+                ..Default::default()
             })
         })
         .collect();
@@ -1585,10 +1586,12 @@ mod tests {
                         ("host".into(), "https://staging.example.com".into()),
                         ("retries".into(), "3".into()),
                     ],
+                    ..Default::default()
                 },
                 ImportEnvironment {
                     name: "Production".into(),
                     variables: vec![("host".into(), "https://prod.example.com".into())],
+                    ..Default::default()
                 },
             ]
         );
