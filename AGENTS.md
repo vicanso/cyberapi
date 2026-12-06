@@ -17,10 +17,12 @@ CyberAPI 的 GPUI 重写版：跨平台 HTTP API 客户端（类似 Postman / In
   - `.agents/skills/cyberapi-ui-inspection/SKILL.md`：UI/UX 巡检实操手册（隔离种子库、本地 Mock 服务、`set-prefs` 切状态与多窗口 Retina 截图）
   - `.agents/skills/cyberapi-release-qa/SKILL.md`：发布前全量 QA（静态门禁、`cyberapi-cli` E2E、macOS 桌面实测截图、bridge + web 冒烟）
 - **核心架构与规划文档（`docs/`，按需查阅）**：
+  - `CONTEXT.md`（仓库根目录）：术语表（本地项目、服务器项目、会话级运行时变量、共享脚本、监控、监控凭据、目录格式、git 镜像等），文档和代码注释的用词以它为准
+  - `docs/adr/`：架构决策记录（0001 git 只做目录格式和单向镜像、0002 脚本只做计算且引擎用 Boa、0003 脚本写的变量只进会话级运行时变量）
   - `docs/ui-inspection-log.md`：UI/UX 巡检问题台账与已确认设计取舍（Accepted Trade-offs）
   - `docs/architecture.md`：Crate 划分、Store trait、Turso / SQLx 与 View 分层设计
   - `docs/gpui-refactor-feature-analysis.md`：功能范围与 `F<模块>.<序号>` 编号索引
-  - `docs/issue-plan.md`：Issue #55 起的批次清单与完成记录
+  - `docs/issue-plan.md`：Issue #55 起的批次清单与完成记录；2026-12-06 起按文末“定位 D 之后的规划（2026-12-06）”一节的批次做（标注了已定 / 默认 / 待定）
   - `docs/server-sync.md`：服务器项目工作副本、仅本地条目、同步冲突与桌面登录设计
 
 ## Project Memory (`~/.gemini/projects/cyberapi-gpui/memory/`)
