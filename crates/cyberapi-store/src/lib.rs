@@ -48,6 +48,7 @@ use cyberapi_core::model::{
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::run_record::RunRecord;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectVersion};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -350,6 +351,18 @@ pub trait CookieStore: Send + Sync {
     fn clear(&self, scope: CookieScope) -> StoreFuture<()>;
 }
 
+/// Persisted manual runner and scheduled monitor execution records (A12 / G7).
+pub trait RunRecordStore: Send + Sync {
+    /// Appends `record`, keeping at most `keep` newest entries in its bucket
+    /// (manual runs or a single monitor).
+    fn add(&self, record: RunRecord, keep: usize) -> StoreFuture<RunRecord>;
+    /// Lists summary records (with `steps` omitted) for `collection`, newest
+    /// first. When `monitor` is `Some`, filters to that monitor's runs.
+    fn summaries(&self, collection: CollectionId, monitor: Option<String>) -> StoreFuture<Vec<RunRecord>>;
+    /// Returns one full [`RunRecord`] including all step details.
+    fn get(&self, collection: CollectionId, id: String) -> StoreFuture<RunRecord>;
+}
+
 /// Every project at once (M13): the desktop's backup and restore. Not part
 /// of [`Storage`] — the browser build has none — so the desktop holds it
 /// beside.
@@ -462,6 +475,7 @@ pub struct Storage {
     prefs: Arc<dyn PrefStore>,
     history: Arc<dyn HistoryStore>,
     cookies: Arc<dyn CookieStore>,
+    runs: Arc<dyn RunRecordStore>,
 }
 
 impl Storage {
@@ -472,6 +486,7 @@ impl Storage {
         prefs: Arc<dyn PrefStore>,
         history: Arc<dyn HistoryStore>,
         cookies: Arc<dyn CookieStore>,
+        runs: Arc<dyn RunRecordStore>,
     ) -> Self {
         Self {
             collections,
@@ -480,15 +495,24 @@ impl Storage {
             prefs,
             history,
             cookies,
+            runs,
         }
     }
 
     /// Every store from one backend that implements them all.
     pub fn from_backend<B>(backend: Arc<B>) -> Self
     where
-        B: CollectionStore + TreeStore + VariableStore + PrefStore + HistoryStore + CookieStore + 'static,
+        B: CollectionStore
+            + TreeStore
+            + VariableStore
+            + PrefStore
+            + HistoryStore
+            + CookieStore
+            + RunRecordStore
+            + 'static,
     {
         Self::new(
+            backend.clone(),
             backend.clone(),
             backend.clone(),
             backend.clone(),
@@ -548,5 +572,9 @@ impl Storage {
 
     pub fn cookies(&self) -> &dyn CookieStore {
         self.cookies.as_ref()
+    }
+
+    pub fn runs(&self) -> &dyn RunRecordStore {
+        self.runs.as_ref()
     }
 }

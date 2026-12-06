@@ -437,7 +437,7 @@ Query、路径参数和请求头的类型、必填、format 和枚举。已完�
 | 1 | B12 | 目录格式：导出、按 id 导回、命令行直接运行 | M | 不变 | — | 已完成 |
 | 1 | G9 | bridge 端 git 镜像（单向） | M | 不变（服务器加表或列） | B12 | 已完成 |
 | 2 | G7 | 定时监控（含监控凭据、通知渠道） | M–L | 不变（服务器加表） | — | 待做 |
-| 2 | A12 | 运行记录（手动运行与监控共用） | M | 不变（加表） | 与 G7 一起做 | 待做 |
+| 2 | A12 | 运行记录（手动运行与监控共用） | M | 不变（加表） | 与 G7 一起做 | 已完成 |
 | 2 | R16a | 项目变更通知 | S | 不变 | G7 的通知渠道 | 待做 |
 | 3 | A5 | 前置 / 后置脚本（先写设计文档） | L | +1 | A5-spike | 待做 |
 | 3 | A5b | 监控与 MCP 执行脚本 | S–M | 不变 | A5、G7 | 待做 |
@@ -556,7 +556,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - 调度器在 bridge 进程内；监控发出的请求计入 `--max-sends` 的全局并发额度。多实例时的互斥见 G9 的待定，两者共用一套。
   - 选项：最短间隔（默认 5 分钟）、每个监控保留的运行记录数（默认 50）。
   - 入口：项目菜单和命令面板里的“监控…”。网页版和登录后的桌面版（对服务器项目）都有，本地项目没有。
-  - 待定：服务器端加密监控凭据的主密钥从哪来。建议：bridge 新增一个选项，指向一个 32 字节的密钥文件；没配置时不能填监控凭据，界面说明原因，监控仍可用于不需要秘密变量的目录。
+  - 已定（2026-12-06 维护者确认）：bridge 新增 `--monitor-key-file <路径>` / `CYBERAPI_BRIDGE_MONITOR_KEY_FILE`（及 Helm Secret 挂载），指向 32 字节主密钥文件，用于服务器端加密保存监控凭据；未配置时界面禁用监控凭据输入并说明原因，不含秘密变量的目录或项目仍可建监控。
 - 文档：`docs/FEATURES*.md`、`docs/CHECKS*.md`（新增“监控”一节）、`docs/DEPLOY*.md`（选项），两种语言都要改；Helm chart 也要跟上。
 
 #### A12 运行记录
@@ -569,6 +569,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - 对比：两次运行按接口对齐，列出新失败的、新通过的、耗时变化明显的接口。
   - `cyberapi-cli run` 不写运行记录（它读的是文件，不连存储），照旧输出 JUnit / HTML。
   - 运行弹窗结束后可以打开运行记录；现有的导出 JUnit / HTML 也能从运行记录里导。
+  - 实现摘要：`crates/cyberapi-core/src/run_record.rs`（`RunRecord`、`RunTrigger`、`RunStepRecord`、`CheckRecord`、`sanitize_text` 先打码再按 UTF-8 边界截断 1 KB、`report_cases`、`compare_runs`），`RunRecordStore` + 一致性检查（`MemoryStore` / `TursoStore` 迁移 v9 / `SqlStore` `0015_run_records.sql` + `add_monitor_run` / `BridgeStore` `Call::Runs*`），`RunState` 自动落库、`RunRecordsState`、`src/views/workspace/run_records_dialog.rs` 与 `run_records_compare.rs`；`cargo test --all`、`make check-web`、`make test-sql` 与隔离桌面 Retina 双主题中英文截图验证通过。
 
 #### R16a 项目变更通知
 

@@ -12,6 +12,7 @@ mod directory;
 mod git_mirror;
 mod leader;
 mod rows;
+mod run_records;
 mod scoped;
 mod sql;
 

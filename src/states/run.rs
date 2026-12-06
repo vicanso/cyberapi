@@ -5,11 +5,14 @@
 
 use super::WorkspaceState;
 use super::api::remember_typed;
+use cyberapi_core::assertions::Assertion;
 use cyberapi_core::model::HttpMethod;
-use cyberapi_core::run::{self as rules, Case, DataError, RunOptions};
+use cyberapi_core::run::{self as rules, Case, DataError, Place, RunOptions};
+use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord, RunTrigger, StepInput, step_from_result};
+use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::send;
 use cyberapi_core::template::{Answers, Prompt};
-use cyberapi_core::{CollectionId, ItemId};
+use cyberapi_core::{CollectionId, EnvironmentId, ItemId, Timestamp};
 use cyberapi_service::{RunStep, StepResult};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -30,6 +33,24 @@ pub struct Planned {
     pub uri: String,
 }
 
+struct StepSnapshot {
+    api: ItemId,
+    place: Place,
+    method: HttpMethod,
+    uri: String,
+    assertions: Vec<Assertion>,
+}
+
+struct RunSnapshot {
+    started_at: Timestamp,
+    target_name: String,
+    environment_id: Option<EnvironmentId>,
+    environment_name: String,
+    by: String,
+    secrets: SecretValues,
+    steps: Vec<StepSnapshot>,
+}
+
 pub struct RunState {
     workspace: WeakEntity<WorkspaceState>,
     collection: CollectionId,
@@ -42,6 +63,8 @@ pub struct RunState {
     running: Option<Task<()>>,
     started: Option<Instant>,
     took: Option<Duration>,
+    snapshot: Option<RunSnapshot>,
+    saved_record_id: Option<String>,
 }
 
 impl RunState {
@@ -71,6 +94,8 @@ impl RunState {
             running: None,
             started: None,
             took: None,
+            snapshot: None,
+            saved_record_id: None,
         }
     }
 
@@ -93,6 +118,11 @@ impl RunState {
 
     pub fn running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// A12: id of the persisted [`RunRecord`] once saved after the run ended.
+    pub fn saved_record_id(&self) -> Option<&str> {
+        self.saved_record_id.as_deref()
     }
 
     /// How long the run has taken, or took.
@@ -157,8 +187,11 @@ impl RunState {
                 workspace.with_bodies(
                     ids,
                     Box::new(move |_, cx| {
-                        run.update(cx, |run, cx| {
-                            let _ = run.start(&data, prompts, options, cx);
+                        // Release WorkspaceState before `start` reads it again.
+                        cx.defer(move |cx| {
+                            run.update(cx, |run, cx| {
+                                let _ = run.start(&data, prompts, options, cx);
+                            });
                         });
                     }),
                     cx,
@@ -166,20 +199,69 @@ impl RunState {
             });
             return Ok(());
         }
-        let (sender, steps) = {
+        let (sender, steps, step_snapshots, target_name) = {
             let workspace = workspace.read(cx);
             let data = workspace.tree_data();
-            let steps: Vec<RunStep> = rules::plan(data, self.folder.as_ref())
+            let tree = workspace.tree();
+            let target_name = match &self.folder {
+                Some(folder) => tree
+                    .get(folder)
+                    .map(|node| node.name().to_string())
+                    .unwrap_or_else(|| workspace.collection().name.clone()),
+                None => workspace.collection().name.clone(),
+            };
+            let apis: Vec<_> = rules::plan(data, self.folder.as_ref())
                 .into_iter()
                 .filter_map(|id| data.apis.iter().find(|api| api.id == id))
+                .collect();
+            self.planned = apis
+                .iter()
+                .map(|api| Planned {
+                    api: api.id.clone(),
+                    name: api.name.clone(),
+                    method: api.request.method,
+                    uri: api.request.uri.clone(),
+                })
+                .collect();
+            let step_snapshots: Vec<StepSnapshot> = apis
+                .iter()
+                .map(|api| StepSnapshot {
+                    api: api.id.clone(),
+                    place: rules::place(tree, &api.id),
+                    method: api.request.method,
+                    uri: api.request.uri.clone(),
+                    assertions: api.request.assertions.clone(),
+                })
+                .collect();
+            let steps: Vec<RunStep> = apis
+                .into_iter()
                 .map(|api| RunStep {
                     api: api.id.clone(),
                     request: api.request.clone(),
                     inherited: workspace.inherited(&api.id),
                 })
                 .collect();
-            (workspace.run_sender(cx), steps)
+            (workspace.run_sender(cx), steps, step_snapshots, target_name)
         };
+        let by = cx
+            .try_global::<super::AppStore>()
+            .and_then(|store| store.state().read(cx).me())
+            .map(|me| me.account.name.clone())
+            .unwrap_or_default();
+        self.snapshot = Some(RunSnapshot {
+            started_at: Timestamp::from_unix(jiff::Timestamp::now().as_second()),
+            target_name,
+            environment_id: sender.environment.as_ref().map(|env| env.id.clone()),
+            environment_name: sender
+                .environment
+                .as_ref()
+                .map(|env| env.name.clone())
+                .unwrap_or_default(),
+            by,
+            secrets: sender.secrets.clone(),
+            steps: step_snapshots,
+        });
+        self.saved_record_id = None;
         remember_typed(&self.collection, &prompts, cx);
         self.passes = rows.len().max(1);
         self.results.clear();
@@ -285,7 +367,8 @@ impl RunState {
     }
 
     /// What the run sent is in the histories: the API open shows it.
-    fn ended(&self, cx: &mut Context<Self>) {
+    /// A12: persist a [`RunRecord`] if anything ran.
+    fn ended(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -294,6 +377,63 @@ impl RunState {
             .iter()
             .filter_map(|result| self.planned.get(result.step).map(|planned| planned.api.clone()))
             .collect();
-        workspace.update(cx, |workspace, cx| workspace.ran(&sent, cx));
+        let storage = workspace.update(cx, |workspace, cx| {
+            workspace.ran(&sent, cx);
+            workspace.run_records_storage().clone()
+        });
+        if self.results.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.take() else {
+            return;
+        };
+        let steps = self
+            .results
+            .iter()
+            .filter_map(|result| {
+                let meta = snapshot.steps.get(result.step)?;
+                Some(step_from_result(StepInput {
+                    pass: result.pass,
+                    api: meta.api.clone(),
+                    place: &meta.place,
+                    fallback_method: meta.method,
+                    fallback_uri: &meta.uri,
+                    attempts: result.attempts,
+                    response: &result.response,
+                    outcomes: &result.outcomes,
+                    assertions: &meta.assertions,
+                    secrets: &snapshot.secrets,
+                }))
+            })
+            .collect();
+        let mut record = RunRecord {
+            id: String::new(),
+            collection: self.collection.clone(),
+            folder: self.folder.clone(),
+            target_name: snapshot.target_name,
+            trigger: RunTrigger::Manual { by: snapshot.by },
+            environment_id: snapshot.environment_id,
+            environment_name: snapshot.environment_name,
+            started_at: snapshot.started_at,
+            duration_ms: u64::try_from(self.took.unwrap_or_default().as_millis()).unwrap_or(u64::MAX),
+            passes: u32::try_from(self.passes.max(1)).unwrap_or(u32::MAX),
+            total: 0,
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+            steps,
+        };
+        record.recount();
+        super::run_store(
+            cx,
+            storage.runs().add(record, MANUAL_RUN_LIMIT),
+            |this, result, cx| match result {
+                Ok(kept) => {
+                    this.saved_record_id = Some(kept.id);
+                    cx.notify();
+                }
+                Err(error) => tracing::warn!(%error, "could not save the run record"),
+            },
+        );
     }
 }

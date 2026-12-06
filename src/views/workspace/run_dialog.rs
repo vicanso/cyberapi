@@ -466,9 +466,31 @@ impl Render for RunView {
                             .gap_3()
                             .items_center()
                             .child(action)
-                            .child(div().flex_1().text_sm().text_color(muted).child(summary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(summary),
+                            )
                             .when(!running && count > 0, |row| {
                                 row.child(
+                                    Button::new("run-open-records")
+                                        .outline()
+                                        .xsmall()
+                                        .label(t!("run_records.open").to_string())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let id = this.run.read(cx).saved_record_id().map(str::to_string);
+                                            let workspace = this.workspace.clone();
+                                            window.close_dialog(cx);
+                                            super::run_records_dialog::open_run_records_dialog(
+                                                workspace, id, None, window, cx,
+                                            );
+                                        })),
+                                )
+                                .child(
                                     Button::new("run-export-junit")
                                         .outline()
                                         .xsmall()

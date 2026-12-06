@@ -158,6 +158,19 @@ const MIGRATIONS: &[&[&str]] = &[
         "ALTER TABLE cookies_v2 RENAME TO cookies",
         "CREATE INDEX IF NOT EXISTS cookies_collection ON cookies (collection)",
     ],
+    // 9: run records (A12 / G7): manual runs and scheduled monitor runs per
+    // project, without response bodies.
+    &[
+        "CREATE TABLE IF NOT EXISTS run_records (
+            id TEXT PRIMARY KEY NOT NULL,
+            collection TEXT NOT NULL,
+            monitor_id TEXT,
+            started_at TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            doc TEXT NOT NULL
+        )",
+        "CREATE INDEX IF NOT EXISTS run_records_collection ON run_records (collection)",
+    ],
 ];
 
 /// Migration 7's named environments (#61): also what the repair of the old

@@ -5,8 +5,8 @@
 use crate::rules::{environment_name, known_environment, project_config, required_name};
 use crate::{
     BackupStore, CollectionEdit, CollectionStore, CookieStore, Entity, HistoryStore, Imported, Inserted, NewCollection,
-    NewVariable, PrefStore, ServerCopyStore, Storage, StoreError, StoreFuture, TreeStore, VariableEdit, VariableStore,
-    merge_changes, sort_cookies,
+    NewVariable, PrefStore, RunRecordStore, ServerCopyStore, Storage, StoreError, StoreFuture, TreeStore, VariableEdit,
+    VariableStore, merge_changes, sort_cookies,
 };
 use cyberapi_core::backup::Backup;
 use cyberapi_core::cookie::{Cookie, CookieScope};
@@ -19,6 +19,7 @@ use cyberapi_core::model::{
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::run_record::RunRecord;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ApiHead, ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectOutline};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -59,6 +60,8 @@ struct State {
     secret_values: HashMap<CollectionId, SecretValues>,
     /// Oldest first.
     responses: Vec<HttpResponse>,
+    /// A12: newest first (or append & reverse); stored oldest-first to match responses.
+    run_records: Vec<RunRecord>,
     cookies: Vec<(CookieScope, Cookie)>,
     /// The desktop's copies of server projects.
     copies: Vec<CopyBinding>,
@@ -425,6 +428,7 @@ impl CollectionStore for MemoryStore {
             state.workspaces.remove(&id);
             state.secret_values.remove(&id);
             state.responses.retain(|response| response.collection != id);
+            state.run_records.retain(|record| record.collection != id);
             state.cookies.retain(|(scope, _)| scope.project() != Some(&id));
             state.copies.retain(|binding| binding.collection != id);
             Ok(())
@@ -1067,6 +1071,7 @@ impl BackupStore for MemoryStore {
             state.top_orders = backup.top_orders.into_iter().collect();
             state.project_settings = backup.project_settings.into_iter().collect();
             state.responses.clear();
+            state.run_records.clear();
             Ok(())
         })
     }
@@ -1129,6 +1134,71 @@ impl CookieStore for MemoryStore {
     }
 }
 
+impl RunRecordStore for MemoryStore {
+    fn add(&self, mut record: RunRecord, keep: usize) -> StoreFuture<RunRecord> {
+        self.run(move |state, now| {
+            state.collection(&record.collection)?;
+            record.id = new_id();
+            if record.started_at == Timestamp::default() {
+                record.started_at = now;
+            }
+            record.recount();
+            let kept = record;
+            state.run_records.push(kept.clone());
+            let bucket_monitor = kept.trigger.monitor_id().map(str::to_string);
+            let same_bucket = |other: &RunRecord| {
+                other.collection == kept.collection && other.trigger.monitor_id().map(str::to_string) == bucket_monitor
+            };
+            let count = state.run_records.iter().filter(|other| same_bucket(other)).count();
+            let mut extra = count.saturating_sub(keep.max(1));
+            state.run_records.retain(|other| {
+                if extra > 0 && same_bucket(other) {
+                    extra -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            Ok(kept)
+        })
+    }
+
+    fn summaries(&self, collection: CollectionId, monitor: Option<String>) -> StoreFuture<Vec<RunRecord>> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            Ok(state
+                .run_records
+                .iter()
+                .rev()
+                .filter(|record| {
+                    record.collection == collection
+                        && match &monitor {
+                            Some(id) => record.trigger.monitor_id() == Some(id.as_str()),
+                            None => true,
+                        }
+                })
+                .cloned()
+                .map(RunRecord::summary)
+                .collect())
+        })
+    }
+
+    fn get(&self, collection: CollectionId, id: String) -> StoreFuture<RunRecord> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            state
+                .run_records
+                .iter()
+                .find(|record| record.collection == collection && record.id == id)
+                .cloned()
+                .ok_or(StoreError::NotFound {
+                    what: Entity::RunRecord,
+                    id,
+                })
+        })
+    }
+}
+
 #[cfg(feature = "conformance")]
 impl crate::conformance::Probe for MemoryStore {
     fn rows_of(&self, collection: CollectionId) -> StoreFuture<usize> {
@@ -1159,6 +1229,11 @@ impl crate::conformance::Probe for MemoryStore {
                         .responses
                         .iter()
                         .filter(|response| response.collection == collection)
+                        .count()
+                    + state
+                        .run_records
+                        .iter()
+                        .filter(|record| record.collection == collection)
                         .count()
                     + state
                         .cookies

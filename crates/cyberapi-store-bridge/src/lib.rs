@@ -37,6 +37,7 @@ use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HISTORY_SIZES, HttpResponse, RECENT_LIMIT};
 use cyberapi_core::response::{StreamEnd, StreamInfo};
+use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord};
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ConfigAt, OutlineAt, ProjectChanges, ProjectConfig, ProjectVersion};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
@@ -44,8 +45,8 @@ use cyberapi_core::{AccountId, CollectionId, EnvironmentId, InviteId, ItemId, Mc
 use cyberapi_http::{Exchange, HttpEngine, PreparedRequest, Progress, SendError, SendFuture, Watch};
 use cyberapi_store::{
     AccountEdit, CollectionEdit, CollectionStore, CookieStore, DirectoryStore, HistoryStore, Imported, Inserted,
-    NewCollection, NewVariable, PrefStore, Storage, StoreError, StoreFuture, TreeStore, VariableEdit, VariableStore,
-    VersionStore,
+    NewCollection, NewVariable, PrefStore, RunRecordStore, Storage, StoreError, StoreFuture, TreeStore, VariableEdit,
+    VariableStore, VersionStore,
 };
 use futures::{Stream, StreamExt as _};
 use serde::de::DeserializeOwned;
@@ -123,6 +124,10 @@ pub enum SendReply {
 
 fn history_limit() -> usize {
     HISTORY_LIMIT
+}
+
+fn manual_run_limit() -> usize {
+    MANUAL_RUN_LIMIT
 }
 
 /// One Store trait method and its arguments.
@@ -306,6 +311,21 @@ pub enum Call {
         api: ItemId,
     },
     HistoryClearAll,
+    /// A12: manual run records (and reading monitor run records).
+    RunsAdd {
+        record: Box<RunRecord>,
+        #[serde(default = "manual_run_limit")]
+        keep: usize,
+    },
+    RunsSummaries {
+        collection: CollectionId,
+        #[serde(default)]
+        monitor: Option<String>,
+    },
+    RunsGet {
+        collection: CollectionId,
+        id: String,
+    },
     /// G4.
     VersionsList {
         collection: CollectionId,
@@ -452,6 +472,9 @@ impl Call {
             | Self::HistoryRecent { .. }
             | Self::HistoryClear { .. }
             | Self::HistoryClearAll
+            | Self::RunsAdd { .. }
+            | Self::RunsSummaries { .. }
+            | Self::RunsGet { .. }
             | Self::VersionsList { .. }
             | Self::VersionsGet { .. }
             | Self::VersionsMirrorUnpushed { .. }
@@ -506,13 +529,14 @@ pub async fn dispatch(
             Err(error) => Reply::Err(error),
         }
     }
-    let (collections, tree, variables, prefs, history, cookies) = (
+    let (collections, tree, variables, prefs, history, cookies, runs) = (
         storage.collections(),
         storage.tree(),
         storage.variables(),
         storage.prefs(),
         storage.history(),
         storage.cookies(),
+        storage.runs(),
     );
     match call {
         Call::CollectionsList => reply(collections.list().await),
@@ -603,6 +627,9 @@ pub async fn dispatch(
         Call::HistoryRecent { collection, limit } => reply(history.recent(collection, limit.min(RECENT_LIMIT)).await),
         Call::HistoryClear { collection, api } => reply(history.clear(collection, api).await),
         Call::HistoryClearAll => reply(history.clear_all().await),
+        Call::RunsAdd { record, keep } => reply(runs.add(*record, keep.clamp(1, MANUAL_RUN_LIMIT)).await),
+        Call::RunsSummaries { collection, monitor } => reply(runs.summaries(collection, monitor).await),
+        Call::RunsGet { collection, id } => reply(runs.get(collection, id).await),
         Call::CookiesList => reply(cookies.list(CookieScope::Shared).await),
         Call::CookiesListProject { collection } => reply(cookies.list(CookieScope::Project(collection)).await),
         Call::CookiesPut { scope, cookies: put } => reply(cookies.put(scope, put).await),
@@ -1036,6 +1063,23 @@ impl HistoryStore for BridgeStore {
     }
 }
 
+impl RunRecordStore for BridgeStore {
+    fn add(&self, record: RunRecord, keep: usize) -> StoreFuture<RunRecord> {
+        self.call(Call::RunsAdd {
+            record: Box::new(record),
+            keep,
+        })
+    }
+
+    fn summaries(&self, collection: CollectionId, monitor: Option<String>) -> StoreFuture<Vec<RunRecord>> {
+        self.call(Call::RunsSummaries { collection, monitor })
+    }
+
+    fn get(&self, collection: CollectionId, id: String) -> StoreFuture<RunRecord> {
+        self.call(Call::RunsGet { collection, id })
+    }
+}
+
 impl VersionStore for BridgeStore {
     fn versions(&self, collection: CollectionId) -> StoreFuture<Vec<ProjectVersion>> {
         self.call(Call::VersionsList { collection })
@@ -1332,6 +1376,26 @@ mod tests {
             serde_json::from_str::<Call>(&json).expect("round-trip"),
             mirror_unpushed
         );
+
+        let run_add = Call::RunsAdd {
+            record: Box::new(RunRecord {
+                collection: "01JPROJ".into(),
+                target_name: "All".into(),
+                ..Default::default()
+            }),
+            keep: MANUAL_RUN_LIMIT,
+        };
+        assert!(!run_add.changes_project());
+        let json = serde_json::to_string(&run_add).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), run_add);
+
+        let run_get = Call::RunsGet {
+            collection: "01JPROJ".into(),
+            id: "01JRUN".into(),
+        };
+        assert!(!run_get.changes_project());
+        let json = serde_json::to_string(&run_get).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), run_get);
     }
 
     /// A bridge answering a watched send with these lines, then — when

@@ -101,6 +101,8 @@ pub enum Entity {
     McpToken,
     /// One of an API's responses (PERF-9).
     Response,
+    /// A12: a recorded manual or monitor run.
+    RunRecord,
 }
 
 /// Why a change to accounts or teams was refused.

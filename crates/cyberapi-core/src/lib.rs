@@ -49,6 +49,7 @@ pub mod proxy;
 pub mod redirect;
 pub mod response;
 pub mod run;
+pub mod run_record;
 pub mod schema_docs;
 pub mod search;
 pub mod secrets;

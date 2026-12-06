@@ -1149,14 +1149,23 @@ fn project_more_menu(
                 }),
         )
     });
-    // A3, D4: anyone sends, so anyone runs and has a history.
-    let (for_recent, for_run) = (state.clone(), state.clone());
+    // A3, A12, D4: anyone sends, so anyone runs, sees run records, and has a history.
+    let (for_recent, for_run, for_records) = (state.clone(), state.clone(), state.clone());
     let menu = menu.item(
         PopupMenuItem::new(t!("run.project").to_string())
             .icon(Icons::Play)
             .on_click(move |_, window, cx| {
                 if let Some(state) = for_run.upgrade() {
                     super::run_dialog::open_run_dialog(state, None, window, cx);
+                }
+            }),
+    );
+    let menu = menu.item(
+        PopupMenuItem::new(t!("run_records.open").to_string())
+            .icon(Icons::ListTree)
+            .on_click(move |_, window, cx| {
+                if let Some(state) = for_records.upgrade() {
+                    super::run_records_dialog::open_run_records_dialog(state, None, None, window, cx);
                 }
             }),
     );

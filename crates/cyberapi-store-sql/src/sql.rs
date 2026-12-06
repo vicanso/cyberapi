@@ -475,10 +475,29 @@ pub const GIT_MIRROR_PROJECT_UPSERT: Pair = Pair {
 };
 pub const GIT_MIRROR_PROJECT_DELETE: &str = "DELETE FROM git_mirror_projects WHERE collection = $1";
 
+// ---- A12 / G7: run records -------------------------------------------------------
+
+pub const RUN_RECORD_INSERT: &str = "INSERT INTO run_records \
+    (id, collection, account, monitor_id, started_at, summary, doc) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+pub const RUN_RECORD_MANUAL_OLDEST_KEPT: &str = "SELECT seq FROM run_records \
+    WHERE collection = $1 AND account = $2 AND monitor_id IS NULL ORDER BY seq DESC LIMIT 1 OFFSET $3";
+pub const RUN_RECORDS_MANUAL_TRIM: &str =
+    "DELETE FROM run_records WHERE collection = $1 AND account = $2 AND monitor_id IS NULL AND seq < $3";
+pub const RUN_RECORD_MONITOR_OLDEST_KEPT: &str = "SELECT seq FROM run_records \
+    WHERE collection = $1 AND monitor_id = $2 ORDER BY seq DESC LIMIT 1 OFFSET $3";
+pub const RUN_RECORDS_MONITOR_TRIM: &str =
+    "DELETE FROM run_records WHERE collection = $1 AND monitor_id = $2 AND seq < $3";
+pub const RUN_RECORDS_SUMMARIES_OF: &str = "SELECT summary FROM run_records \
+    WHERE collection = $1 AND (monitor_id IS NOT NULL OR account = $2) ORDER BY seq DESC";
+pub const RUN_RECORDS_MONITOR_SUMMARIES_OF: &str =
+    "SELECT summary FROM run_records WHERE collection = $1 AND monitor_id = $2 ORDER BY seq DESC";
+pub const RUN_RECORD_GET: &str = "SELECT doc FROM run_records \
+    WHERE collection = $1 AND id = $2 AND (monitor_id IS NOT NULL OR account = $3)";
+
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
-pub const PROBE_COUNTS: [&str; 13] = [
+pub const PROBE_COUNTS: [&str; 14] = [
     "SELECT COUNT(*) FROM collections WHERE id = $1",
     "SELECT COUNT(*) FROM folders WHERE collection = $1",
     "SELECT COUNT(*) FROM apis WHERE collection = $1",
@@ -486,6 +505,7 @@ pub const PROBE_COUNTS: [&str; 13] = [
     "SELECT COUNT(*) FROM top_orders WHERE collection = $1",
     "SELECT COUNT(*) FROM collection_grants WHERE collection = $1",
     "SELECT COUNT(*) FROM responses WHERE collection = $1",
+    "SELECT COUNT(*) FROM run_records WHERE collection = $1",
     "SELECT COUNT(*) FROM cookies WHERE collection = $1",
     "SELECT COUNT(*) FROM folder_settings WHERE collection = $1",
     "SELECT COUNT(*) FROM project_settings WHERE collection = $1",
@@ -632,6 +652,14 @@ mod tests {
         GIT_MIRROR_QUEUE_DELETE,
         GIT_MIRROR_QUEUE_MARK_FAILED,
         GIT_MIRROR_PROJECT_DELETE,
+        RUN_RECORD_INSERT,
+        RUN_RECORD_MANUAL_OLDEST_KEPT,
+        RUN_RECORDS_MANUAL_TRIM,
+        RUN_RECORD_MONITOR_OLDEST_KEPT,
+        RUN_RECORDS_MONITOR_TRIM,
+        RUN_RECORDS_SUMMARIES_OF,
+        RUN_RECORDS_MONITOR_SUMMARIES_OF,
+        RUN_RECORD_GET,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {

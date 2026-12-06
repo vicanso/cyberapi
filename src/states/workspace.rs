@@ -1784,6 +1784,13 @@ impl WorkspaceState {
         sender
     }
 
+    /// A12: where this project keeps its run records — the server for server
+    /// projects (including desktop working copies), and the local store for
+    /// local projects.
+    pub fn run_records_storage(&self) -> &cyberapi_store::Storage {
+        self.copy.as_ref().map_or(&self.sender.storage, |copy| &copy.server)
+    }
+
     /// A3: a run sent `apis`: their last answers are new, and those open
     /// read their history again. M2: re-extract session runtime values from the
     /// sent APIs that define extractions.
@@ -6924,6 +6931,7 @@ mod tests {
             backend.clone(),
             backend.clone(),
             backend.clone(),
+            backend.clone(),
             backend,
         );
         let collection = project(&storage).await;
@@ -9632,6 +9640,7 @@ mod tests {
             // The same server, which now says the reader only views it.
             let viewing = Storage::new(
                 Arc::new(Viewing(memory.clone())),
+                Arc::new(memory.clone()),
                 Arc::new(memory.clone()),
                 Arc::new(memory.clone()),
                 Arc::new(memory.clone()),

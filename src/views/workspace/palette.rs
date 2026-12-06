@@ -56,6 +56,7 @@ enum Command {
     Import,
     SyncSource,
     Run,
+    RunRecords,
     LoadTest,
     Recent,
     Variables,
@@ -74,6 +75,7 @@ impl Command {
             Self::Import => t!("import.title"),
             Self::SyncSource => t!("source.open"),
             Self::Run => t!("run.project"),
+            Self::RunRecords => t!("run_records.open"),
             Self::LoadTest => t!("load.menu"),
             Self::Recent => t!("recent.open"),
             Self::Variables => t!("palette.variables"),
@@ -93,6 +95,7 @@ impl Command {
             Self::Import => Icons::Import,
             Self::SyncSource => Icons::RefreshCw,
             Self::Run => Icons::Play,
+            Self::RunRecords => Icons::ListTree,
             Self::LoadTest => Icons::Gauge,
             Self::Recent => Icons::Clock,
             Self::Variables => Icons::Globe,
@@ -207,7 +210,13 @@ impl PaletteView {
             if crate::this_build::load_tests() && workspace.read(cx).opened().is_some() {
                 commands.push(Command::LoadTest);
             }
-            commands.extend([Command::Run, Command::Recent, Command::Variables, Command::Projects]);
+            commands.extend([
+                Command::Run,
+                Command::RunRecords,
+                Command::Recent,
+                Command::Variables,
+                Command::Projects,
+            ]);
         }
         commands.extend([Command::Settings, Command::Cookies, Command::Shortcuts]);
         commands
@@ -318,6 +327,9 @@ impl PaletteView {
                 (Command::Import, Some(weak), _) => open_import_dialog(weak, None, window, cx),
                 (Command::SyncSource, _, Some(state)) => super::source_dialog::open_source_dialog(state, window, cx),
                 (Command::Run, _, Some(state)) => open_run_dialog(state, None, window, cx),
+                (Command::RunRecords, _, Some(state)) => {
+                    super::run_records_dialog::open_run_records_dialog(state, None, None, window, cx)
+                }
                 (Command::LoadTest, _, Some(state)) => {
                     let target = {
                         let workspace = state.read(cx);

@@ -21,6 +21,7 @@ use cyberapi_core::model::{
 use cyberapi_core::oauth::{KeptToken, KeptTokens};
 use cyberapi_core::prefs::{AppPrefs, HttpVersion, RequestSettings, ThemeMode, Timeouts, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HttpResponse, HttpStats};
+use cyberapi_core::run_record::{CheckKind, CheckRecord, RunRecord, RunStepRecord, RunTrigger, StepStatus};
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ProjectChanges, ProjectConfig, ProjectOp};
 use cyberapi_core::tree::{Placement, Tree, TreeData, TreeError};
@@ -65,6 +66,8 @@ pub async fn run(storage: &Storage, probe: &dyn Probe) {
     history_keeps_as_many_as_asked(storage).await;
     recent_history_is_the_projects_newest(storage).await;
     history_lists_without_bodies(storage).await;
+    run_records_keep_the_newest(storage, probe).await;
+    run_records_summarize_without_steps(storage).await;
     cookies_are_kept_by_key(storage).await;
     imports_get_new_ids_at_the_end(storage).await;
     the_readers_state_clears(storage).await;
@@ -257,6 +260,8 @@ async fn unknown_collections_are_not_found(storage: &Storage) {
         Entity::Collection,
     );
     not_found(storage.prefs().workspace(missing()).await, Entity::Collection);
+    not_found(storage.runs().summaries(missing(), None).await, Entity::Collection);
+    not_found(storage.runs().get(missing(), MISSING.into()).await, Entity::Collection);
 }
 
 async fn deleting_a_collection_takes_its_content(storage: &Storage, probe: &dyn Probe) {
@@ -305,6 +310,11 @@ async fn deleting_a_collection_takes_its_content(storage: &Storage, probe: &dyn 
         .add(response(&doomed, &login.item.id, 0), HISTORY_LIMIT)
         .await
         .expect("add a response");
+    storage
+        .runs()
+        .add(sample_run_record(&doomed.id, &login.item.id, 0), 20)
+        .await
+        .expect("add a run record");
     let tree = storage.tree();
     let none = || FolderSettings {
         auth: Auth::None,
@@ -402,6 +412,10 @@ async fn deleting_a_collection_takes_its_content(storage: &Storage, probe: &dyn 
         .expect("clear kept project cookie");
     not_found(
         storage.history().list(doomed.id.clone(), login.item.id.clone()).await,
+        Entity::Collection,
+    );
+    not_found(
+        storage.runs().summaries(doomed.id.clone(), None).await,
         Entity::Collection,
     );
     let listed = storage.collections().list().await.expect("list");
@@ -1871,6 +1885,133 @@ async fn history_is_only_of_the_projects_apis(storage: &Storage) {
             .expect("list")
             .is_empty()
     );
+}
+
+fn sample_run_record(collection: &CollectionId, api: &ItemId, n: u32) -> RunRecord {
+    RunRecord {
+        collection: collection.clone(),
+        target_name: format!("Suite {n}"),
+        trigger: RunTrigger::Manual { by: String::new() },
+        environment_name: "staging".into(),
+        duration_ms: 42 + u64::from(n),
+        passes: 1,
+        total: 1,
+        passed: 1,
+        failed: 0,
+        skipped: 0,
+        steps: vec![RunStepRecord {
+            pass: 0,
+            api: api.clone(),
+            name: format!("step-{n}"),
+            folders: "v1".into(),
+            method: HttpMethod::Get,
+            path: format!("/items/{n}"),
+            status: Some(200),
+            duration_ms: 42 + u64::from(n),
+            attempts: 1,
+            outcome: StepStatus::Passed,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// A12: manual run records keep the newest `keep`, isolate projects, and do not advance project revision.
+async fn run_records_keep_the_newest(storage: &Storage, probe: &dyn Probe) {
+    let collection = new_collection(storage, "run records").await;
+    let elsewhere = new_collection(storage, "run records elsewhere").await;
+    let login = api(storage, &collection, None, "login").await;
+    let theirs = api(storage, &elsewhere, None, "theirs").await;
+    let runs = storage.runs();
+    let before = storage.collections().get(collection.id.clone()).await.expect("get");
+
+    let mut added = Vec::new();
+    for n in 0..5u32 {
+        let kept = runs
+            .add(sample_run_record(&collection.id, &login.item.id, n), 3)
+            .await
+            .expect("add run");
+        assert!(!kept.id.is_empty(), "the store gives an id");
+        assert_eq!(kept.collection, collection.id);
+        assert_eq!(kept.steps.len(), 1);
+        added.push(kept);
+    }
+    runs.add(sample_run_record(&elsewhere.id, &theirs.item.id, 99), 3)
+        .await
+        .expect("add other run");
+
+    let listed = runs.summaries(collection.id.clone(), None).await.expect("summaries");
+    assert_eq!(listed.len(), 3, "trimmed to newest 3");
+    let expected: Vec<RunRecord> = added.iter().rev().take(3).cloned().map(RunRecord::summary).collect();
+    assert_eq!(listed, expected, "newest first without steps");
+
+    let after = storage.collections().get(collection.id.clone()).await.expect("get");
+    assert_eq!(
+        (after.revision, after.updated_at),
+        (before.revision, before.updated_at),
+        "saving a run record does not touch project revision"
+    );
+
+    let before_rows = probe.rows_of(collection.id.clone()).await.expect("probe");
+    runs.add(sample_run_record(&collection.id, &login.item.id, 5), 3)
+        .await
+        .expect("add trimmed");
+    assert_eq!(
+        probe.rows_of(collection.id.clone()).await.expect("probe"),
+        before_rows,
+        "retention keeps row count bounded at 3"
+    );
+}
+
+/// A12: summaries omit steps; get returns full step details and enforces project ownership.
+async fn run_records_summarize_without_steps(storage: &Storage) {
+    let collection = new_collection(storage, "run details").await;
+    let elsewhere = new_collection(storage, "run details elsewhere").await;
+    let login = api(storage, &collection, None, "login").await;
+    let theirs = api(storage, &elsewhere, None, "theirs").await;
+    let runs = storage.runs();
+
+    let mut input = sample_run_record(&collection.id, &login.item.id, 1);
+    input.steps.push(RunStepRecord {
+        pass: 0,
+        api: login.item.id.clone(),
+        name: "verify".into(),
+        folders: String::new(),
+        method: HttpMethod::Post,
+        path: "/verify".into(),
+        status: Some(500),
+        duration_ms: 15,
+        attempts: 2,
+        outcome: StepStatus::Failed,
+        checks: vec![CheckRecord {
+            kind: CheckKind::Assertion,
+            label: "status equals 200".into(),
+            passed: false,
+            actual: Some("500".into()),
+            error: None,
+        }],
+        ..Default::default()
+    });
+    let kept = runs.add(input, 20).await.expect("add");
+    assert_eq!((kept.total, kept.passed, kept.failed), (2, 1, 1));
+
+    let other_kept = runs
+        .add(sample_run_record(&elsewhere.id, &theirs.item.id, 2), 20)
+        .await
+        .expect("add other");
+
+    let listed = runs.summaries(collection.id.clone(), None).await.expect("summaries");
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].steps.is_empty(), "summaries omit steps");
+    assert_eq!((listed[0].total, listed[0].passed, listed[0].failed), (2, 1, 1));
+
+    let full = runs.get(collection.id.clone(), kept.id.clone()).await.expect("get");
+    assert_eq!(full, kept);
+    assert_eq!(full.steps.len(), 2);
+
+    not_found(runs.get(collection.id.clone(), other_kept.id).await, Entity::RunRecord);
+    not_found(runs.get(collection.id.clone(), MISSING.into()).await, Entity::RunRecord);
+    not_found(runs.get(CollectionId::new(MISSING), kept.id).await, Entity::Collection);
 }
 
 fn cookie(name: &str, value: &str, domain: &str, path: &str) -> Cookie {

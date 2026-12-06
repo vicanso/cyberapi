@@ -55,6 +55,7 @@ A row can require the answer to match one example kept on the API: the status an
 - Under the assertions, **Extract** takes a value from the answer (a JSONPath, a header, the status) into a per-project session runtime layer so subsequent manual sends or requests later in a run can read it as `{{value(name)}}`, `{{name}}`, or an address's `{{name}}`. Log in once (manually or in a run), then send the token.
 - Session extracted values live in memory and are recomputed from each API's latest response when the project reopens; nothing is written into environments, the project, or sync. If another API references a variable that can only come from an extraction and has no value yet, a prompt below the address bar lets you send that producer API in one click. What was sent is kept in each API's history, as any send is.
 - In an environment marked as production, the run asks once before it starts.
+- Manual runs save into **Run records…** (newest 20 per account/project; local projects keep them in the local database, server projects keep them on the server) without storing response bodies, with secret values masked and failure actuals truncated to 1 KB. Open **Run records…** from the finished runner dialog, the project menu, or the command palette (`⌘/Ctrl-K`) to inspect assertion failures, export JUnit XML / HTML reports, or click **Compare with previous** to list newly failed, newly passed, and notably slower/faster APIs. `cyberapi-cli run` stays stateless and does not write run records.
 
 ## The command line
 

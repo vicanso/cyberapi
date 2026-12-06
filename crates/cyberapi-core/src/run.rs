@@ -113,7 +113,7 @@ fn assertion_op(op: crate::assertions::Op) -> &'static str {
     }
 }
 
-fn assertion_problem(problem: &Problem) -> String {
+pub(crate) fn assertion_problem(problem: &Problem) -> String {
     match problem {
         Problem::NoResponse => "no answer to check".into(),
         Problem::NotJson => "the body is no JSON".into(),
@@ -124,6 +124,25 @@ fn assertion_problem(problem: &Problem) -> String {
         Problem::NoTarget => "it names no header or path".into(),
         Problem::Schema(why) => format!("the schema does not read: {why}"),
         Problem::NoExample => "that example is not on the API".into(),
+    }
+}
+
+/// Human-readable description of what an assertion checks.
+pub(crate) fn assertion_label(assertion: &Assertion) -> String {
+    if assertion.subject == Subject::Snapshot {
+        match assertion.expected.trim() {
+            "" => assertion_subject(assertion),
+            paths => format!("{} ignoring {paths}", assertion_subject(assertion)),
+        }
+    } else if assertion.op.takes_value() && assertion.subject != Subject::Schema {
+        format!(
+            "{} {} {}",
+            assertion_subject(assertion),
+            assertion_op(assertion.op),
+            assertion.expected.trim()
+        )
+    } else {
+        format!("{} {}", assertion_subject(assertion), assertion_op(assertion.op))
     }
 }
 
@@ -141,22 +160,7 @@ pub fn details(response: &Result<HttpResponse, String>, outcomes: &Outcomes, ass
             continue;
         };
         // A6: a schema is too long to repeat.
-        let asked = if assertion.subject == Subject::Snapshot {
-            match assertion.expected.trim() {
-                "" => assertion_subject(assertion),
-                paths => format!("{} ignoring {paths}", assertion_subject(assertion)),
-            }
-        } else {
-            match assertion.op.takes_value() && assertion.subject != Subject::Schema {
-                true => format!(
-                    "{} {} {}",
-                    assertion_subject(assertion),
-                    assertion_op(assertion.op),
-                    assertion.expected.trim()
-                ),
-                false => format!("{} {}", assertion_subject(assertion), assertion_op(assertion.op)),
-            }
-        };
+        let asked = assertion_label(assertion);
         match outcome {
             Ok(Checked { passed: true, .. }) => {}
             Ok(Checked { actual, .. }) => lines.push(match actual {

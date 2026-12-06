@@ -1400,3 +1400,146 @@ async fn postgres_versions() {
 async fn mysql_versions() {
     versions("CYBERAPI_TEST_MYSQL").await;
 }
+
+/// A12: manual run records belong to their caller, monitor runs belong to the
+/// project (visible to viewers), and outsiders get NotFound.
+async fn run_records_visibility(variable: &str) {
+    use cyberapi_core::model::HttpMethod;
+    use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord, RunStepRecord, RunTrigger, StepStatus};
+    use cyberapi_core::{ItemId, Timestamp};
+
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let store = SqlStore::connect(&url).await.expect("connect");
+    let (ann_id, bob_id, eve_id) = (
+        account(&store, "ann").await,
+        account(&store, "bob").await,
+        account(&store, "eve").await,
+    );
+    let ann = store.scoped(ann_id.clone());
+    let bob = store.scoped(bob_id.clone());
+    let eve = store.scoped(eve_id);
+
+    let project = ann
+        .collections()
+        .create(NewCollection {
+            name: "runs-vis".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("a project");
+    store
+        .set_grant(&project.id, &Grantee::Account(bob_id), Some(CollectionRole::Viewer))
+        .await
+        .expect("bob views it");
+
+    let step = RunStepRecord {
+        pass: 0,
+        api: ItemId::new("api-1"),
+        name: "ping".into(),
+        folders: String::new(),
+        method: HttpMethod::Get,
+        path: "/ping".into(),
+        status: Some(200),
+        duration_ms: 15,
+        attempts: 1,
+        outcome: StepStatus::Passed,
+        ..Default::default()
+    };
+
+    // Ann adds a manual run (even trying to spoof Monitor trigger gets normalized to Manual { by: ann_name }).
+    let manual = ann
+        .runs()
+        .add(
+            RunRecord {
+                collection: project.id.clone(),
+                target_name: "All".into(),
+                trigger: RunTrigger::Monitor {
+                    id: "spoof".into(),
+                    name: "spoof".into(),
+                },
+                started_at: Timestamp::from_unix(1_700_000_100),
+                steps: vec![step.clone()],
+                ..Default::default()
+            },
+            MANUAL_RUN_LIMIT,
+        )
+        .await
+        .expect("ann adds manual run");
+    assert!(matches!(&manual.trigger, RunTrigger::Manual { by } if by.starts_with("ann-")));
+
+    // Monitor run is shared with every project viewer.
+    let monitor_run = store
+        .add_monitor_run(
+            RunRecord {
+                collection: project.id.clone(),
+                target_name: "Smoke".into(),
+                trigger: RunTrigger::Monitor {
+                    id: "mon-1".into(),
+                    name: "Nightly".into(),
+                },
+                started_at: Timestamp::from_unix(1_700_000_200),
+                steps: vec![step],
+                ..Default::default()
+            },
+            5,
+        )
+        .await
+        .expect("monitor run");
+
+    let ann_runs = ann
+        .runs()
+        .summaries(project.id.clone(), None)
+        .await
+        .expect("ann summaries");
+    assert_eq!(ann_runs.len(), 2, "ann sees both her manual run and the monitor run");
+
+    let bob_runs = bob
+        .runs()
+        .summaries(project.id.clone(), None)
+        .await
+        .expect("bob summaries");
+    assert_eq!(bob_runs.len(), 1, "bob only sees the monitor run");
+    assert_eq!(bob_runs[0].id, monitor_run.id);
+    assert_eq!(
+        bob.runs()
+            .get(project.id.clone(), monitor_run.id.clone())
+            .await
+            .expect("bob reads monitor run"),
+        monitor_run
+    );
+    not_found(
+        bob.runs().get(project.id.clone(), manual.id.clone()).await,
+        Entity::RunRecord,
+    );
+
+    not_found(eve.runs().summaries(project.id.clone(), None).await, Entity::Collection);
+    not_found(
+        eve.runs().get(project.id.clone(), monitor_run.id).await,
+        Entity::Collection,
+    );
+    not_found(
+        eve.runs()
+            .add(
+                RunRecord {
+                    collection: project.id,
+                    ..Default::default()
+                },
+                MANUAL_RUN_LIMIT,
+            )
+            .await,
+        Entity::Collection,
+    );
+}
+
+#[tokio::test]
+async fn postgres_run_records_visibility() {
+    run_records_visibility("CYBERAPI_TEST_POSTGRES").await;
+}
+
+#[tokio::test]
+async fn mysql_run_records_visibility() {
+    run_records_visibility("CYBERAPI_TEST_MYSQL").await;
+}

@@ -8,6 +8,7 @@
 
 mod legacy;
 mod rows;
+mod run_records;
 mod schema;
 
 pub use legacy::{LegacyCopy, TAURI_IDENTIFIER, copy_legacy_data, tauri_data_dir};
@@ -70,7 +71,7 @@ pub struct TursoStore {
     worker: Arc<Worker>,
 }
 
-struct Worker {
+pub(crate) struct Worker {
     inner: Option<Arc<Inner>>,
     jobs: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<()>>,
@@ -91,10 +92,10 @@ impl Drop for Worker {
     }
 }
 
-struct Inner {
+pub(crate) struct Inner {
     // Held for the connection's sake: it is the file the connection is to.
     _database: turso::Database,
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
     clock: Clock,
     cipher: Option<Arc<dyn ValueCipher>>,
 }
@@ -233,7 +234,7 @@ impl TursoStore {
     }
 
     /// Runs `work` with the connection to itself and "now", as a store future.
-    fn run<T, F>(&self, work: impl FnOnce(Arc<Inner>, Timestamp) -> F + Send + 'static) -> StoreFuture<T>
+    pub(crate) fn run<T, F>(&self, work: impl FnOnce(Arc<Inner>, Timestamp) -> F + Send + 'static) -> StoreFuture<T>
     where
         F: Future<Output = Result<T, StoreError>> + Send + 'static,
         T: Send + 'static,
@@ -261,7 +262,7 @@ impl TursoStore {
     }
 }
 
-async fn query_all<T>(
+pub(crate) async fn query_all<T>(
     conn: &Connection,
     sql: &str,
     params: impl IntoParams,
@@ -275,7 +276,7 @@ async fn query_all<T>(
     Ok(found)
 }
 
-async fn query_one<T>(
+pub(crate) async fn query_one<T>(
     conn: &Connection,
     sql: &str,
     params: impl IntoParams,
@@ -285,7 +286,7 @@ async fn query_one<T>(
     Ok(rows.next().await.map_err(backend)?.map(|row| map(&row)))
 }
 
-async fn execute(conn: &Connection, sql: &str, params: impl IntoParams) -> Result<u64, StoreError> {
+pub(crate) async fn execute(conn: &Connection, sql: &str, params: impl IntoParams) -> Result<u64, StoreError> {
     conn.execute(sql, params).await.map_err(backend)
 }
 
@@ -300,7 +301,7 @@ async fn get_collection(conn: &Connection, id: &CollectionId) -> Result<Collecti
     .ok_or_else(|| StoreError::not_found(Entity::Collection, id))
 }
 
-async fn require_collection(conn: &Connection, id: &CollectionId) -> Result<(), StoreError> {
+pub(crate) async fn require_collection(conn: &Connection, id: &CollectionId) -> Result<(), StoreError> {
     get_collection(conn, id).await.map(|_| ())
 }
 
@@ -643,7 +644,7 @@ async fn write_doc(conn: &Connection, scope: &str, doc: &impl serde::Serialize) 
     .map(|_| ())
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     Ulid::generate().to_string()
 }
 
@@ -916,6 +917,7 @@ impl CollectionStore for TursoStore {
                 "DELETE FROM variables WHERE collection = ?1",
                 "DELETE FROM top_orders WHERE collection = ?1",
                 "DELETE FROM responses WHERE collection = ?1",
+                "DELETE FROM run_records WHERE collection = ?1",
                 "DELETE FROM cookies WHERE collection = ?1",
                 "DELETE FROM server_copies WHERE collection = ?1",
                 "DELETE FROM api_collections WHERE id = ?1",
@@ -2062,6 +2064,7 @@ impl BackupStore for TursoStore {
                 "variables",
                 "top_orders",
                 "responses",
+                "run_records",
             ] {
                 execute(&tx, &format!("DELETE FROM {table}"), ()).await?;
             }
@@ -2283,6 +2286,7 @@ impl cyberapi_store::conformance::Probe for TursoStore {
                     id.to_string(),
                 ),
                 ("SELECT count(*) FROM responses WHERE collection = ?1", id.to_string()),
+                ("SELECT count(*) FROM run_records WHERE collection = ?1", id.to_string()),
                 ("SELECT count(*) FROM cookies WHERE collection = ?1", id.to_string()),
                 (
                     "SELECT count(*) FROM prefs WHERE scope = ?1",
