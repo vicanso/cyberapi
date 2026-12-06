@@ -450,6 +450,66 @@ pub fn needs(request: &HttpRequest, variables: &[Variable], inherited: &Inherite
     needs
 }
 
+/// Collects variable names referenced by `request` (leading URI `{{ENV}}`,
+/// path params `:p`/`{p}`, `{{value(name)}}` chains, and bare `{{name}}` across
+/// URI, query, headers, body, path param values, global/inherited headers, and
+/// effective auth), paired with whether the reference is environment-only.
+pub fn referenced_variables(
+    request: &HttpRequest,
+    variables: &[Variable],
+    inherited: &Inherited,
+) -> Vec<(String, bool)> {
+    let mut refs: Vec<(String, bool)> = Vec::new();
+    let push_ref = |refs: &mut Vec<(String, bool)>, name: &str, env_only: bool| {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(existing) = refs.iter_mut().find(|(seen, _)| seen == name) {
+            if !env_only {
+                existing.1 = false;
+            }
+        } else {
+            refs.push((name.to_string(), env_only));
+        }
+    };
+
+    if let (Some(name), _) = split_env_prefix(request.uri.trim()) {
+        push_ref(&mut refs, name, true);
+    }
+    for name in path_param_names(&request.uri) {
+        push_ref(&mut refs, &name, false);
+    }
+    for text in templated_texts(request, variables, inherited) {
+        let mut rest = text.as_ref();
+        while let Some(start) = rest.find("{{") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.get(1..).and_then(|tail| tail.find("}}")).map(|at| at + 1) else {
+                break;
+            };
+            let inner = &after[..end];
+            let whole = &rest[start..start + 2 + end + 2];
+            if let Some(expr) = template::parse_inner(whole, inner) {
+                if expr.chain.last().map(String::as_str) == Some("value")
+                    && let Some(param) = expr.params.first()
+                {
+                    push_ref(&mut refs, param, false);
+                }
+            } else {
+                let trimmed = inner.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with('$')
+                    && !trimmed.contains(['(', ')', '.', ' ', '\t', '\r', '\n', '{', '}'])
+                {
+                    push_ref(&mut refs, trimmed, false);
+                }
+            }
+            rest = &rest[start + 2 + end + 2..];
+        }
+    }
+    refs
+}
+
 /// R7: finds variables referenced by `request` (leading URI `{{ENV}}`,
 /// path params `:p`/`{p}`, `{{value(name)}}` including chains like
 /// `{{b64.value(name)}}`, and bare `{{name}}` across URI, query, headers,
@@ -510,54 +570,7 @@ pub fn missing_extractions(
         })
     };
 
-    let mut refs: Vec<(String, bool)> = Vec::new();
-    let push_ref = |refs: &mut Vec<(String, bool)>, name: &str, env_only: bool| {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        if let Some(existing) = refs.iter_mut().find(|(seen, _)| seen == name) {
-            if !env_only {
-                existing.1 = false;
-            }
-        } else {
-            refs.push((name.to_string(), env_only));
-        }
-    };
-
-    if let (Some(name), _) = split_env_prefix(request.uri.trim()) {
-        push_ref(&mut refs, name, true);
-    }
-    for name in path_param_names(&request.uri) {
-        push_ref(&mut refs, &name, false);
-    }
-    for text in templated_texts(request, variables, inherited) {
-        let mut rest = text.as_ref();
-        while let Some(start) = rest.find("{{") {
-            let after = &rest[start + 2..];
-            let Some(end) = after.get(1..).and_then(|tail| tail.find("}}")).map(|at| at + 1) else {
-                break;
-            };
-            let inner = &after[..end];
-            let whole = &rest[start..start + 2 + end + 2];
-            if let Some(expr) = template::parse_inner(whole, inner) {
-                if expr.chain.last().map(String::as_str) == Some("value")
-                    && let Some(param) = expr.params.first()
-                {
-                    push_ref(&mut refs, param, false);
-                }
-            } else {
-                let trimmed = inner.trim();
-                if !trimmed.is_empty()
-                    && !trimmed.starts_with('$')
-                    && !trimmed.contains(['(', ')', '.', ' ', '\t', '\r', '\n', '{', '}'])
-                {
-                    push_ref(&mut refs, trimmed, false);
-                }
-            }
-            rest = &rest[start + 2 + end + 2..];
-        }
-    }
+    let refs: Vec<(String, bool)> = referenced_variables(request, variables, inherited);
 
     let mut out: Vec<crate::assertions::MissingExtraction> = Vec::new();
     for (name, env_only) in refs {

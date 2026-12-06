@@ -11,6 +11,8 @@
 mod directory;
 mod git_mirror;
 mod leader;
+mod monitor_crypto;
+mod monitors;
 mod rows;
 mod run_records;
 mod scoped;
@@ -19,6 +21,8 @@ mod sql;
 pub use directory::Passwords;
 pub use git_mirror::{CompletedMirrorJob, GitMirrorJob};
 pub use leader::{LeaderGuard, LeaderKey};
+pub use monitor_crypto::parse_monitor_key;
+pub use monitors::{ClaimedMonitor, MonitorRow, MonitorRunner};
 pub use sql::Dialect;
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
@@ -162,6 +166,7 @@ pub struct SqlStore {
     dialect: Dialect,
     passwords: Arc<dyn Passwords>,
     git_mirror: Option<Arc<git_mirror::GitMirrorState>>,
+    monitors: monitors::MonitorConfigState,
 }
 
 impl SqlStore {
@@ -190,6 +195,7 @@ impl SqlStore {
             dialect,
             passwords: Arc::new(NoPasswords),
             git_mirror: None,
+            monitors: monitors::MonitorConfigState::default(),
         };
         store.migrate().await?;
         Ok(store)

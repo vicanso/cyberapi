@@ -6,9 +6,82 @@ mod dir;
 pub use dir::{pick_zip_bytes, picks_directories, read_dir_yaml, write_dir_export};
 
 use crate::states::Installer;
-use cyberapi_core::ItemId;
 use cyberapi_core::template::FileReader;
+use cyberapi_core::{CollectionId, ItemId};
 use std::sync::Arc;
+#[cfg(target_family = "wasm")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Deep link parsed from the browser URL hash (G7 monitor run / R16a version).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeepLink {
+    RunRecord {
+        collection: CollectionId,
+        monitor: Option<String>,
+        run: Option<String>,
+    },
+    Version {
+        collection: CollectionId,
+        version: Option<String>,
+    },
+}
+
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) fn parse_deep_link_hash(hash: &str) -> Option<DeepLink> {
+    let query = hash.trim().trim_start_matches('#');
+    if query.is_empty() {
+        return None;
+    }
+    let mut project: Option<String> = None;
+    let mut monitor: Option<String> = None;
+    let mut run: Option<String> = None;
+    let mut version: Option<String> = None;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        if v.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "project" => project = Some(v.to_string()),
+            "monitor" => monitor = Some(v.to_string()),
+            "run" => run = Some(v.to_string()),
+            "version" => version = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    let collection = CollectionId::new(project?);
+    if run.is_some() || monitor.is_some() {
+        return Some(DeepLink::RunRecord {
+            collection,
+            monitor,
+            run,
+        });
+    }
+    version.map(|v| DeepLink::Version {
+        collection,
+        version: Some(v),
+    })
+}
+
+#[cfg(target_family = "wasm")]
+static DEEP_LINK_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Reads and consumes an incoming browser URL hash deep link once per launch.
+#[cfg(not(target_family = "wasm"))]
+pub fn take_deep_link() -> Option<DeepLink> {
+    None
+}
+#[cfg(target_family = "wasm")]
+pub fn take_deep_link() -> Option<DeepLink> {
+    if DEEP_LINK_TAKEN.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    let hash = web_sys::window().and_then(|window| window.location().hash().ok())?;
+    parse_deep_link_hash(&hash)
+}
 
 /// The `User-Agent` requests carry unless they name their own (F5.4).
 #[cfg(not(target_family = "wasm"))]
@@ -1382,5 +1455,25 @@ mod tests {
         assert_eq!(resolve_editor_font_from("JetBrains Mono", &installed), "JetBrains Mono");
         assert_eq!(resolve_editor_font_from(" Fira Code ", &installed), "Fira Code");
         assert_eq!(resolve_editor_font_from("Missing Font", &installed), "JetBrains Mono");
+    }
+
+    #[test]
+    fn deep_link_hash_parses_monitor_run_and_version_links() {
+        assert_eq!(parse_deep_link_hash("#invite=abc123"), None);
+        assert_eq!(
+            parse_deep_link_hash("#project=01PROJ&monitor=01MON&run=01RUN"),
+            Some(DeepLink::RunRecord {
+                collection: CollectionId::new("01PROJ"),
+                monitor: Some("01MON".into()),
+                run: Some("01RUN".into()),
+            })
+        );
+        assert_eq!(
+            parse_deep_link_hash("#project=01PROJ&version=01VER"),
+            Some(DeepLink::Version {
+                collection: CollectionId::new("01PROJ"),
+                version: Some("01VER".into()),
+            })
+        );
     }
 }

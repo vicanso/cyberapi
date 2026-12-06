@@ -322,6 +322,12 @@ fn render_step_row(
             )
         })
         .when(!failures.is_empty(), |row| {
+            let skipped = step.outcome == StepStatus::Skipped;
+            let (bg, line_border, text_color) = if skipped {
+                (muted.opacity(0.08), border, muted)
+            } else {
+                (danger.opacity(0.08), danger, danger)
+            };
             row.child(
                 v_flex()
                     .gap_0p5()
@@ -329,13 +335,13 @@ fn render_step_row(
                     .py_1()
                     .mt_0p5()
                     .rounded_sm()
-                    .bg(danger.opacity(0.08))
+                    .bg(bg)
                     .border_l_2()
-                    .border_color(danger)
+                    .border_color(line_border)
                     .children(
                         failures
                             .into_iter()
-                            .map(|line| div().text_xs().text_color(danger).child(line)),
+                            .map(|line| div().text_xs().text_color(text_color).child(line)),
                     ),
             )
         })
@@ -475,6 +481,7 @@ impl Render for RunRecordsView {
             Some(Ok(list)) => list,
         };
 
+        let filter_active = state.monitor_filter().is_some();
         let today = jiff::ZonedDateTime::now().date();
         let selected_id = state.selected_id().map(str::to_string);
         let rows: Vec<AnyElement> = list
@@ -496,10 +503,38 @@ impl Render for RunRecordsView {
         v_flex()
             .gap_2()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(t!("run_records.hint").to_string()),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t!("run_records.hint").to_string()),
+                    )
+                    .when(filter_active, |bar| {
+                        let entity = self.state.clone();
+                        bar.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(theme.accent)
+                                .text_xs()
+                                .child(t!("run_records.filtered_monitor").to_string()),
+                        )
+                        .child(
+                            Button::new("run-records-show-all")
+                                .outline()
+                                .xsmall()
+                                .label(t!("run_records.show_all").to_string())
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |s, cx| s.clear_monitor_filter(cx));
+                                }),
+                        )
+                    }),
             )
             .child(
                 h_flex()

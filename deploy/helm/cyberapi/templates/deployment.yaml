@@ -18,6 +18,7 @@
 {{- if and $gmToken $gmSsh }}
 {{- fail "bridge.gitMirror cannot set both an HTTP token (token/existingSecret) and sshKeySecret" }}
 {{- end }}
+{{- $monKey := or .Values.bridge.monitors.key .Values.bridge.monitors.existingSecret }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -145,6 +146,22 @@ spec:
             - name: CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR
               value: "/tmp/cyberapi-git-mirror"
             {{- end }}
+            {{- with .Values.bridge.publicUrl }}
+            - name: CYBERAPI_BRIDGE_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if $monKey }}
+            - name: CYBERAPI_BRIDGE_MONITOR_KEY_FILE
+              value: "/var/run/cyberapi-monitor/monitor.key"
+            {{- end }}
+            {{- with .Values.bridge.monitors.minInterval }}
+            - name: CYBERAPI_BRIDGE_MONITOR_MIN_INTERVAL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.bridge.monitors.keepRuns }}
+            - name: CYBERAPI_BRIDGE_MONITOR_KEEP_RUNS
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.bridge.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -168,8 +185,9 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if $gmUrl }}
+          {{- if or $gmUrl $monKey }}
           volumeMounts:
+            {{- if $gmUrl }}
             - name: git-mirror-tmp
               mountPath: /tmp
             {{- if $gmSsh }}
@@ -184,9 +202,17 @@ spec:
               subPath: {{ .Values.bridge.gitMirror.sshKnownHostsKey }}
               readOnly: true
             {{- end }}
+            {{- end }}
+            {{- if $monKey }}
+            - name: monitor-key
+              mountPath: /var/run/cyberapi-monitor/monitor.key
+              subPath: {{ ternary .Values.bridge.monitors.existingSecretKey "monitor-key" (not (empty .Values.bridge.monitors.existingSecret)) }}
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if $gmUrl }}
+      {{- if or $gmUrl $monKey }}
       volumes:
+        {{- if $gmUrl }}
         - name: git-mirror-tmp
           emptyDir: {}
         {{- if $gmSsh }}
@@ -199,6 +225,13 @@ spec:
         - name: git-mirror-known-hosts
           configMap:
             name: {{ $gmKnownHosts }}
+        {{- end }}
+        {{- end }}
+        {{- if $monKey }}
+        - name: monitor-key
+          secret:
+            secretName: {{ .Values.bridge.monitors.existingSecret | default (include "cyberapi.secretName" .) }}
+            defaultMode: 0400
         {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}

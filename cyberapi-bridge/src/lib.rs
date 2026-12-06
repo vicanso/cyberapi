@@ -42,11 +42,14 @@ mod git_repo;
 mod in_flight;
 mod mcp;
 mod mock;
+mod monitor;
+mod notify;
 mod oidc;
 pub mod static_files;
 mod throttle;
 
 pub use git_mirror::GitMirrorOptions;
+pub use monitor::MonitorOptions;
 
 use auth::{hash_password, hash_token, new_token, session_cookie, signed_in, verify_password};
 use axum::Router;
@@ -122,6 +125,10 @@ struct Inner {
     oidc: Option<oidc::Service>,
     /// G9: one-way server project git mirror worker state, when configured.
     git_mirror: Option<(git_mirror::GitMirrorService, Arc<tokio::sync::Notify>)>,
+    /// G7: external base URL for deep links in monitor / project-change notifications.
+    public_url: Option<String>,
+    /// G7: scheduled monitor runner & scheduler service.
+    monitors: monitor::MonitorService,
 }
 
 impl Bridge {
@@ -137,20 +144,26 @@ impl Bridge {
         base_path: String,
         max_sends: usize,
     ) -> Self {
+        let store = store.with_passwords(Arc::new(auth::Argon2Passwords));
+        let in_flight = Arc::new(InFlight::new(max_sends));
+        let monitors = monitor::MonitorService::new(store.clone(), engine.clone(), in_flight.clone(), None);
+        store.set_monitor_runner(Arc::new(monitors.clone()));
         Self {
             inner: Arc::new(Inner {
-                store: store.with_passwords(Arc::new(auth::Argon2Passwords)),
+                store,
                 engine,
                 setup_token,
                 secure_cookie,
                 base_path,
                 throttle: Throttle::default(),
-                in_flight: Arc::new(InFlight::new(max_sends)),
+                in_flight,
                 mcp_calls: mcp::Limiter::default(),
                 mock_routes: mock::RouteCache::default(),
                 docs_html: Arc::new(docs::HtmlCache::default()),
                 oidc: None,
                 git_mirror: None,
+                public_url: None,
+                monitors,
             }),
         }
     }
@@ -182,6 +195,47 @@ impl Bridge {
         git_mirror::process_once(&self.inner.store, service.repo()).await
     }
 
+    /// G7: configures monitor credential key, minimum interval, run retention,
+    /// and public deep-link URL. Call this before the bridge is shared.
+    pub fn with_monitors(mut self, options: MonitorOptions) -> Result<Self, String> {
+        let public_override = options.public_url.clone();
+        let (key, min_interval_secs, keep_runs) = monitor::configure(options)?;
+        let has_key = key.is_some();
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| "the bridge is already shared".to_string())?;
+        let public_url = notify::public_base_url(public_override.as_deref(), None, &inner.base_path)
+            .or_else(|| inner.public_url.clone());
+        let store = inner
+            .store
+            .clone()
+            .with_monitor_settings(key, min_interval_secs, keep_runs);
+        let service = monitor::MonitorService::new(
+            store.clone(),
+            inner.engine.clone(),
+            inner.in_flight.clone(),
+            public_url.clone(),
+        );
+        store.set_monitor_runner(Arc::new(service.clone()));
+        inner.store = store;
+        inner.public_url = public_url;
+        inner.monitors = service;
+        tracing::info!(
+            credentials = has_key,
+            min_interval_secs,
+            keep_runs,
+            "scheduled monitors configured"
+        );
+        Ok(self)
+    }
+
+    /// G7: runs any scheduled monitors due at or before `at` (used by tests for
+    /// deterministic cron execution).
+    #[doc(hidden)]
+    pub async fn tick_monitors(&self, at: cyberapi_core::Timestamp) -> Result<usize, String> {
+        monitor::tick_due(&self.inner.monitors, at)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
     /// Turns single sign-on on. The three of issuer, client id and client
     /// secret come together; a blank one counts as unset. Call this before
     /// the bridge is shared.
@@ -192,6 +246,7 @@ impl Bridge {
         client_secret: Option<String>,
         redirect: Option<String>,
     ) -> Result<Self, String> {
+        let redirect_copy = redirect.clone();
         let Some(settings) = oidc::configure(issuer, client_id, client_secret, redirect)? else {
             return Ok(self);
         };
@@ -199,11 +254,23 @@ impl Bridge {
         let mut bridge = self;
         let inner = Arc::get_mut(&mut bridge.inner).ok_or_else(|| "the bridge is already shared".to_string())?;
         inner.oidc = Some(oidc::Service::new(settings));
+        if inner.public_url.is_none() {
+            inner.public_url = notify::public_base_url(None, redirect_copy.as_deref(), &inner.base_path);
+            let service = monitor::MonitorService::new(
+                inner.store.clone(),
+                inner.engine.clone(),
+                inner.in_flight.clone(),
+                inner.public_url.clone(),
+            );
+            inner.store.set_monitor_runner(Arc::new(service.clone()));
+            inner.monitors = service;
+        }
         Ok(bridge)
     }
 
     /// Forgets the logins that ran out, now and every hour after, for as
-    /// long as the runtime runs, and runs the G9 git mirror worker when enabled.
+    /// long as the runtime runs, and runs the G9 git mirror and G7 monitor
+    /// scheduler workers.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
         if let Some((service, notify)) = &self.inner.git_mirror {
             let store = self.inner.store.clone();
@@ -211,6 +278,13 @@ impl Bridge {
             let notify = notify.clone();
             tokio::spawn(async move {
                 git_mirror::run_worker(store, service, notify).await;
+            });
+        }
+        {
+            let service = self.inner.monitors.clone();
+            let wakeup = self.inner.store.monitor_wakeup();
+            tokio::spawn(async move {
+                monitor::run_worker(service, wakeup).await;
             });
         }
         let bridge = self.clone();
@@ -620,8 +694,9 @@ async fn store_call(State(bridge): State<Bridge>, headers: HeaderMap, Json(call)
     } else {
         let storage = bridge.inner.store.scoped(account.id.clone());
         let directory = bridge.inner.store.directory(account.id.clone());
-        let versions = bridge.inner.store.versions(account.id);
-        dispatch(&storage, directory.as_ref(), versions.as_ref(), call).await
+        let versions = bridge.inner.store.versions(account.id.clone());
+        let monitors = bridge.inner.store.monitors(account.id);
+        dispatch(&storage, directory.as_ref(), versions.as_ref(), monitors.as_ref(), call).await
     };
     let mut response = Json(reply).into_response();
     response.headers_mut().insert(MODEL_HEADER, HeaderValue::from(MODEL));

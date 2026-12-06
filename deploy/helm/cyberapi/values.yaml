@@ -73,6 +73,16 @@ bridge:
     committerName: "CyberAPI"
     committerEmail: "cyberapi@localhost"
     allow: []
+  # Externally reachable browser URL (*0.7.1*) used in monitor/change alerts.
+  publicUrl: ""
+  # Scheduled monitors (*0.7.1*): master key (32 bytes, base64/hex/raw) for
+  # encrypted monitor credentials, minimum interval (s), and per-monitor run cap.
+  monitors:
+    key: ""
+    existingSecret: ""
+    existingSecretKey: monitor-key
+    minInterval: ""
+    keepRuns: ""
 
 service:
   type: ClusterIP

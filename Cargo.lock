@@ -2320,6 +2320,8 @@ dependencies = [
 name = "cyberapi-store-sql"
 version = "0.7.0"
 dependencies = [
+ "aes-gcm 0.11.1",
+ "base64 0.23.1",
  "cyberapi-core",
  "cyberapi-store",
  "cyberapi-store-sql",

@@ -12,7 +12,7 @@ use cyberapi_core::directory::Me;
 use cyberapi_core::sync::CopyBinding;
 use cyberapi_core::{AccountId, CollectionId};
 use cyberapi_http::HttpEngine;
-use cyberapi_store::{DirectoryStore, ServerCopyStore, Storage, VersionStore};
+use cyberapi_store::{DirectoryStore, MonitorStore, ServerCopyStore, Storage, VersionStore};
 use cyberapi_store_bridge::{
     BridgeStore, EngineTransport, LoginForm, OidcPoll, SignInError, bridge_address, oidc_enabled, oidc_poll,
     oidc_start, session_me, sign_in, sign_out,
@@ -133,6 +133,11 @@ impl ServerState {
     /// G4: the server's projects' versions, while signed in.
     pub fn versions(&self) -> Option<Arc<dyn VersionStore>> {
         Some(BridgeStore::new(Arc::new(self.transport()?)).versions())
+    }
+
+    /// G7: scheduled monitors and notification channels, while signed in.
+    pub fn monitors(&self) -> Option<Arc<dyn MonitorStore>> {
+        Some(BridgeStore::new(Arc::new(self.transport()?)).monitors())
     }
 
     /// The application's copy of who is signed in follows: the menu's

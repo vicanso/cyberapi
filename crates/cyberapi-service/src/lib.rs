@@ -15,5 +15,5 @@ pub mod socket;
 
 pub use load::load;
 pub use oauth::{CodeGrant, Tokens, exchange_code, keep_token, prepare_code};
-pub use run::{RunStep, StepResult, run, run_with_options};
+pub use run::{RunStep, SleepFn, StepResult, run, run_with_options};
 pub use send::{SendFailure, Sender, code, fetch_text, introspect, reflect, send, send_watched};

@@ -79,7 +79,7 @@ impl HttpEngine for Bridge {
             let reply = if request.url.ends_with("/v1/store") {
                 match serde_json::from_slice::<Call>(&request.body) {
                     Ok(Call::DirectoryMe) => Reply::Ok(serde_json::to_value(Bridge::me()).unwrap_or_default()),
-                    Ok(call) => dispatch(&storage, &NoDirectory, &NoDirectory, call).await,
+                    Ok(call) => dispatch(&storage, &NoDirectory, &NoDirectory, &NoDirectory, call).await,
                     Err(error) => Reply::Err(StoreError::backend(error)),
                 }
             } else {
@@ -106,6 +106,51 @@ impl cyberapi_store::VersionStore for NoDirectory {
         none()
     }
     fn version(&self, _: CollectionId, _: String) -> StoreFuture<cyberapi_core::sync::ProjectConfig> {
+        none()
+    }
+}
+
+impl cyberapi_store::MonitorStore for NoDirectory {
+    fn load(&self, _: CollectionId) -> StoreFuture<cyberapi_core::monitor::MonitorsSnapshot> {
+        none()
+    }
+    fn create(
+        &self,
+        _: CollectionId,
+        _: cyberapi_core::monitor::MonitorInput,
+    ) -> StoreFuture<cyberapi_core::monitor::Monitor> {
+        none()
+    }
+    fn update(
+        &self,
+        _: CollectionId,
+        _: String,
+        _: cyberapi_core::monitor::MonitorInput,
+    ) -> StoreFuture<cyberapi_core::monitor::Monitor> {
+        none()
+    }
+    fn delete(&self, _: CollectionId, _: String) -> StoreFuture<()> {
+        none()
+    }
+    fn trigger(&self, _: CollectionId, _: String) -> StoreFuture<cyberapi_core::run_record::RunRecord> {
+        none()
+    }
+    fn create_channel(
+        &self,
+        _: CollectionId,
+        _: cyberapi_core::monitor::ChannelInput,
+    ) -> StoreFuture<cyberapi_core::monitor::NotificationChannel> {
+        none()
+    }
+    fn update_channel(
+        &self,
+        _: CollectionId,
+        _: String,
+        _: cyberapi_core::monitor::ChannelInput,
+    ) -> StoreFuture<cyberapi_core::monitor::NotificationChannel> {
+        none()
+    }
+    fn delete_channel(&self, _: CollectionId, _: String) -> StoreFuture<()> {
         none()
     }
 }

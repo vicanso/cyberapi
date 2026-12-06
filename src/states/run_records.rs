@@ -142,6 +142,17 @@ impl RunRecordsState {
         self.summaries.as_ref()
     }
 
+    pub fn monitor_filter(&self) -> Option<&str> {
+        self.monitor_filter.as_deref()
+    }
+
+    pub fn clear_monitor_filter(&mut self, cx: &mut Context<Self>) {
+        if self.monitor_filter.take().is_some() {
+            self.comparing_with = None;
+            self.reload(cx);
+        }
+    }
+
     pub fn selected_id(&self) -> Option<&str> {
         self.selected_id.as_deref()
     }

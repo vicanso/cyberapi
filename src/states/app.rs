@@ -3,6 +3,7 @@
 
 use super::{LocalMcpState, ServerState, ServerStatus, UpdateState, run_serial, run_store};
 use crate::json_view_local::JsonView;
+use crate::this_build::DeepLink;
 use crate::{Extras, this_build};
 use async_lock::Mutex;
 use cyberapi_core::collection::SortOrder;
@@ -16,7 +17,7 @@ use cyberapi_core::{CollectionId, ItemId, Timestamp};
 use cyberapi_http::HttpEngine;
 use cyberapi_service::backup::{self, BackupFailure};
 use cyberapi_service::{Sender, Tokens};
-use cyberapi_store::{BackupStore, DirectoryStore, Storage, StoreError, StoreFuture, VersionStore};
+use cyberapi_store::{BackupStore, DirectoryStore, MonitorStore, Storage, StoreError, StoreFuture, VersionStore};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,6 +62,7 @@ impl AppStore {
             opening: None,
             importing: None,
             selecting: None,
+            deep_link: None,
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
@@ -93,9 +95,14 @@ impl AppStore {
             // C4: the reader's, kept in their store.
             tokens: Arc::new(Tokens::stored()),
         });
+        let initial_deep_link = this_build::take_deep_link();
         state.update(cx, |state, cx| {
             state.reload_me(cx);
-            state.reopen_last_page(cx);
+            if let Some(link) = initial_deep_link {
+                state.open_deep_link(link, cx);
+            } else {
+                state.reopen_last_page(cx);
+            }
             if backs_up {
                 state.watch_backups(cx);
             }
@@ -112,6 +119,7 @@ impl AppStore {
             opening: None,
             importing: None,
             selecting: None,
+            deep_link: None,
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
@@ -157,6 +165,14 @@ impl AppStore {
             return Some(versions.clone());
         }
         self.server.as_ref()?.read(cx).versions()
+    }
+
+    /// G7: server-only scheduled monitors and notification channels.
+    pub fn monitors(&self, cx: &App) -> Option<Arc<dyn MonitorStore>> {
+        if let Some(monitors) = &self.extras.monitors {
+            return Some(monitors.clone());
+        }
+        self.server.as_ref()?.read(cx).monitors()
     }
 
     /// Whether an account is signed in: always in a page, and on the
@@ -279,6 +295,8 @@ pub struct AppState {
     importing: Option<(CollectionId, Arc<ImportBundle>)>,
     /// F2: the API to select in a project as it opens.
     selecting: Option<(CollectionId, ItemId)>,
+    /// G7 / R16a: deep link target to open inside the project once its workspace opens.
+    deep_link: Option<DeepLink>,
     /// A save waiting for a drag or a resize to settle.
     save_task: Option<Task<()>>,
     /// The saves of the settings, one at a time in the order made: each
@@ -405,6 +423,31 @@ impl AppState {
                 None
             }
         }
+    }
+
+    /// Opens the project named by `link` and keeps the inner dialog target for workspace startup.
+    pub fn open_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
+        let collection_id = match &link {
+            DeepLink::RunRecord { collection, .. } | DeepLink::Version { collection, .. } => collection.clone(),
+        };
+        self.deep_link = Some(link);
+        let call = AppStore::global(cx).storage().collections().get(collection_id);
+        run_store(cx, call, |this, result, cx| match result {
+            Ok(collection) => this.open_collection(collection, cx),
+            Err(_) => {
+                this.deep_link = None;
+                this.reopen_last_page(cx);
+            }
+        });
+    }
+
+    /// Consumes the pending deep-link dialog target when opening `id`.
+    pub fn take_deep_link(&mut self, id: &CollectionId) -> Option<DeepLink> {
+        let matches = match &self.deep_link {
+            Some(DeepLink::RunRecord { collection, .. } | DeepLink::Version { collection, .. }) => collection == id,
+            None => false,
+        };
+        if matches { self.deep_link.take() } else { None }
     }
 
     /// What to import into `id` as it opens, once.

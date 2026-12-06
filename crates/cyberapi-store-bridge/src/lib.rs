@@ -33,6 +33,7 @@ use cyberapi_core::model::{
     ApiSetting, Collection, Environment, Folder, FolderSettings, HttpRequest, ProjectSettings, Variable,
     VariableCategory,
 };
+use cyberapi_core::monitor::{ChannelInput, Monitor, MonitorInput, MonitorsSnapshot, NotificationChannel};
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HISTORY_SIZES, HttpResponse, RECENT_LIMIT};
@@ -45,8 +46,8 @@ use cyberapi_core::{AccountId, CollectionId, EnvironmentId, InviteId, ItemId, Mc
 use cyberapi_http::{Exchange, HttpEngine, PreparedRequest, Progress, SendError, SendFuture, Watch};
 use cyberapi_store::{
     AccountEdit, CollectionEdit, CollectionStore, CookieStore, DirectoryStore, HistoryStore, Imported, Inserted,
-    NewCollection, NewVariable, PrefStore, RunRecordStore, Storage, StoreError, StoreFuture, TreeStore, VariableEdit,
-    VariableStore, VersionStore,
+    MonitorStore, NewCollection, NewVariable, PrefStore, RunRecordStore, Storage, StoreError, StoreFuture, TreeStore,
+    VariableEdit, VariableStore, VersionStore,
 };
 use futures::{Stream, StreamExt as _};
 use serde::de::DeserializeOwned;
@@ -416,6 +417,40 @@ pub enum Call {
     DirectoryRevokeMcpToken {
         id: McpTokenId,
     },
+    /// G7: server-only scheduled monitors & notification channels.
+    MonitorsLoad {
+        collection: CollectionId,
+    },
+    MonitorsCreate {
+        collection: CollectionId,
+        input: MonitorInput,
+    },
+    MonitorsUpdate {
+        collection: CollectionId,
+        id: String,
+        input: MonitorInput,
+    },
+    MonitorsDelete {
+        collection: CollectionId,
+        id: String,
+    },
+    MonitorsTrigger {
+        collection: CollectionId,
+        id: String,
+    },
+    ChannelsCreate {
+        collection: CollectionId,
+        input: ChannelInput,
+    },
+    ChannelsUpdate {
+        collection: CollectionId,
+        id: String,
+        input: ChannelInput,
+    },
+    ChannelsDelete {
+        collection: CollectionId,
+        id: String,
+    },
 }
 
 impl Call {
@@ -502,7 +537,15 @@ impl Call {
             | Self::DirectoryChangePassword { .. }
             | Self::DirectoryMcpTokens
             | Self::DirectoryIssueMcpToken { .. }
-            | Self::DirectoryRevokeMcpToken { .. } => false,
+            | Self::DirectoryRevokeMcpToken { .. }
+            | Self::MonitorsLoad { .. }
+            | Self::MonitorsCreate { .. }
+            | Self::MonitorsUpdate { .. }
+            | Self::MonitorsDelete { .. }
+            | Self::MonitorsTrigger { .. }
+            | Self::ChannelsCreate { .. }
+            | Self::ChannelsUpdate { .. }
+            | Self::ChannelsDelete { .. } => false,
         }
     }
 }
@@ -515,12 +558,14 @@ pub enum Reply {
     Err(StoreError),
 }
 
-/// Runs `call` on `storage`, or on `directory` for the directory's calls
-/// and `versions` for a project's versions (G4) — the bridge's side.
+/// Runs `call` on `storage`, or on `directory` for the directory's calls,
+/// `versions` for a project's versions (G4), and `monitors` for scheduled
+/// monitors (G7) — the bridge's side.
 pub async fn dispatch(
     storage: &Storage,
     directory: &dyn DirectoryStore,
     versions: &dyn VersionStore,
+    monitors: &dyn MonitorStore,
     call: Call,
 ) -> Reply {
     fn reply<T: Serialize>(result: Result<T, StoreError>) -> Reply {
@@ -669,6 +714,14 @@ pub async fn dispatch(
         Call::DirectoryMcpTokens => reply(directory.mcp_tokens().await),
         Call::DirectoryIssueMcpToken { input } => reply(directory.issue_mcp_token(input).await),
         Call::DirectoryRevokeMcpToken { id } => reply(directory.revoke_mcp_token(id).await),
+        Call::MonitorsLoad { collection } => reply(monitors.load(collection).await),
+        Call::MonitorsCreate { collection, input } => reply(monitors.create(collection, input).await),
+        Call::MonitorsUpdate { collection, id, input } => reply(monitors.update(collection, id, input).await),
+        Call::MonitorsDelete { collection, id } => reply(monitors.delete(collection, id).await),
+        Call::MonitorsTrigger { collection, id } => reply(monitors.trigger(collection, id).await),
+        Call::ChannelsCreate { collection, input } => reply(monitors.create_channel(collection, input).await),
+        Call::ChannelsUpdate { collection, id, input } => reply(monitors.update_channel(collection, id, input).await),
+        Call::ChannelsDelete { collection, id } => reply(monitors.delete_channel(collection, id).await),
     }
 }
 
@@ -733,6 +786,11 @@ impl BridgeStore {
 
     /// G4: the projects' versions, on the bridge.
     pub fn versions(&self) -> Arc<dyn VersionStore> {
+        Arc::new(self.clone())
+    }
+
+    /// G7: scheduled monitors and notification channels, on the bridge.
+    pub fn monitors(&self) -> Arc<dyn MonitorStore> {
         Arc::new(self.clone())
     }
 
@@ -1092,6 +1150,38 @@ impl VersionStore for BridgeStore {
     }
 }
 
+impl MonitorStore for BridgeStore {
+    fn load(&self, collection: CollectionId) -> StoreFuture<MonitorsSnapshot> {
+        self.call(Call::MonitorsLoad { collection })
+    }
+    fn create(&self, collection: CollectionId, input: MonitorInput) -> StoreFuture<Monitor> {
+        self.call(Call::MonitorsCreate { collection, input })
+    }
+    fn update(&self, collection: CollectionId, id: String, input: MonitorInput) -> StoreFuture<Monitor> {
+        self.call(Call::MonitorsUpdate { collection, id, input })
+    }
+    fn delete(&self, collection: CollectionId, id: String) -> StoreFuture<()> {
+        self.call(Call::MonitorsDelete { collection, id })
+    }
+    fn trigger(&self, collection: CollectionId, id: String) -> StoreFuture<RunRecord> {
+        self.call(Call::MonitorsTrigger { collection, id })
+    }
+    fn create_channel(&self, collection: CollectionId, input: ChannelInput) -> StoreFuture<NotificationChannel> {
+        self.call(Call::ChannelsCreate { collection, input })
+    }
+    fn update_channel(
+        &self,
+        collection: CollectionId,
+        id: String,
+        input: ChannelInput,
+    ) -> StoreFuture<NotificationChannel> {
+        self.call(Call::ChannelsUpdate { collection, id, input })
+    }
+    fn delete_channel(&self, collection: CollectionId, id: String) -> StoreFuture<()> {
+        self.call(Call::ChannelsDelete { collection, id })
+    }
+}
+
 impl CookieStore for BridgeStore {
     fn list(&self, scope: CookieScope) -> StoreFuture<Vec<Cookie>> {
         let call = match scope {
@@ -1396,6 +1486,33 @@ mod tests {
         assert!(!run_get.changes_project());
         let json = serde_json::to_string(&run_get).expect("json");
         assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), run_get);
+
+        let monitor_create = Call::MonitorsCreate {
+            collection: "01JPROJ".into(),
+            input: MonitorInput {
+                name: "Health".into(),
+                cron: "*/5 * * * *".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        };
+        assert!(!monitor_create.changes_project());
+        let json = serde_json::to_string(&monitor_create).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), monitor_create);
+
+        let channel_create = Call::ChannelsCreate {
+            collection: "01JPROJ".into(),
+            input: ChannelInput {
+                name: "Ops".into(),
+                url: "https://hooks.example/1".into(),
+                on_monitor: true,
+                enabled: true,
+                ..Default::default()
+            },
+        };
+        assert!(!channel_create.changes_project());
+        let json = serde_json::to_string(&channel_create).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), channel_create);
     }
 
     /// A bridge answering a watched send with these lines, then — when

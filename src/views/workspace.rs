@@ -17,6 +17,7 @@ mod import_report_dialog;
 mod load_charts;
 mod load_dialog;
 mod mock_dialog;
+mod monitors;
 mod move_dialog;
 mod palette;
 mod pins;
@@ -592,6 +593,18 @@ impl WorkspaceView {
         let pins = cx.new(|cx| PinsBar::new(state.clone(), cx));
         let tabs = cx.new(|cx| TabsBar::new(state.clone(), cx));
         let title_name = cx.new(|cx| ProjectTitle::new(state.clone(), cx));
+        let app_state = AppStore::global(cx).state().clone();
+        if let Some(link) = app_state.update(cx, |app, _| app.take_deep_link(&id)) {
+            let ws = state.clone();
+            window.defer(cx, move |window, cx| match link {
+                crate::this_build::DeepLink::RunRecord { monitor, run, .. } => {
+                    run_records_dialog::open_run_records_dialog(ws, run, monitor, window, cx);
+                }
+                crate::this_build::DeepLink::Version { .. } => {
+                    versions_dialog::open_versions_dialog(ws, window, cx);
+                }
+            });
+        }
         let subscriptions = vec![
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.follow_selection(window, cx);

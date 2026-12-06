@@ -29,11 +29,15 @@ struct Counts {
     all: usize,
 }
 
-/// One request on its way. It makes room again when it is dropped: when the
-/// handler ends, or is dropped with the connection it answers.
+/// One request on its way for an account (`POST /v1/send`).
 pub struct Sending {
     flights: Arc<InFlight>,
     account: AccountId,
+}
+
+/// One global request permit (`G7` monitor / webhook send) sharing `counts.all`.
+pub struct GlobalSending {
+    flights: Arc<InFlight>,
 }
 
 impl InFlight {
@@ -64,6 +68,16 @@ impl InFlight {
         })
     }
 
+    /// Acquires one global slot counted against `--max-sends` without an account.
+    pub fn start_global(self: &Arc<Self>) -> Result<GlobalSending, SendError> {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        if counts.all >= self.max {
+            return Err(SendError::ServerBusy { limit: self.max });
+        }
+        counts.all += 1;
+        Ok(GlobalSending { flights: self.clone() })
+    }
+
     #[cfg(test)]
     fn accounts(&self) -> usize {
         self.counts
@@ -84,6 +98,13 @@ impl Drop for Sending {
                 counts.accounts.remove(&self.account);
             }
         }
+    }
+}
+
+impl Drop for GlobalSending {
+    fn drop(&mut self) {
+        let mut counts = self.flights.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        counts.all = counts.all.saturating_sub(1);
     }
 }
 
@@ -135,5 +156,18 @@ mod tests {
             0,
             "none on their way"
         );
+    }
+
+    #[test]
+    fn global_permits_share_max_sends_budget() {
+        let flights = Arc::new(InFlight::new(2));
+        let ann = AccountId::new("ann");
+        let p1 = flights.start(&ann).expect("account slot");
+        let g1 = flights.start_global().expect("global slot");
+        assert_eq!(flights.start_global().err(), Some(SendError::ServerBusy { limit: 2 }));
+        drop(p1);
+        let g2 = flights.start_global().expect("slot freed");
+        drop((g1, g2));
+        assert_eq!(flights.counts.lock().unwrap_or_else(PoisonError::into_inner).all, 0);
     }
 }

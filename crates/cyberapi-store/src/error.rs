@@ -103,6 +103,10 @@ pub enum Entity {
     Response,
     /// A12: a recorded manual or monitor run.
     RunRecord,
+    /// G7: a scheduled monitor.
+    Monitor,
+    /// G7 / R16a: a project notification channel.
+    NotificationChannel,
 }
 
 /// Why a change to accounts or teams was refused.
@@ -146,4 +150,16 @@ pub enum Refusal {
     ClientTooOld,
     /// The project has an environment of that name already (#61).
     EnvironmentNameTaken,
+    /// G7: the monitor's cron expression is invalid.
+    InvalidCron,
+    /// G7: the monitor's interval is shorter than the bridge's minimum.
+    MonitorIntervalTooShort {
+        min_secs: u64,
+    },
+    /// G7: storing monitor credentials requires `--monitor-key-file` on the bridge.
+    MonitorKeyUnconfigured,
+    /// G7: this monitor is already running right now.
+    MonitorBusy,
+    /// G7 / R16a: webhook URL must be a valid `http://` or `https://` address.
+    BadChannelUrl,
 }

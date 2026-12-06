@@ -536,7 +536,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
 
 ### 第 2 批
 
-#### G7 定时监控
+#### G7 定时监控（**已完成**）
 
 - 已定：
   - 编辑者在服务器项目里给一个目录（或整个项目）建监控：选环境，填 cron 表达式。最短间隔由运维的启动选项限制，默认 5 分钟。失败重试沿用运行器（A9）的设置。
@@ -558,6 +558,7 @@ A5 的设计文档（`docs/scripts-design.md`）可以和第 1、2 批同时写�
   - 入口：项目菜单和命令面板里的“监控…”。网页版和登录后的桌面版（对服务器项目）都有，本地项目没有。
   - 已定（2026-12-06 维护者确认）：bridge 新增 `--monitor-key-file <路径>` / `CYBERAPI_BRIDGE_MONITOR_KEY_FILE`（及 Helm Secret 挂载），指向 32 字节主密钥文件，用于服务器端加密保存监控凭据；未配置时界面禁用监控凭据输入并说明原因，不含秘密变量的目录或项目仍可建监控。
 - 文档：`docs/FEATURES*.md`、`docs/CHECKS*.md`（新增“监控”一节）、`docs/DEPLOY*.md`（选项），两种语言都要改；Helm chart 也要跟上。
+- 实现摘要：`crates/cyberapi-core/src/monitor.rs`（`CronSchedule` 5 段式 UTC 与最短期隔校验、`Monitor`、`NotificationChannel`、`secret_variables_used`、`should_notify`、`format_monitor_alert` 5 种消息格式），`MonitorStore` / `BridgeStore` / `SqlStore`（`0016_monitors.sql`、AES-256-GCM 监控凭据加解密、`LeaderKey::SCHEDULER` 租约与多副本选主、PostgreSQL + MySQL 一致性集成测试），`cyberapi-bridge/src/monitor.rs` + `notify.rs`（全局并发计数调度与执行、浏览器 OAuth 跳过、Webhook 发送与深链接），`MonitorsState` + `src/views/workspace/monitors/`（监控列表 / 表单与监控凭据 / 通知渠道页）及 `RunRecords` 按监控筛选与 `#project=…&monitor=…&run=…` 深链接；Helm chart、双语文档与双端门禁验证通过。
 
 #### A12 运行记录
 

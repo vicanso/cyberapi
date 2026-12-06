@@ -54,6 +54,8 @@ pub fn store_error(error: &StoreError) -> String {
             Entity::McpToken => t!("errors.mcp_token_not_found").into(),
             Entity::Response => t!("errors.response_not_found").into(),
             Entity::RunRecord => t!("errors.run_record_not_found").into(),
+            Entity::Monitor => t!("errors.monitor_not_found").into(),
+            Entity::NotificationChannel => t!("errors.channel_not_found").into(),
         },
         StoreError::Refused { reason } => match reason {
             Refusal::AdminOnly => t!("errors.refused_admin_only").into(),
@@ -73,6 +75,13 @@ pub fn store_error(error: &StoreError) -> String {
             Refusal::BadTokenDays => t!("errors.refused_bad_token_days").into(),
             Refusal::ClientTooOld => t!("errors.refused_client_too_old").into(),
             Refusal::EnvironmentNameTaken => t!("errors.refused_environment_name_taken").into(),
+            Refusal::InvalidCron => t!("errors.refused_invalid_cron").into(),
+            Refusal::MonitorIntervalTooShort { min_secs } => {
+                t!("errors.refused_monitor_interval_too_short", seconds = min_secs).into()
+            }
+            Refusal::MonitorKeyUnconfigured => t!("errors.refused_monitor_key_unconfigured").into(),
+            Refusal::MonitorBusy => t!("errors.refused_monitor_busy").into(),
+            Refusal::BadChannelUrl => t!("errors.refused_bad_channel_url").into(),
         },
         StoreError::Forbidden { .. } => t!("errors.forbidden").into(),
         StoreError::NameRequired => t!("errors.name_required").into(),

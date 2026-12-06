@@ -138,8 +138,8 @@ helm install cyberapi deploy/helm/cyberapi \
 
 - **The database**: `store.existingSecret` (and `store.existingSecretKey`, `store-url` by default) names a Secret of yours; or `store.url` puts the URL in a Secret the chart writes. Without either it refuses to install.
 - **The first administrator**: `setupToken.value` or `setupToken.existingSecret`; without one the token is in the log (`kubectl logs deploy/cyberapi | grep -i "setup token"`).
-- **The options** above, as values: `bridge.basePath` (the ingress path should match it), `bridge.allowTargets` (a list), `bridge.publicOnly` (on by default; requests go to public addresses only), `bridge.maxSends` (*0.4.1*; empty: the bridge's default), `bridge.insecureCookie`, `bridge.oidc` (*0.4.1*; issuer, client id, client secret and an optional redirect URL), `bridge.gitMirror` (*0.7.1*; one-way Git mirror options, mounting `/tmp` automatically and accepting `sshKeySecret` / `sshKnownHostsConfigMap`), and `bridge.extraArgs` / `bridge.extraEnv` for the rest.
-- **One replica** (`replicaCount: 1`): the login throttle, the MCP limit and the requests under way at once are counted in each process. When `bridge.gitMirror.url` is enabled across multiple replicas, a database advisory lock elects one pusher at a time. The pod runs as non-root with a read-only root filesystem; it is ready once it reaches its database.
+- **The options** above, as values: `bridge.basePath` (the ingress path should match it), `bridge.allowTargets` (a list), `bridge.publicOnly` (on by default; requests go to public addresses only), `bridge.maxSends` (*0.4.1*; empty: the bridge's default), `bridge.insecureCookie`, `bridge.oidc` (*0.4.1*; issuer, client id, client secret and an optional redirect URL), `bridge.gitMirror` (*0.7.1*; one-way Git mirror options, mounting `/tmp` automatically and accepting `sshKeySecret` / `sshKnownHostsConfigMap`), `bridge.publicUrl` (*0.7.1*; external base URL for notification links), `bridge.monitors` (*0.7.1*; monitor key Secret mount, minimum interval, and run record retention), and `bridge.extraArgs` / `bridge.extraEnv` for the rest.
+- **One replica** (`replicaCount: 1`): the login throttle, the MCP limit and the requests under way at once are counted in each process. When `bridge.gitMirror.url` is enabled across multiple replicas, a database advisory lock elects one pusher at a time; scheduled monitor execution across multiple replicas likewise elects one scheduler leader via database advisory lock. The pod runs as non-root with a read-only root filesystem; it is ready once it reaches its database.
 - **TLS** is the Ingress's (`ingress.tls`): behind it the login cookie stays `Secure`. A version other than the chart's is `image.tag` (`nightly` follows `main`).
 
 ## Options
@@ -168,6 +168,10 @@ Each is a flag and, where given, an environment variable.
 | `--git-mirror-committer-email <email>` | `CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_EMAIL` | *0.7.1.* Git committer email for mirror commits, `cyberapi@localhost` by default. |
 | `--git-mirror-allow <list>` | `CYBERAPI_BRIDGE_GIT_MIRROR_ALLOW` | *0.7.1.* Optional comma-separated list of project IDs, team IDs, team names or `personal-<username>` spaces to mirror. Empty mirrors every project. |
 | `--git-mirror-cache-dir <dir>` | `CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR` | *0.7.1.* Local scratch directory holding bare cache repositories (defaults to a temporary directory). |
+| `--monitor-key-file <path>` | `CYBERAPI_BRIDGE_MONITOR_KEY_FILE` | *0.7.1.* Path to a 32-byte master key file (raw bytes, 64 hex chars, or base64) used to encrypt [scheduled monitor](./CHECKS.md#monitors) credentials on the server. |
+| `--monitor-min-interval <secs>` | `CYBERAPI_BRIDGE_MONITOR_MIN_INTERVAL` | *0.7.1.* Shortest allowed cron interval for scheduled monitors in seconds, `300` (5 minutes) by default. |
+| `--monitor-keep-runs <n>` | `CYBERAPI_BRIDGE_MONITOR_KEEP_RUNS` | *0.7.1.* Number of recent run records retained per scheduled monitor, `50` by default. |
+| `--public-url <url>` | `CYBERAPI_BRIDGE_PUBLIC_URL` | *0.7.1.* External browser base URL included as a deep link in monitor and change notifications. |
 | `--insecure-cookie` | | Leave `Secure` off the login cookie, for plain HTTP on your own machine. |
 | `--www <dir>` | | Serve this directory as the page instead of the built-in one (development). |
 | | `RUST_LOG` | How much to log: `info` by default, `debug` for more. Logs go to standard output. |
@@ -232,7 +236,7 @@ Whoever can sign in can therefore reach public addresses from the bridge's machi
 - A private range, or a service on the bridge's own host, is named with `--allow-target`: `CYBERAPI_BRIDGE_ALLOW_TARGETS=10.1.0.0/16,192.168.10.0/24` or `127.0.0.1/32`. In a container, `127.0.0.1` is the container itself; an API on the host is reached at the host's address.
 - `--public-only` (`CYBERAPI_BRIDGE_PUBLIC_ONLY`) has been accepted since *0.2.2*. Since *0.3.1* the bridge sends this way without it, and setting the variable to false does not open private networks.
 
-Ranges are written as addresses (CIDR), not names: the check is on what a name resolves to, so a name allowed by itself could lead anywhere. Each account has at most 16 requests under way at once, and all accounts together at most `--max-sends` (64 by default, *0.4.1*); more are answered "busy" at once rather than queued.
+Ranges are written as addresses (CIDR), not names: the check is on what a name resolves to, so a name allowed by itself could lead anywhere. Each account has at most 16 requests under way at once, and all accounts together at most `--max-sends` (64 by default, *0.4.1*); more are answered "busy" at once rather than queued. Requests sent by scheduled monitors and their outgoing notification webhooks obey the same target rules and draw from the `--max-sends` pool (*0.7.1*).
 
 The bridge connects to every server itself: it does not go through a proxy, neither one in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) nor the desktop app's proxy setting, which a page's requests do not carry. A proxy would see past the checks above, which are on the address the bridge connects to.
 

@@ -1209,6 +1209,15 @@ impl WorkspaceState {
                 .is_some_and(|store| store.versions(cx).is_some())
     }
 
+    /// G7: whether scheduled monitors and notification channels are available
+    /// for this project (a server project with a reachable server).
+    pub fn keeps_monitors(&self, cx: &App) -> bool {
+        self.copy.is_some()
+            && cx
+                .try_global::<AppStore>()
+                .is_some_and(|store| store.monitors(cx).is_some())
+    }
+
     /// G4: reads the project's versions again.
     pub fn load_versions(&mut self, cx: &mut Context<Self>) {
         let Some(store) = cx.try_global::<AppStore>().and_then(|store| store.versions(cx)) else {
@@ -1393,6 +1402,16 @@ impl WorkspaceState {
     /// #61: the project's named environments, in order.
     pub fn named_environments(&self) -> &[Environment] {
         &self.named
+    }
+
+    /// G7: returns every raw variable across environment, custom, and global
+    /// headers (without filling any reader's secret values).
+    pub fn all_variables(&self) -> Vec<Variable> {
+        let mut all = Vec::with_capacity(self.environment.len() + self.custom.len() + self.global_headers.len());
+        all.extend(self.environment.iter().cloned());
+        all.extend(self.custom.iter().cloned());
+        all.extend(self.global_headers.iter().cloned());
+        all
     }
 
     /// #61: the named environment the reader sends in, while it is one of

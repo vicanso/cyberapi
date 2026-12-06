@@ -5,7 +5,8 @@
 //! ```
 
 use clap::Parser;
-use cyberapi_bridge::{Bridge, GitMirrorOptions};
+use cyberapi_bridge::{Bridge, GitMirrorOptions, MonitorOptions};
+use cyberapi_core::monitor::{DEFAULT_MIN_INTERVAL_SECS, DEFAULT_MONITOR_RUN_LIMIT};
 use cyberapi_http::{NativeEngine, TargetPolicy};
 use cyberapi_store_sql::SqlStore;
 use ipnet::IpNet;
@@ -110,6 +111,19 @@ struct Args {
     /// Writable local directory holding bare cache repositories for git mirror.
     #[arg(long, env = "CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR")]
     git_mirror_cache_dir: Option<PathBuf>,
+    /// G7 (*0.7.1*): path to a 32-byte master key file (raw, 64 hex chars, or base64)
+    /// used to encrypt monitor credentials on the server.
+    #[arg(long, env = "CYBERAPI_BRIDGE_MONITOR_KEY_FILE")]
+    monitor_key_file: Option<PathBuf>,
+    /// G7 (*0.7.1*): minimum allowed interval between scheduled monitor runs in seconds (default 300).
+    #[arg(long, env = "CYBERAPI_BRIDGE_MONITOR_MIN_INTERVAL", default_value_t = DEFAULT_MIN_INTERVAL_SECS)]
+    monitor_min_interval: u64,
+    /// G7 (*0.7.1*): maximum run records kept per scheduled monitor (default 50).
+    #[arg(long, env = "CYBERAPI_BRIDGE_MONITOR_KEEP_RUNS", default_value_t = NonZeroUsize::new(DEFAULT_MONITOR_RUN_LIMIT).expect("not zero"))]
+    monitor_keep_runs: NonZeroUsize,
+    /// G7 / R16a (*0.7.1*): external base URL included in notification webhook links.
+    #[arg(long, env = "CYBERAPI_BRIDGE_PUBLIC_URL")]
+    public_url: Option<String>,
 }
 
 #[tokio::main]
@@ -163,7 +177,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.oidc_client_id,
         args.oidc_client_secret,
         args.oidc_redirect,
-    )?;
+    )?
+    .with_monitors(MonitorOptions {
+        key_file: args.monitor_key_file,
+        min_interval_secs: args.monitor_min_interval,
+        keep_runs: args.monitor_keep_runs.get(),
+        public_url: args.public_url,
+    })?;
     bridge.spawn_housekeeping();
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let at = format!("{base_path}/");

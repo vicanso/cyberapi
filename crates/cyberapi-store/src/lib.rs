@@ -45,6 +45,7 @@ use cyberapi_core::model::{
     ApiSetting, Collection, Environment, Folder, FolderSettings, HttpRequest, ProjectSettings, Variable,
     VariableCategory,
 };
+use cyberapi_core::monitor::{ChannelInput, Monitor, MonitorInput, MonitorsSnapshot, NotificationChannel};
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
@@ -462,8 +463,25 @@ pub trait DirectoryStore: Send + Sync {
     /// A new one for the reader; its secret is answered this once, and the
     /// store keeps only its hash.
     fn issue_mcp_token(&self, input: NewMcpToken) -> StoreFuture<IssuedMcpToken>;
-    /// One of the reader's, which signs in no more.
+    /// Revokes an MCP token.
     fn revoke_mcp_token(&self, id: McpTokenId) -> StoreFuture<()>;
+}
+
+/// Server-only scheduled monitors, encrypted credentials, and notification channels (G7).
+pub trait MonitorStore: Send + Sync {
+    fn load(&self, collection: CollectionId) -> StoreFuture<MonitorsSnapshot>;
+    fn create(&self, collection: CollectionId, input: MonitorInput) -> StoreFuture<Monitor>;
+    fn update(&self, collection: CollectionId, id: String, input: MonitorInput) -> StoreFuture<Monitor>;
+    fn delete(&self, collection: CollectionId, id: String) -> StoreFuture<()>;
+    fn trigger(&self, collection: CollectionId, id: String) -> StoreFuture<RunRecord>;
+    fn create_channel(&self, collection: CollectionId, input: ChannelInput) -> StoreFuture<NotificationChannel>;
+    fn update_channel(
+        &self,
+        collection: CollectionId,
+        id: String,
+        input: ChannelInput,
+    ) -> StoreFuture<NotificationChannel>;
+    fn delete_channel(&self, collection: CollectionId, id: String) -> StoreFuture<()>;
 }
 
 /// One backend's stores, as the layers above hold them.

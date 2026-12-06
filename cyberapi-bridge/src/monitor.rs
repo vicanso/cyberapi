@@ -1,0 +1,464 @@
+//! G7: bridge-side scheduled monitor execution, leader-elected cron loop,
+//! OAuth handling, secret-masked run recording, and state-change alerts.
+
+use crate::in_flight::InFlight;
+use crate::notify::{CountedEngine, send_webhook};
+use cyberapi_core::cookie::CookieScope;
+use cyberapi_core::monitor::{
+    CronSchedule, DEFAULT_MIN_INTERVAL_SECS, DEFAULT_MONITOR_RUN_LIMIT, MonitorAlert, MonitorHealth,
+    browser_oauth_skip_reason, format_monitor_alert, should_notify,
+};
+use cyberapi_core::prefs::{SendPrefs, Timeouts};
+use cyberapi_core::run::{self, RunOptions, Values};
+use cyberapi_core::run_record::{
+    RunRecord, RunStepRecord, RunTrigger, StepInput, StepStatus, sanitize_text, step_from_result,
+};
+use cyberapi_core::secrets::SecretValues;
+use cyberapi_core::template::{Answers, NoEnv, NoFiles};
+use cyberapi_core::tree::Tree;
+use cyberapi_core::{CollectionId, Timestamp, inherit, version};
+use cyberapi_http::HttpEngine;
+use cyberapi_service::{RunStep, Sender, SleepFn, StepResult, Tokens, run_with_options};
+use cyberapi_store::{MemoryStore, NewCollection, Refusal, StoreError, StoreFuture};
+use cyberapi_store_sql::{ClaimedMonitor, LeaderKey, MonitorRunner, SqlStore, parse_monitor_key};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+const SCHEDULER_POLL: Duration = Duration::from_secs(15);
+const LEADER_RETRY: Duration = Duration::from_secs(5);
+const CLAIM_LEASE_SECS: i64 = 15 * 60;
+const DUE_BATCH_SIZE: usize = 16;
+
+/// CLI / environment configuration for G7 scheduled monitors.
+#[derive(Clone, Debug)]
+pub struct MonitorOptions {
+    pub key_file: Option<PathBuf>,
+    pub min_interval_secs: u64,
+    pub keep_runs: usize,
+    pub public_url: Option<String>,
+}
+
+impl Default for MonitorOptions {
+    fn default() -> Self {
+        Self {
+            key_file: None,
+            min_interval_secs: DEFAULT_MIN_INTERVAL_SECS,
+            keep_runs: DEFAULT_MONITOR_RUN_LIMIT,
+            public_url: None,
+        }
+    }
+}
+
+/// Validates and loads monitor options (reading the 32-byte key file if set).
+pub(crate) fn configure(options: MonitorOptions) -> Result<(Option<[u8; 32]>, u64, usize), String> {
+    let key = match options.key_file {
+        Some(path) => {
+            let bytes = std::fs::read(&path)
+                .map_err(|err| format!("cannot read monitor key file {}: {err}", path.display()))?;
+            Some(parse_monitor_key(&bytes)?)
+        }
+        None => None,
+    };
+    let min_interval_secs = options.min_interval_secs.max(60);
+    let keep_runs = options.keep_runs.max(1);
+    Ok((key, min_interval_secs, keep_runs))
+}
+
+#[derive(Clone)]
+pub(crate) struct MonitorService {
+    store: SqlStore,
+    engine: Arc<dyn HttpEngine>,
+    in_flight: Arc<InFlight>,
+    public_url: Option<String>,
+}
+
+impl MonitorService {
+    pub(crate) fn new(
+        store: SqlStore,
+        engine: Arc<dyn HttpEngine>,
+        in_flight: Arc<InFlight>,
+        public_url: Option<String>,
+    ) -> Self {
+        Self {
+            store,
+            engine,
+            in_flight,
+            public_url,
+        }
+    }
+}
+
+impl MonitorRunner for MonitorService {
+    fn run_now(&self, _collection: CollectionId, id: String) -> StoreFuture<RunRecord> {
+        let this = self.clone();
+        Box::pin(async move { execute_monitor(&this, &id, now_utc()).await })
+    }
+}
+
+/// Runs the continuous multi-replica leader-elected scheduler loop.
+pub(crate) async fn run_worker(service: MonitorService, wakeup: Arc<Notify>) {
+    loop {
+        match service.store.try_acquire_leader(LeaderKey::SCHEDULER).await {
+            Ok(Some(mut guard)) => {
+                tracing::debug!("acquired monitor scheduler advisory lock");
+                loop {
+                    if !guard.ping().await {
+                        tracing::warn!("monitor scheduler advisory lock dropped; releasing leadership");
+                        break;
+                    }
+                    if let Err(err) = tick_due(&service, now_utc()).await {
+                        tracing::warn!(%err, "monitor scheduler tick failed");
+                    }
+                    tokio::select! {
+                        () = wakeup.notified() => {}
+                        () = tokio::time::sleep(SCHEDULER_POLL) => {}
+                    }
+                }
+                let _ = guard.release().await;
+            }
+            Ok(None) => {
+                tokio::select! {
+                    () = wakeup.notified() => {}
+                    () = tokio::time::sleep(SCHEDULER_POLL) => {}
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "monitor scheduler leader check failed");
+                tokio::time::sleep(LEADER_RETRY).await;
+            }
+        }
+    }
+}
+
+/// Processes all monitors due at or before `at` and returns how many executed.
+pub(crate) async fn tick_due(service: &MonitorService, at: Timestamp) -> Result<usize, StoreError> {
+    let due = service.store.due_monitors(at.as_second(), DUE_BATCH_SIZE).await?;
+    let mut ran = 0;
+    for row in due {
+        match execute_monitor(service, &row.id, at).await {
+            Ok(_) => ran += 1,
+            Err(StoreError::Refused {
+                reason: Refusal::MonitorBusy,
+            }) => {}
+            Err(error) => {
+                tracing::warn!(monitor = %row.id, %error, "scheduled monitor execution failed");
+            }
+        }
+    }
+    Ok(ran)
+}
+
+pub(crate) async fn execute_monitor(
+    service: &MonitorService,
+    monitor_id: &str,
+    started_at: Timestamp,
+) -> Result<RunRecord, StoreError> {
+    let Some(claimed) = service
+        .store
+        .claim_monitor_run(monitor_id, started_at.as_second(), CLAIM_LEASE_SECS)
+        .await?
+    else {
+        return Err(StoreError::Refused {
+            reason: Refusal::MonitorBusy,
+        });
+    };
+
+    let res = run_claimed(service, &claimed, started_at).await;
+    if res.is_err() {
+        let _ = service.store.release_monitor_claim(monitor_id).await;
+    }
+    res
+}
+
+async fn run_claimed(
+    service: &MonitorService,
+    claimed: &ClaimedMonitor,
+    started_at: Timestamp,
+) -> Result<RunRecord, StoreError> {
+    let wall_start = Instant::now();
+    let monitor = &claimed.monitor;
+    let collection = monitor.collection.clone();
+
+    let mem = MemoryStore::new();
+    let storage = mem.storage();
+    storage
+        .collections()
+        .create(NewCollection {
+            id: Some(collection.clone()),
+            name: claimed.project_name.clone(),
+            description: claimed.config.description.clone(),
+            owner: None,
+        })
+        .await?;
+    storage
+        .tree()
+        .replace(collection.clone(), claimed.config.clone(), None)
+        .await?;
+
+    let tree_data = claimed.config.tree();
+    let tree = Tree::build(&tree_data);
+    let planned = run::plan(&tree_data, monitor.folder.as_ref());
+    let environment = monitor
+        .environment
+        .as_ref()
+        .and_then(|eid| claimed.config.environments.iter().find(|e| &e.id == eid).cloned());
+    let environment_name = environment.as_ref().map(|e| e.name.clone()).unwrap_or_default();
+    let target_name = monitor
+        .folder
+        .as_ref()
+        .and_then(|fid| tree.get(fid).map(|node| node.name().to_string()))
+        .unwrap_or_else(|| claimed.project_name.clone());
+
+    let counted_engine = Arc::new(CountedEngine {
+        engine: service.engine.clone(),
+        in_flight: service.in_flight.clone(),
+    });
+    let secrets: SecretValues = claimed.secrets.of(&claimed.config.settings.secret_variables);
+    let sender = Sender {
+        storage,
+        engine: counted_engine.clone(),
+        files: Arc::new(NoFiles("scheduled monitors cannot read local files")),
+        env: Arc::new(NoEnv("scheduled monitors cannot read server environment variables")),
+        user_agent: format!("CyberAPI/{} (monitor)", version::VERSION),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs::default(),
+        inherited: Default::default(),
+        environment,
+        tokens: Arc::new(Tokens::default()),
+        secrets: secrets.clone(),
+        runtime: Vec::new(),
+        cookie_scope: CookieScope::Shared,
+    };
+
+    let options = RunOptions {
+        delay_ms: monitor.delay_ms,
+        retries: monitor.retries,
+        bail: monitor.bail,
+    }
+    .bounded();
+    let steps = execute_steps(
+        &sender,
+        &collection,
+        &claimed.config,
+        &tree_data,
+        &tree,
+        &planned,
+        &secrets,
+        options,
+    )
+    .await;
+    let health = if steps.iter().any(|s| s.outcome == StepStatus::Failed) {
+        MonitorHealth::Failing
+    } else {
+        MonitorHealth::Passing
+    };
+    let finished_at = now_after(started_at, wall_start.elapsed());
+    let duration_ms = u64::try_from(wall_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    let mut record = RunRecord {
+        id: String::new(),
+        collection: collection.clone(),
+        folder: monitor.folder.clone(),
+        target_name: target_name.clone(),
+        trigger: RunTrigger::Monitor {
+            id: monitor.id.clone(),
+            name: monitor.name.clone(),
+        },
+        environment_id: monitor.environment.clone(),
+        environment_name: environment_name.clone(),
+        started_at,
+        duration_ms,
+        passes: 1,
+        total: 0,
+        passed: 0,
+        failed: 0,
+        skipped: 0,
+        steps,
+    };
+    record.recount();
+    let saved = service
+        .store
+        .add_monitor_run(record, service.store.monitor_keep_runs())
+        .await?;
+
+    let next_run_at = if monitor.enabled {
+        CronSchedule::parse(&monitor.cron)
+            .ok()
+            .and_then(|sched| sched.next_after(finished_at))
+    } else {
+        None
+    };
+    service
+        .store
+        .finish_monitor_run(&monitor.id, finished_at, health, &saved.id, next_run_at)
+        .await?;
+
+    if let Some(transition) = should_notify(claimed.previous_status, health) {
+        dispatch_alerts(service, &counted_engine, claimed, &saved, transition, &environment_name).await;
+    }
+
+    Ok(saved)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_steps(
+    sender: &Sender,
+    collection: &CollectionId,
+    config: &cyberapi_core::sync::ProjectConfig,
+    tree_data: &cyberapi_core::tree::TreeData,
+    tree: &Tree,
+    planned: &[cyberapi_core::ItemId],
+    secrets: &SecretValues,
+    options: RunOptions,
+) -> Vec<RunStepRecord> {
+    let mut out = Vec::with_capacity(planned.len());
+    let mut values = Values::new();
+    let mut first_send = true;
+    let delay = options.delay();
+    let sleep: SleepFn = Arc::new(|dur| Box::pin(tokio::time::sleep(dur)));
+
+    for api_id in planned {
+        let Some(api) = config.apis.iter().find(|a| &a.id == api_id) else {
+            continue;
+        };
+        let place = run::place(tree, api_id);
+        if let Some(reason) = browser_oauth_skip_reason(tree_data, api) {
+            out.push(RunStepRecord {
+                pass: 0,
+                api: api.id.clone(),
+                name: place.name,
+                folders: place.folders,
+                method: api.request.method,
+                path: sanitize_text(&api.request.uri, secrets),
+                status: None,
+                status_text: None,
+                duration_ms: 0,
+                attempts: 0,
+                outcome: StepStatus::Skipped,
+                error: Some(reason.to_string()),
+                checks: Vec::new(),
+            });
+            continue;
+        }
+        if !first_send && !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        first_send = false;
+
+        let captured: Arc<Mutex<Option<StepResult>>> = Arc::new(Mutex::new(None));
+        let slot = captured.clone();
+        let report: Arc<dyn Fn(StepResult) + Send + Sync> = Arc::new(move |res| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(res);
+            }
+        });
+        let step = RunStep {
+            api: api.id.clone(),
+            request: api.request.clone(),
+            inherited: inherit::inherited(tree_data, &api.id),
+        };
+        let step_opts = RunOptions {
+            delay_ms: options.delay_ms,
+            retries: options.retries,
+            bail: false,
+        };
+        run_with_options(
+            sender.clone(),
+            collection.clone(),
+            vec![step],
+            vec![values.clone()],
+            Answers::default(),
+            step_opts,
+            sleep.clone(),
+            report,
+        )
+        .await;
+
+        let Some(result) = captured.lock().ok().and_then(|mut g| g.take()) else {
+            continue;
+        };
+        for (name, value) in &result.extracted {
+            run::set(&mut values, name, value.clone());
+        }
+        let step_rec = step_from_result(StepInput {
+            pass: 0,
+            api: api.id.clone(),
+            place: &place,
+            fallback_method: api.request.method,
+            fallback_uri: &api.request.uri,
+            attempts: result.attempts,
+            response: &result.response,
+            outcomes: &result.outcomes,
+            assertions: &api.request.assertions,
+            secrets,
+        });
+        let failed = step_rec.outcome == StepStatus::Failed;
+        out.push(step_rec);
+        if failed && options.bail {
+            break;
+        }
+    }
+    out
+}
+
+async fn dispatch_alerts(
+    service: &MonitorService,
+    counted_engine: &Arc<CountedEngine>,
+    claimed: &ClaimedMonitor,
+    saved: &RunRecord,
+    transition: cyberapi_core::monitor::AlertTransition,
+    environment_name: &str,
+) {
+    let monitor = &claimed.monitor;
+    let channels = match service.store.project_channels(&monitor.collection).await {
+        Ok(channels) => channels,
+        Err(error) => {
+            tracing::warn!(monitor = %monitor.id, %error, "failed loading notification channels");
+            return;
+        }
+    };
+    let result_url = service.public_url.as_deref().map(|base| {
+        format!(
+            "{base}/#project={}&monitor={}&run={}",
+            monitor.collection, monitor.id, saved.id
+        )
+    });
+    let alert = MonitorAlert {
+        transition,
+        project_id: &monitor.collection,
+        project_name: &claimed.project_name,
+        monitor_id: &monitor.id,
+        monitor_name: &monitor.name,
+        target_name: &saved.target_name,
+        environment_name,
+        record: saved,
+        result_url: result_url.as_deref(),
+    };
+    for channel in channels {
+        if !channel.enabled || !channel.on_monitor || !monitor.channel_ids.contains(&channel.id) {
+            continue;
+        }
+        let payload = format_monitor_alert(&alert, channel.kind);
+        if let Err(error) = send_webhook(counted_engine.as_ref(), &channel.url, &payload).await {
+            tracing::warn!(
+                monitor = %monitor.id,
+                channel = %channel.id,
+                %error,
+                "monitor notification webhook failed"
+            );
+        }
+    }
+}
+
+fn now_utc() -> Timestamp {
+    Timestamp::from_utc(jiff::Timestamp::now())
+}
+
+fn now_after(base: Timestamp, elapsed: Duration) -> Timestamp {
+    let secs = base
+        .as_second()
+        .saturating_add(i64::try_from(elapsed.as_secs()).unwrap_or(0));
+    Timestamp::from_unix(secs)
+}

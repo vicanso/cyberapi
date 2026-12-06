@@ -14,6 +14,8 @@ conformance = ["cyberapi-store/conformance"]
 
 # Server only: the bridge links this crate, the GUI never does.
 [dependencies]
+aes-gcm = { workspace = true }
+base64 = { workspace = true }
 jiff = { workspace = true }
 cyberapi-core = { workspace = true }
 cyberapi-store = { workspace = true }

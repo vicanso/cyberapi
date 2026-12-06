@@ -43,6 +43,7 @@ pub mod mcp;
 pub mod media;
 pub mod mock;
 pub mod model;
+pub mod monitor;
 pub mod oauth;
 pub mod prefs;
 pub mod proxy;

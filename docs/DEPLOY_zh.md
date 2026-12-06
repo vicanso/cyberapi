@@ -138,8 +138,8 @@ helm install cyberapi deploy/helm/cyberapi \
 
 - **数据库**：`store.existingSecret`（及 `store.existingSecretKey`，默认 `store-url`）指向你自己的 Secret；或者用 `store.url`，由 chart 写进它生成的 Secret。两者都没有时拒绝安装。
 - **第一个管理员**：`setupToken.value` 或 `setupToken.existingSecret`；都没有时初始化 token 在日志里（`kubectl logs deploy/cyberapi | grep -i "setup token"`）。
-- **上面的选项**都有对应的 value：`bridge.basePath`（Ingress 的路径要和它一致）、`bridge.allowTargets`（列表）、`bridge.publicOnly`（默认开启；请求只发往公网地址）、`bridge.maxSends`（*0.4.1*；留空即 bridge 的默认值）、`bridge.insecureCookie`、`bridge.oidc`（*0.4.1*；issuer、client id、client secret，以及可选的回调地址）、`bridge.gitMirror`（*0.7.1*；单向 Git 镜像选项，启用时自动挂载 `/tmp` 并支持 `sshKeySecret` / `sshKnownHostsConfigMap`），其余用 `bridge.extraArgs` / `bridge.extraEnv`。
-- **一个副本**（`replicaCount: 1`）：登录限流、MCP 调用限制和同时发送的请求数都是在各自进程里计数的；开启 `bridge.gitMirror.url` 且部署多个副本时，会通过数据库顾问锁只让其中一个实例推送。Pod 以非 root 用户、只读根文件系统运行，连上数据库后才算就绪。
+- **上面的选项**都有对应的 value：`bridge.basePath`（Ingress 的路径要和它一致）、`bridge.allowTargets`（列表）、`bridge.publicOnly`（默认开启；请求只发往公网地址）、`bridge.maxSends`（*0.4.1*；留空即 bridge 的默认值）、`bridge.insecureCookie`、`bridge.oidc`（*0.4.1*；issuer、client id、client secret，以及可选的回调地址）、`bridge.gitMirror`（*0.7.1*；单向 Git 镜像选项，启用时自动挂载 `/tmp` 并支持 `sshKeySecret` / `sshKnownHostsConfigMap`）、`bridge.publicUrl`（*0.7.1*；通知链接使用的外部基准地址）、`bridge.monitors`（*0.7.1*；定时监控密钥 Secret 挂载、最短间隔和保留记录数），其余用 `bridge.extraArgs` / `bridge.extraEnv`。
+- **一个副本**（`replicaCount: 1`）：登录限流、MCP 调用限制和同时发送的请求数都是在各自进程里计数的；开启 `bridge.gitMirror.url` 且部署多个副本时，会通过数据库顾问锁只让其中一个实例推送；多个副本上的定时监控调度器同样通过数据库顾问锁只由一个实例领跑执行。Pod 以非 root 用户、只读根文件系统运行，连上数据库后才算就绪。
 - **TLS** 交给 Ingress（`ingress.tls`），这样登录 Cookie 保持 `Secure`。要用 chart 之外的版本就设 `image.tag`（`nightly` 跟随 `main`）。
 
 ## 选项
@@ -168,6 +168,10 @@ helm install cyberapi deploy/helm/cyberapi \
 | `--git-mirror-committer-email <邮箱>` | `CYBERAPI_BRIDGE_GIT_MIRROR_COMMITTER_EMAIL` | *0.7.1*。镜像提交使用的提交者邮箱，默认 `cyberapi@localhost`。 |
 | `--git-mirror-allow <列表>` | `CYBERAPI_BRIDGE_GIT_MIRROR_ALLOW` | *0.7.1*。可选白名单，逗号分隔的项目 ID、团队 ID、团队名或 `personal-<用户名>`；不填则镜像全部项目。 |
 | `--git-mirror-cache-dir <目录>` | `CYBERAPI_BRIDGE_GIT_MIRROR_CACHE_DIR` | *0.7.1*。存放本地 bare 缓存仓库的可写目录，默认使用系统临时目录。 |
+| `--monitor-key-file <路径>` | `CYBERAPI_BRIDGE_MONITOR_KEY_FILE` | *0.7.1*。32 字节主密钥文件路径（原始字节、64 位十六进制或 base64），用于在服务端加密存放[定时监控](./CHECKS_zh.md#监控)的监控凭据。 |
+| `--monitor-min-interval <秒>` | `CYBERAPI_BRIDGE_MONITOR_MIN_INTERVAL` | *0.7.1*。监控计划允许的最短时间间隔（秒），默认 `300`（5 分钟）。 |
+| `--monitor-keep-runs <n>` | `CYBERAPI_BRIDGE_MONITOR_KEEP_RUNS` | *0.7.1*。每个定时监控在数据库保留的最近运行记录条数，默认 `50`。 |
+| `--public-url <url>` | `CYBERAPI_BRIDGE_PUBLIC_URL` | *0.7.1*。对外访问的浏览器基准地址，用于在监控告警与通知消息中附上结果直达链接。 |
 | `--insecure-cookie` | | 登录 Cookie 不带 `Secure`，用于在自己机器上走纯 HTTP。 |
 | `--www <dir>` | | 用这个目录作为页面，代替内置的页面（开发用）。 |
 | | `RUST_LOG` | 日志详细程度：默认 `info`，`debug` 更详细。日志写到标准输出。 |
@@ -232,7 +236,7 @@ server {
 - 要访问内网，或 bridge 本机上的服务，就放行那个网段：`CYBERAPI_BRIDGE_ALLOW_TARGETS=10.1.0.0/16,192.168.10.0/24`，或 `127.0.0.1/32`。在容器里，`127.0.0.1` 是容器自己；宿主机上的接口要用宿主机的地址访问。
 - `--public-only`（`CYBERAPI_BRIDGE_PUBLIC_ONLY`）从 *0.2.2* 起就接受。*0.3.1* 起不写它也只发往公网；把这个变量设成 false 也不会开放内网。
 
-放行写的是地址（CIDR），不是域名：检查的是域名解析后的地址，只放行一个域名的话，它可以解析到任何地方。每个账号同时最多有 16 个请求在发送，所有账号合起来最多 `--max-sends` 个（默认 64，*0.4.1*），再多的会立即回复“忙”，不会排队。
+放行写的是地址（CIDR），不是域名：检查的是域名解析后的地址，只放行一个域名的话，它可以解析到任何地方。每个账号同时最多有 16 个请求在发送，所有账号合起来最多 `--max-sends` 个（默认 64，*0.4.1*），再多的会立即回复“忙”，不会排队。定时监控发出的接口请求和状态变化通知 Webhook 也遵守同一套目标地址限制，并计入 `--max-sends` 全局并发上限（*0.7.1*）。
 
 bridge 总是自己连接每台服务器，不经过代理：既不读它所在环境的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`，也不用桌面版的代理设置（页面的请求不带这项设置）。经过代理的话，上面的地址检查就只查到代理本身。
 

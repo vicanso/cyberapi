@@ -494,10 +494,55 @@ pub const RUN_RECORDS_MONITOR_SUMMARIES_OF: &str =
 pub const RUN_RECORD_GET: &str = "SELECT doc FROM run_records \
     WHERE collection = $1 AND id = $2 AND (monitor_id IS NOT NULL OR account = $3)";
 
+// ---- G7 / R16a: monitors & notification channels --------------------------------
+
+pub const CHANNELS_OF: &str = "SELECT id, collection, name, kind, url, on_monitor, on_project_change, enabled, created_at \
+    FROM notification_channels WHERE collection = $1 ORDER BY seq";
+pub const CHANNEL_GET: &str = "SELECT id, collection, name, kind, url, on_monitor, on_project_change, enabled, created_at \
+    FROM notification_channels WHERE collection = $1 AND id = $2";
+pub const CHANNEL_INSERT: &str = "INSERT INTO notification_channels \
+    (id, collection, name, kind, url, on_monitor, on_project_change, enabled, created_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+pub const CHANNEL_UPDATE: &str = "UPDATE notification_channels \
+    SET name = $1, kind = $2, url = $3, on_monitor = $4, on_project_change = $5, enabled = $6 \
+    WHERE collection = $7 AND id = $8";
+pub const CHANNEL_DELETE: &str = "DELETE FROM notification_channels WHERE collection = $1 AND id = $2";
+
+pub const MONITORS_OF: &str = "SELECT id, collection, name, folder, environment, cron, delay_ms, retries, bail, \
+    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at \
+    FROM monitors WHERE collection = $1 ORDER BY seq";
+pub const MONITOR_GET: &str = "SELECT id, collection, name, folder, environment, cron, delay_ms, retries, bail, \
+    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at \
+    FROM monitors WHERE collection = $1 AND id = $2";
+pub const MONITOR_INSERT: &str = "INSERT INTO monitors \
+    (id, collection, name, folder, environment, cron, delay_ms, retries, bail, channel_ids, credentials, enabled, \
+    last_run_at, next_run_at, next_run_unix, running_until_unix, last_status, last_run_id, created_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14, NULL, NULL, NULL, $15)";
+pub const MONITOR_UPDATE: &str = "UPDATE monitors \
+    SET name = $1, folder = $2, environment = $3, cron = $4, delay_ms = $5, retries = $6, bail = $7, \
+    channel_ids = $8, credentials = $9, enabled = $10, next_run_at = $11, next_run_unix = $12 \
+    WHERE collection = $13 AND id = $14";
+pub const MONITOR_UPDATE_CHANNEL_IDS: &str = "UPDATE monitors SET channel_ids = $1 WHERE collection = $2 AND id = $3";
+pub const MONITOR_DELETE: &str = "DELETE FROM monitors WHERE collection = $1 AND id = $2";
+pub const RUN_RECORDS_DELETE_MONITOR: &str = "DELETE FROM run_records WHERE collection = $1 AND monitor_id = $2";
+pub const MONITORS_DUE: &str = "SELECT id, collection FROM monitors \
+    WHERE enabled = 1 AND next_run_unix IS NOT NULL AND next_run_unix <= $1 \
+    AND (running_until_unix IS NULL OR running_until_unix <= $2) \
+    ORDER BY next_run_unix ASC, seq ASC LIMIT $3";
+pub const MONITOR_CLAIM_LOCK: &str = "UPDATE monitors SET running_until_unix = $1 WHERE id = $2 AND (running_until_unix IS NULL OR running_until_unix <= $3)";
+pub const MONITOR_BY_ID: &str = "SELECT id, collection, name, folder, environment, cron, delay_ms, retries, bail, \
+    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at \
+    FROM monitors WHERE id = $1";
+pub const MONITOR_COLLECTION_META: &str = "SELECT name, description FROM collections WHERE id = $1";
+pub const MONITOR_FINISH_RUN: &str = "UPDATE monitors \
+    SET last_run_at = $1, last_status = $2, last_run_id = $3, next_run_at = $4, next_run_unix = $5, running_until_unix = NULL \
+    WHERE id = $6";
+pub const MONITOR_RELEASE_CLAIM: &str = "UPDATE monitors SET running_until_unix = NULL WHERE id = $1";
+
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
-pub const PROBE_COUNTS: [&str; 14] = [
+pub const PROBE_COUNTS: [&str; 16] = [
     "SELECT COUNT(*) FROM collections WHERE id = $1",
     "SELECT COUNT(*) FROM folders WHERE collection = $1",
     "SELECT COUNT(*) FROM apis WHERE collection = $1",
@@ -506,6 +551,8 @@ pub const PROBE_COUNTS: [&str; 14] = [
     "SELECT COUNT(*) FROM collection_grants WHERE collection = $1",
     "SELECT COUNT(*) FROM responses WHERE collection = $1",
     "SELECT COUNT(*) FROM run_records WHERE collection = $1",
+    "SELECT COUNT(*) FROM monitors WHERE collection = $1",
+    "SELECT COUNT(*) FROM notification_channels WHERE collection = $1",
     "SELECT COUNT(*) FROM cookies WHERE collection = $1",
     "SELECT COUNT(*) FROM folder_settings WHERE collection = $1",
     "SELECT COUNT(*) FROM project_settings WHERE collection = $1",
@@ -660,6 +707,24 @@ mod tests {
         RUN_RECORDS_SUMMARIES_OF,
         RUN_RECORDS_MONITOR_SUMMARIES_OF,
         RUN_RECORD_GET,
+        CHANNELS_OF,
+        CHANNEL_GET,
+        CHANNEL_INSERT,
+        CHANNEL_UPDATE,
+        CHANNEL_DELETE,
+        MONITORS_OF,
+        MONITOR_GET,
+        MONITOR_INSERT,
+        MONITOR_UPDATE,
+        MONITOR_UPDATE_CHANNEL_IDS,
+        MONITOR_DELETE,
+        RUN_RECORDS_DELETE_MONITOR,
+        MONITORS_DUE,
+        MONITOR_CLAIM_LOCK,
+        MONITOR_BY_ID,
+        MONITOR_COLLECTION_META,
+        MONITOR_FINISH_RUN,
+        MONITOR_RELEASE_CLAIM,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {

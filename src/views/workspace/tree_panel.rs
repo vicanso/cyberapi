@@ -1127,6 +1127,19 @@ fn project_more_menu(
                 }),
         )
     });
+    let keeps_monitors = state.upgrade().is_some_and(|state| state.read(cx).keeps_monitors(cx));
+    let for_monitors = state.clone();
+    let menu = menu.when(keeps_monitors, |menu| {
+        menu.item(
+            PopupMenuItem::new(t!("monitors.open").to_string())
+                .icon(Icons::Monitor)
+                .on_click(move |_, window, cx| {
+                    if let Some(state) = for_monitors.upgrade() {
+                        super::monitors::open_monitors_dialog(state, window, cx);
+                    }
+                }),
+        )
+    });
     // G2 / G2b: the project's mock server (local on desktop, or shared on
     // the bridge for a server project); anyone sends, so anyone mocks.
     let for_mock = state.clone();
