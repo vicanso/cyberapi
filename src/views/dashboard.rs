@@ -34,14 +34,13 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Colorize as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::cell::{Cell, RefCell};
@@ -265,7 +264,7 @@ impl DashboardView {
                     editor.update(cx, |view, cx| view.submit(cx))
                 }
             };
-            dialog
+            crate::views::design::standard_dialog(dialog, cx)
                 .title(title.clone())
                 .w(px(500.))
                 .child(crate::views::dialog_body(editor.clone()))
@@ -319,7 +318,7 @@ impl DashboardView {
         let Some(first) = first else { return };
         let chosen: Rc<RefCell<TeamId>> = Rc::new(RefCell::new(first));
         let state = self.state.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let name = |team: &Team| match team.personal {
                 true => format!("{} · {}", team.name, t!("teams.personal")),
                 false => team.name.clone(),
@@ -340,7 +339,7 @@ impl DashboardView {
                     true
                 }
             };
-            dialog
+            crate::views::design::standard_dialog(dialog, cx)
                 .title(t!("sync.upload_title", name = collection.name).to_string())
                 .w(px(480.))
                 .child(crate::views::dialog_body(
@@ -400,9 +399,9 @@ impl DashboardView {
     /// back to those in none. The projects themselves are not touched.
     fn confirm_ungroup(&mut self, name: String, count: usize, window: &mut Window, cx: &mut Context<Self>) {
         let app = AppStore::global(cx).state().clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (app, name) = (app.clone(), name.clone());
-            alert
+            crate::views::design::standard_alert(alert, cx)
                 .title(t!("dashboard.ungroup_title", name = name).to_string())
                 .description(i18n::counted("dashboard.ungroup_description", count))
                 .confirm()
@@ -418,9 +417,9 @@ impl DashboardView {
     /// Server-sync §3.3: the project's unsynced changes given up.
     fn confirm_discard(&mut self, collection: Collection, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (state, id) = (state.clone(), collection.id.clone());
-            alert
+            crate::views::design::standard_alert(alert, cx)
                 .title(t!("sync.discard_title").to_string())
                 .description(t!("sync.discard_description").to_string())
                 .confirm()
@@ -462,9 +461,9 @@ impl DashboardView {
             true => format!("{description}\n{}", t!("dashboard.delete_backed_up")),
             false => description,
         };
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (state, id) = (state.clone(), collection.id.clone());
-            alert
+            crate::views::design::standard_alert(alert, cx)
                 .title(t!("dashboard.delete_title", name = collection.name).to_string())
                 .description(description.clone())
                 .confirm()
@@ -505,6 +504,7 @@ impl DashboardView {
                     .bg(cx.theme().muted)
                     .text_xs()
                     .text_color(muted)
+                    .font_features(crate::views::design::tabular_nums())
                     .child(match shown {
                         Some(shown) => format!("{shown} / {total}"),
                         None => total.to_string(),
@@ -583,9 +583,13 @@ impl DashboardView {
         let sync = unsynced.map(|behind| sync_chip(collection.id.clone(), behind, syncing, unreachable, &self.state));
         let theme = cx.theme();
         let (ring, muted) = (theme.ring, theme.muted_foreground);
-        let surface = card_surface(cx);
+        let radius = theme.radius_lg;
+        let surface = crate::views::design::card_surface(cx);
         let hover_bg = theme.list_hover;
-        let border = theme.border;
+        let border = crate::views::design::card_border(cx);
+        let shadow = crate::views::design::card_shadow(cx);
+        let hover_shadow = crate::views::design::card_hover_shadow(cx);
+        let active_bg = crate::views::design::active_card_bg(cx);
         let key = collection.id.to_string();
         let opened = collection.clone();
         let actions = CardActions {
@@ -608,12 +612,14 @@ impl DashboardView {
             .justify_between()
             .gap_3()
             .p_4()
-            .rounded(theme.radius_lg)
+            .rounded(radius)
             .border_1()
             .border_color(border)
             .bg(surface)
+            .shadow(shadow)
             .cursor_pointer()
-            .hover(move |style| style.border_color(ring).bg(hover_bg))
+            .hover(move |style| style.border_color(ring).bg(hover_bg).shadow(hover_shadow))
+            .active(move |style| style.bg(active_bg))
             .on_click(move |_, _, cx| {
                 let state = AppStore::global(cx).state().clone();
                 state.update(cx, |state, cx| state.open_collection(opened.clone(), cx));
@@ -640,6 +646,7 @@ impl DashboardView {
                                             .truncate()
                                             .text_base()
                                             .font_semibold()
+                                            .line_height(rems(1.3))
                                             .child(marked(&collection.name, keyword, cx)),
                                     )
                                     // UI-6: a project bound to an OpenAPI / source
@@ -717,6 +724,7 @@ impl DashboardView {
                     .pl(px(44.))
                     .text_xs()
                     .text_color(muted)
+                    .font_features(crate::views::design::tabular_nums())
                     .child(div().flex_1().child(updated_label(collection.updated_at, now)))
                     .children(sync)
                     .when_some(place, |this, place| this.child(div().truncate().child(place)))
@@ -864,11 +872,19 @@ impl DashboardView {
         let muted = theme.muted_foreground;
         let label = name.clone().unwrap_or_else(|| t!("dashboard.ungrouped").to_string());
         let toggled = name.clone();
+        let hover = theme.accent;
+        let wash = crate::views::design::active_wash(cx);
+        let radius = theme.radius;
         h_flex()
             .id(("dashboard-group", index))
             .gap_2()
+            .px_1p5()
+            .py_0p5()
+            .rounded(radius)
             .items_center()
             .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(wash))
             .on_click(move |_, _, cx| {
                 let app = AppStore::global(cx).state().clone();
                 app.update(cx, |app, cx| app.toggle_group(toggled.as_deref(), cx));
@@ -1171,6 +1187,7 @@ impl Render for DashboardView {
         });
         v_flex()
             .size_full()
+            .bg(cx.theme().background)
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
@@ -1178,17 +1195,6 @@ impl Render for DashboardView {
             }))
             .child(self.render_toolbar(sort, total, shown, window, cx))
             .child(self.render_body(sort, window, cx))
-    }
-}
-
-/// One step off the page, the same lift zedis gives a connection card.
-/// `muted` is a whole panel and sat too far from the theme background.
-fn card_surface(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    if theme.is_dark() {
-        theme.background.lighten(1.0)
-    } else {
-        theme.background.darken(0.02)
     }
 }
 

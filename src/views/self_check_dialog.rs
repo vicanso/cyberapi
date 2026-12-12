@@ -34,8 +34,8 @@ pub fn open_self_check_dialog(window: &mut Window, cx: &mut App) {
     let state = cx.new(SelfCheckState::new);
     let view = cx.new(|cx| SelfCheckView::new(state, cx));
     let rem = cx.theme().font_size;
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("self_check.title").to_string())
             .w(px(640.))
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))

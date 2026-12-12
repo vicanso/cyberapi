@@ -41,8 +41,8 @@ pub fn open_mcp_dialog(window: &mut Window, cx: &mut App) {
         state
     });
     let view = cx.new(|cx| McpTokens::new(local_mcp, state, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("mcp.title").to_string())
             .w(px(620.))
             .child(crate::views::dialog_body(view.clone()))

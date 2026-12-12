@@ -42,7 +42,7 @@ pub fn open_find_replace_dialog(
     window.open_dialog(cx, move |dialog, _, cx| {
         let has_hits = !view.read(cx).plan.hits.is_empty();
         let apply_view = view.clone();
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("find_replace.title", name = &title_name).to_string())
             .w(px(640.))
             .child(crate::views::dialog_body(view.clone()))

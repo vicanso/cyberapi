@@ -100,10 +100,15 @@ impl HistoryRow {
 
     /// Two lines: the answer, then what it sent; `name` before the path,
     /// the API it was of, where that is not plain.
-    pub(super) fn render(&self, name: Option<&str>, width: f32, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn render(&self, name: Option<&str>, width: Option<f32>, cx: &App) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
+        let name_max = width.map_or(px(180.), |w| px(w * 0.4));
         v_flex()
-            .w(px(width))
+            .map(|this| match width {
+                Some(w) => this.w(px(w)),
+                None => this.w_full().min_w_0(),
+            })
+            .font_features(crate::views::design::tabular_nums())
             .child(
                 h_flex()
                     .gap_3()
@@ -111,12 +116,13 @@ impl HistoryRow {
                     .child(
                         div()
                             .w(px(36.))
+                            .flex_none()
                             .font_semibold()
                             .text_color(self.color)
                             .child(self.status.clone()),
                     )
-                    .child(div().flex_1().child(self.measures.clone()))
-                    .child(div().text_color(muted).child(self.when.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(self.measures.clone()))
+                    .child(div().flex_none().text_color(muted).child(self.when.clone())),
             )
             // What it sent: the method, and where.
             .child(
@@ -133,7 +139,7 @@ impl HistoryRow {
                             .child(super::method_label(self.method)),
                     )
                     .when_some(name.map(str::to_string), |row, name| {
-                        row.child(div().flex_none().max_w(px(width * 0.4)).truncate().child(name))
+                        row.child(div().flex_none().max_w(name_max).truncate().child(name))
                     })
                     .child(
                         div()
@@ -673,7 +679,7 @@ impl ResponsePanel {
                 let (this, id) = (this.clone(), row.id.clone());
                 let row = row.clone();
                 menu.item(
-                    PopupMenuItem::element(move |_, cx| row.render(None, 300., cx))
+                    PopupMenuItem::element(move |_, cx| row.render(None, Some(300.), cx))
                         .checked(shown_id.as_deref() == Some(id.as_str()))
                         .on_click(move |_, _, cx| {
                             let _ = this.update(cx, |this, cx| {
@@ -741,6 +747,7 @@ impl ResponsePanel {
                     .min_w_0()
                     .overflow_hidden()
                     .items_center()
+                    .font_features(crate::views::design::tabular_nums())
                     .when_some(live.filter(|(status, ..)| *status > 0), |this, (status, ..)| {
                         this.child(pill(
                             format!("{status} {}", status_text(status)),
@@ -783,7 +790,12 @@ impl ResponsePanel {
                     div()
                         .id("response-assertions")
                         .flex_none()
+                        .rounded_full()
                         .cursor_pointer()
+                        .active({
+                            let wash = crate::views::design::active_wash(cx);
+                            move |style| style.bg(wash)
+                        })
                         .on_click(move |_, _, cx| {
                             let _ = workspace.update(cx, |workspace, cx| {
                                 workspace.set_tab(&api, cyberapi_core::prefs::RequestTab::Assertions, cx)
@@ -800,6 +812,7 @@ impl ResponsePanel {
                     .overflow_hidden()
                     .items_center()
                     .text_sm()
+                    .font_features(crate::views::design::tabular_nums())
                     .child(status)
                     .child(
                         div()
@@ -837,7 +850,7 @@ impl ResponsePanel {
             .items_center()
             .overflow_hidden()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(div().flex_1().w(px(0.)).min_w_0().overflow_hidden().child(status))
             // #63: finding text in the shown editor, and narrowing a JSON
             // body in Pretty and Tree. Here, not by the view switch: the
@@ -1538,7 +1551,7 @@ impl ResponsePanel {
             .py_1p5()
             .gap_1()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 Input::new(&self.filter)
                     .small()
@@ -1689,7 +1702,7 @@ impl ResponsePanel {
             .gap_1p5()
             .items_center()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.search)
@@ -2073,7 +2086,7 @@ impl ResponsePanel {
                 timing_row(t!("response.total").to_string(), stats.total, muted, Some(whole), track)
                     .font_semibold()
                     .border_t_1()
-                    .border_color(theme.border)
+                    .border_color(crate::views::design::subtle_hairline(cx))
                     .pt_1(),
             );
         // Nothing was timed (it failed before it went out): no line of dashes.
@@ -2213,7 +2226,7 @@ impl ResponsePanel {
             .gap_1()
             .pt_2()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 h_flex()
                     .px_2()
@@ -2461,7 +2474,14 @@ fn timing_row(
                 .bg(track)
                 .children(bar),
         )
-        .child(div().w(px(80.)).flex_none().text_right().child(shown))
+        .child(
+            div()
+                .w(px(80.))
+                .flex_none()
+                .text_right()
+                .font_features(crate::views::design::tabular_nums())
+                .child(shown),
+        )
 }
 
 fn copy(text: String, window: &mut Window, cx: &mut App) {
@@ -2798,7 +2818,7 @@ impl Render for ResponsePanel {
             .size_full()
             .track_focus(&self.focus)
             .border_l_1()
-            .border_color(cx.theme().border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .on_action(cx.listener(|this, _: &gpui_kit::component::input::Search, window, cx| {
                 this.open_search(window, cx);
             }))

@@ -180,8 +180,8 @@ pub(in crate::views::workspace) fn open_generate_sample_body(
 }
 
 fn open_modal(title: String, view: Entity<AiActionDialog>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(720.))
             .child(crate::views::dialog_body(view.clone()))

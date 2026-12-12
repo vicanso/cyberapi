@@ -61,8 +61,8 @@ pub fn open_variables_dialog(
     let workspace = workspace.clone();
     let editor = cx.new(|cx| VariablesEditor::new(state, workspace, editable, window, cx));
     let (title, _) = describe(category);
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(780.))
             .child(crate::views::dialog_body(editor.clone()))

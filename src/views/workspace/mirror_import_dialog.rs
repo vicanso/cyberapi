@@ -47,7 +47,7 @@ pub fn open_mirror_import_dialog(state: WeakEntity<WorkspaceState>, window: &mut
             }
         };
         let can_submit = view.read(cx).loaded.is_some();
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("import.mirror_dialog_title").to_string())
             .w(px(720.))
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))

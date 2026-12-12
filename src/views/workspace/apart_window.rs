@@ -67,6 +67,7 @@ pub fn open_apart(workspace: Entity<WorkspaceState>, id: ItemId, display: Option
         ))),
         window_min_size: Some(size(px(640.), px(420.))),
         titlebar: Some(titlebar),
+        window_background: crate::views::design::window_background_appearance(cx),
         ..TitleBar::window_options()
     };
     let (built, kept) = (workspace.clone(), id.clone());
@@ -335,6 +336,10 @@ impl Render for ApartView {
             self.focus.focus(window, cx);
         }
         let theme = cx.theme();
+        let translucent = crate::views::design::translucent_active(cx);
+        let bg = theme.background;
+        let titlebar_bg = crate::views::design::titlebar_bg(cx);
+        let hairline = crate::views::design::subtle_hairline(cx);
         let name = self
             .title
             .strip_prefix(&format!("{APP_NAME} - "))
@@ -352,7 +357,7 @@ impl Render for ApartView {
         let (find_response, search_response) = (self.response.downgrade(), self.response.downgrade());
         v_flex()
             .size_full()
-            .bg(theme.background)
+            .when(!translucent, |this| this.bg(bg))
             .text_color(theme.foreground)
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
@@ -372,7 +377,7 @@ impl Render for ApartView {
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|_, _: &super::CloseTab, window, _| window.remove_window()))
             .child(
-                TitleBar::new().child(
+                TitleBar::new().bg(titlebar_bg).border_color(hairline).child(
                     h_flex()
                         .flex_1()
                         .justify_center()
@@ -387,7 +392,7 @@ impl Render for ApartView {
                 ),
             )
             .child(
-                div().flex_1().min_h_0().w_full().child(
+                div().flex_1().min_h_0().w_full().bg(bg).child(
                     h_resizable("apart-columns")
                         .with_state(&self.columns)
                         .child(

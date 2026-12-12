@@ -43,8 +43,8 @@ pub fn open_transfer_dialog(
         false => t!("transfer.copy_title", name = name),
     }
     .to_string();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(520.))
             .child(crate::views::dialog_body(view.clone()))

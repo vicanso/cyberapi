@@ -160,6 +160,17 @@ pub fn set_page_visible(visible: bool) {
     cyberapi_gui::set_page_visible(visible);
 }
 
+/// Updates the browser's `prefers-reduced-motion: reduce` preference live.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn set_system_reduce_motion(reduced: bool) {
+    APP.with(|slot| {
+        if let Some(app) = slot.borrow().as_ref() {
+            app.update(|cx| cyberapi_gui::set_system_reduce_motion(reduced, cx));
+        }
+    });
+}
+
 // The page is the process: it lives until the tab closes, and so does this.
 #[cfg(target_family = "wasm")]
 thread_local! {

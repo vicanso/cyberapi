@@ -28,7 +28,7 @@ pub fn confirm_production(
         stop: false,
     });
     let send = std::rc::Rc::new(send);
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let go = {
             let (view, send) = (view.clone(), send.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -39,7 +39,7 @@ pub fn confirm_production(
                 false
             }
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("production.title").to_string())
             .w(px(520.))
             .child(crate::views::dialog_body(view.clone()))
@@ -126,9 +126,9 @@ mod tests {
                 cx,
                 move |_, window, cx| {
                     let told = told.clone();
-                    window.open_dialog(cx, move |dialog, _, _| {
+                    window.open_dialog(cx, move |dialog, _, cx| {
                         let told = told.clone();
-                        dialog.child(
+                        crate::views::design::standard_dialog(dialog, cx).child(
                             Button::new("asked")
                                 .primary()
                                 .label("asked")

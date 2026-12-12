@@ -66,6 +66,7 @@ fn step_header(
                 .text_xs()
                 .font_medium()
                 .text_color(badge_color)
+                .font_features(crate::views::design::tabular_nums())
                 .child(badge),
         )
         .into_any_element()

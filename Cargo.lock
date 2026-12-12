@@ -2363,6 +2363,7 @@ dependencies = [
  "js-sys",
  "keyring",
  "lsp-types",
+ "objc2-app-kit 0.3.2",
  "os_info",
  "pollster 1.0.3",
  "protox",

@@ -25,6 +25,7 @@
 
 | 轮次 | 日期 | Commit | 覆盖范围 | P0 / P1 / P2 | 结论 |
 | --- | --- | --- | --- | --- | --- |
+| Round 3 | 2026-12-11 | Apple Design 优化（基线 `840333d`） | 首页卡片阴影与暗色高光、macOS 半透明材质与实色回退、`tnum` 等宽数字、细线降噪、外观设置（动效/半透明材质）、`⌘K` 面板、居中弹窗、右侧抽屉（`Shortcuts`/`Recent`）、窄窗 `900×600` + `18px` | 0 / 1 / 0（1/1 已验证） | 1 个 `Recent responses` 抽屉行宽固定导致时间戳裁切 P1 已修复并复验通过 |
 | Round 2 | 2026-12-07 | Batch 6（基线 `a1b0140`） | `G10` 部署后自检弹窗（首次自动弹出 / 二次不重开 / 浅深 / `zh-CN` & `en` / `14px` & `18px`）与 `G9b` Git 镜像导入（`⌘K` 触发 / `B12` 差异预览 / 确认应用 `Not synced`） | 0 / 1 / 0（1/1 已验证） | 1 个桌面端直开项目启动竞态 P1 已修复并在隔离真窗口复验通过 |
 | Round 1 | 2026-11-25 | `e8ecba0` | 桌面端首页（空/有内容、浅/深）、工作区（空/多协议/Scratch、浅/深）、窄窗 `900×600` + `18px` + `en`/`zh-CN`、`⌘K` 命令面板、`⌘,` 设置窗 | 0 / 3 / 4（7/7 已验证） | 3 个 P1 溢出/重叠与 4 个 P2 体验项已全部修复并在隔离真窗口复验通过 |
 
@@ -50,6 +51,22 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R1-01 | P1 | 视觉与布局 | 示例：描述具体现象与触发步骤 | `src/views/...:123` | `01-shot.png` -> `01-fixed.png` | 待修复 / 已验证 |
 ```
+
+---
+
+### Round 3 — 2026-12-11（Apple Design 优化，基线 `840333d`）
+
+- **环境**：macOS（Host `Dark`）/ Desktop Debug（`CYBERAPI_DATA_DIR=/tmp/cyberapi-inspect-apple`，隔离 `CYBERAPI_LEGACY_DIR=/tmp/cyberapi-inspect-apple/no-legacy`）
+- **覆盖矩阵**（共 12 张 Retina 截图，复验后已清理 `/tmp/cyberapi-inspect-apple/`）：
+  - 首页：浅色 / 深色（`01-dashboard-light-14px.png`、`02-dashboard-dark-14px.png`，核对卡片阴影与深色顶部 inset 高光、等宽数字计数）
+  - 工作区：深色/浅色半透明材质（`03-workspace-dark-translucent.png`、`04-workspace-light-translucent.png`）、深色实色回退（`05-workspace-dark-opaque.png`）、窄窗 `900×600` + `18px` + `en`（`06-workspace-narrow-en-18px.png`）
+  - 设置窗口（外观：动效选择器与窗口半透明材质开关）：深色 `07-settings-2-49734.png`、浅色 `12-settings-light.png`
+  - 浮层与抽屉：`⌘K` 命令面板（`08-palette-dark.png`）、居中 `FadeSlide` 变量弹窗（`11-dialog-variables-light.png`）、右侧上下文抽屉 `SideDrawer`（深色 `09-drawer-shortcuts-dark.png`、浅色 `10-drawer-recent-light.png` -> 复验 `10-drawer-recent-light-fixed.png`、`10b-drawer-recent-narrow-18px-fixed.png`）
+- **日志健康**：`stderr-*.log` 均为空，独立复验与主流程无 panic、无业务 `WARN`/`ERROR`（仅 `07` 自动化脚本以 `⌘W` 关闭设置窗后紧接 `⌘K` 时记录 1 条 `gpui::fast::misc::reentrant_window` 对已关闭 `WindowId(2v1)` 分发输入错误）。
+
+| ID | 级别 | 维度 | 现象、修复方案与复现路径 | 源码位置 | 截图 / 复验 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| R3-01 | P1 | 视觉与布局 | **现象**：`Recent responses` 迁移至 `520px` 宽 `SideDrawer` 后，[recent_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/recent_dialog.rs#L80) 向 `HistoryRow::render` 传入固定宽度 `500.`，超出抽屉内部可用宽度，导致时间戳（如 `11-25 18:06`）紧贴右侧并在末位被裁切。<br>**修复**：将 `HistoryRow::render` 的 `width` 改为 `Option<f32>`；`None` 时铺满父容器 `.w_full().min_w_0()`，中间度量文案 `.flex_1().min_w_0().truncate()`，右侧时间戳 `.flex_none()` 固定显示；`recent_dialog.rs` 改传 `None`（下拉菜单与运行弹窗保留 `Some(...)`）。 | [response_panel.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/response_panel.rs#L102-L148), [recent_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/recent_dialog.rs#L80), [run_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/run_dialog.rs#L293-L294) | `10-drawer-recent-light.png` -> `10-drawer-recent-light-fixed.png`、`10b-drawer-recent-narrow-18px-fixed.png` | 已验证 |
 
 ---
 

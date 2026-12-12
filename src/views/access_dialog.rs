@@ -44,8 +44,8 @@ pub fn open_access_dialog(
     let state = cx.new(|_| DirectoryState::new(directory));
     let title = t!("access.title", name = collection.name).to_string();
     let editor = cx.new(|cx| AccessEditor::new(state, collection, Rc::new(on_moved), window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(640.))
             .child(crate::views::dialog_body(editor.clone()))

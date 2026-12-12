@@ -8,6 +8,8 @@
 
 use super::{KEY_CONTEXT, method_color, method_label, pin_action};
 use crate::states::WorkspaceState;
+use cyberapi_core::ItemId;
+use cyberapi_core::model::HttpMethod;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -15,10 +17,44 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    Anchor, AppContext as _, Context, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    rems,
 };
 use rust_i18n::t;
+
+#[derive(Clone)]
+struct DraggedPin {
+    id: ItemId,
+    name: SharedString,
+    method: HttpMethod,
+}
+
+impl Render for DraggedPin {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .px_2p5()
+            .py_1()
+            .gap_1p5()
+            .items_center()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(crate::views::design::overlay_border(cx))
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_xs()
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(rems(0.7))
+                    .font_bold()
+                    .text_color(method_color(self.method, cx))
+                    .child(method_label(self.method)),
+            )
+            .child(div().max_w(px(180.)).truncate().child(self.name.clone()))
+    }
+}
 
 pub struct PinsBar {
     state: Entity<WorkspaceState>,
@@ -26,6 +62,8 @@ pub struct PinsBar {
     scroll: ScrollHandle,
     /// Some tags are past the bar's end, as last laid out.
     overflowing: bool,
+    dragging: Option<ItemId>,
+    drop_target: Option<(ItemId, bool)>,
     _subscription: Subscription,
 }
 
@@ -36,6 +74,8 @@ impl PinsBar {
             state,
             scroll: ScrollHandle::new(),
             overflowing: false,
+            dragging: None,
+            drop_target: None,
             _subscription: subscription,
         }
     }
@@ -58,6 +98,10 @@ impl PinsBar {
 
 impl Render for PinsBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.drop_target = None;
+            self.dragging = None;
+        }
         self.watch_overflow(window, cx);
         let all = self.overflowing.then(|| self.render_all());
         let state = self.state.read(cx);
@@ -66,9 +110,24 @@ impl Render for PinsBar {
         let any = !pinned.is_empty();
         let shortcuts = crate::this_build::takes_browser_keys();
         let theme = cx.theme();
+        let primary = theme.primary;
         let tags = pinned.into_iter().enumerate().map(|(index, api)| {
             let active = selected.as_ref() == Some(&api.id);
             let (select_id, unpin_id, menu_id) = (api.id.clone(), api.id.clone(), api.id.clone());
+            let drag_id = api.id.clone();
+            let target_id = api.id.clone();
+            let is_dragging = self.dragging.as_ref() == Some(&api.id);
+            let drop_side = self
+                .drop_target
+                .as_ref()
+                .filter(|(target, _)| *target == api.id)
+                .map(|&(_, after)| after);
+            let dragged_pin = DraggedPin {
+                id: api.id.clone(),
+                name: api.name.clone().into(),
+                method: api.request.method,
+            };
+            let drag_view = cx.entity().downgrade();
             let menu_state = self.state.downgrade();
             let group = SharedString::from(format!("pin-{index}"));
             // The whole name, and the key that selects it.
@@ -96,10 +155,48 @@ impl Render for PinsBar {
                 .rounded(theme.radius)
                 .border_1()
                 .text_xs()
+                .when(is_dragging, |tag| tag.opacity(0.45))
                 .cursor_pointer()
                 .occlude()
                 .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
+                })
+                .on_drag(dragged_pin, move |dragged, _, _, cx| {
+                    let _ = drag_view.update(cx, |this, cx| {
+                        this.dragging = Some(drag_id.clone());
+                        cx.notify();
+                    });
+                    cx.new(|_| dragged.clone())
+                })
+                .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedPin>, _, cx| {
+                    let dragged_id = event.drag(cx).id.clone();
+                    this.dragging = Some(dragged_id.clone());
+                    let next = if dragged_id == target_id {
+                        None
+                    } else {
+                        let bounds = event.bounds;
+                        let after = event.event.position.x > bounds.left() + bounds.size.width / 2.;
+                        Some((target_id.clone(), after))
+                    };
+                    if this.drop_target != next {
+                        this.drop_target = next;
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(|this, dragged: &DraggedPin, _, cx| {
+                    this.dragging = None;
+                    let Some((target, after)) = this.drop_target.take() else {
+                        cx.notify();
+                        return;
+                    };
+                    let id = dragged.id.clone();
+                    this.state
+                        .update(cx, |state, cx| state.move_pin(&id, &target, after, cx));
+                    cx.notify();
+                }))
+                .when_some(drop_side, |tag, after| {
+                    let bar = div().absolute().top_0().bottom_0().w(px(2.)).bg(primary);
+                    tag.child(if after { bar.right_0() } else { bar.left_0() })
                 })
                 .map(|tag| {
                     if active {
@@ -107,10 +204,13 @@ impl Render for PinsBar {
                             .border_color(theme.list_active_border)
                             .text_color(theme.foreground)
                     } else {
+                        let hover = theme.secondary_hover;
+                        let wash = crate::views::design::active_wash(cx);
                         tag.bg(theme.secondary)
                             .border_color(theme.border)
                             .text_color(theme.secondary_foreground)
-                            .hover(|style| style.bg(theme.secondary_hover))
+                            .hover(move |style| style.bg(hover))
+                            .active(move |style| style.bg(wash))
                     }
                 })
                 .child(
@@ -244,6 +344,7 @@ impl PinsBar {
                                 .child(
                                     div()
                                         .text_color(cx.theme().muted_foreground)
+                                        .font_features(crate::views::design::tabular_nums())
                                         .child(format!("{}", index + 1)),
                                 )
                                 .child(

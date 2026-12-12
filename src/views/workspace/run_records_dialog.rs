@@ -5,13 +5,13 @@
 use super::run_records_compare::render_comparison;
 use super::{method_color, method_label};
 use crate::states::{RunRecordsState, WorkspaceState};
+use crate::views::{close_side_drawer, design, open_side_drawer};
 use crate::{i18n, this_build};
 use cyberapi_core::response::format_duration;
 use cyberapi_core::run as rules;
 use cyberapi_core::run_record::{RunRecord, RunStepRecord, RunTrigger, StepStatus, report_cases, step_failure_lines};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
@@ -35,18 +35,16 @@ pub fn open_run_records_dialog(
 ) {
     let state = cx.new(|cx| RunRecordsState::new(workspace.clone(), initial_id, monitor, cx));
     let view = cx.new(|cx| RunRecordsView::new(workspace, state, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    open_side_drawer(window, cx, move |drawer, _, _| {
+        drawer
             .title(t!("run_records.title").to_string())
-            .w(px(820.))
-            .on_ok(|_, _, _| false)
-            .child(crate::views::dialog_body(view.clone()))
+            .width(px(780.))
+            .scrollable(false)
+            .child(view.clone())
             .footer(
-                DialogFooter::new().child(
-                    Button::new("run-records-close")
-                        .label(t!("common.close").to_string())
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
+                Button::new("run-records-close")
+                    .label(t!("common.close").to_string())
+                    .on_click(|_, window, cx| close_side_drawer(window, cx)),
             )
     });
 }
@@ -163,6 +161,10 @@ fn render_summary_row(
         .when(selected, |row| row.bg(accent))
         .cursor_pointer()
         .hover(move |style| style.bg(accent))
+        .active({
+            let wash = design::active_wash(cx);
+            move |style| style.bg(wash)
+        })
         .child(
             h_flex()
                 .gap_2()
@@ -186,6 +188,7 @@ fn render_summary_row(
                         .text_xs()
                         .font_medium()
                         .text_color(badge_color)
+                        .font_features(design::tabular_nums())
                         .child(badge_text),
                 ),
         )
@@ -194,6 +197,7 @@ fn render_summary_row(
             h_flex()
                 .text_xs()
                 .text_color(muted)
+                .font_features(design::tabular_nums())
                 .justify_between()
                 .child(when)
                 .child(took),
@@ -260,11 +264,13 @@ fn render_step_row(
         .border_1()
         .border_color(border)
         .when(can_open, |row| {
+            let wash = design::active_wash(cx);
             row.cursor_pointer()
                 .hover(move |style| style.bg(accent))
+                .active(move |style| style.bg(wash))
                 .on_click(move |_, window, cx| {
                     ws.update(cx, |workspace, cx| workspace.select(&api_id, cx));
-                    window.close_dialog(cx);
+                    close_side_drawer(window, cx);
                 })
         })
         .child(
@@ -290,6 +296,7 @@ fn render_step_row(
                             .flex_none()
                             .text_xs()
                             .text_color(muted)
+                            .font_features(design::tabular_nums())
                             .child(format!("#{}", step.pass + 1)),
                     )
                 })
@@ -303,12 +310,20 @@ fn render_step_row(
                         .child(method_label(step.method)),
                 )
                 .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
-                .child(div().flex_none().text_xs().text_color(pill_color).child(status_label))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(pill_color)
+                        .font_features(design::tabular_nums())
+                        .child(status_label),
+                )
                 .child(
                     div()
                         .flex_none()
                         .text_xs()
                         .text_color(muted)
+                        .font_features(design::tabular_nums())
                         .child(format_duration(Duration::from_millis(step.duration_ms))),
                 ),
         )
@@ -501,6 +516,7 @@ impl Render for RunRecordsView {
             .collect();
 
         v_flex()
+            .size_full()
             .gap_2()
             .child(
                 h_flex()
@@ -539,7 +555,8 @@ impl Render for RunRecordsView {
             .child(
                 h_flex()
                     .gap_3()
-                    .h(px(460.))
+                    .flex_1()
+                    .min_h_0()
                     .child(
                         div()
                             .id("run-records-list")

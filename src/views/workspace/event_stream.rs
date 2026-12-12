@@ -215,6 +215,7 @@ impl EventStream {
                     .w(px(64.))
                     .flex_none()
                     .text_color(theme.muted_foreground)
+                    .font_features(crate::views::design::tabular_nums())
                     .child(at(event.at)),
             )
             .child(

@@ -12,6 +12,7 @@
 use super::{method_color, method_label};
 use crate::states::WorkspaceState;
 use cyberapi_core::ItemId;
+use cyberapi_core::model::HttpMethod;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,8 +22,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, IconName, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    Anchor, App, AppContext as _, Context, DragMoveEvent, Entity, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -52,6 +54,39 @@ fn tab_bar_background(cx: &App) -> Hsla {
     }
 }
 
+#[derive(Clone)]
+struct DraggedTab {
+    id: ItemId,
+    name: SharedString,
+    method: HttpMethod,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .px_2p5()
+            .py_1()
+            .gap_1p5()
+            .items_center()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(crate::views::design::overlay_border(cx))
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_xs()
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(rems(0.7))
+                    .font_bold()
+                    .text_color(method_color(self.method, cx))
+                    .child(method_label(self.method)),
+            )
+            .child(div().max_w(TAB_TITLE_MAX_WIDTH).truncate().child(self.name.clone()))
+    }
+}
+
 pub struct TabsBar {
     state: Entity<WorkspaceState>,
     scroll: ScrollHandle,
@@ -60,6 +95,8 @@ pub struct TabsBar {
     shown: Option<(ItemId, usize)>,
     /// UI-1: some tabs are past the row's end, as last laid out.
     overflowing: bool,
+    dragging: Option<ItemId>,
+    drop_target: Option<(ItemId, bool)>,
     _subscription: Subscription,
 }
 
@@ -71,6 +108,8 @@ impl TabsBar {
             scroll: ScrollHandle::new(),
             shown: None,
             overflowing: false,
+            dragging: None,
+            drop_target: None,
             _subscription: subscription,
         }
     }
@@ -214,6 +253,10 @@ impl TabsBar {
 
 impl Render for TabsBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.drop_target = None;
+            self.dragging = None;
+        }
         self.watch_overflow(window, cx);
         let all = self.overflowing.then(|| self.render_all());
         let state = self.state.read(cx);
@@ -259,7 +302,7 @@ impl Render for TabsBar {
         let tab_bar_bg = tab_bar_background(cx);
         let theme = cx.theme();
         let (border, muted, active_bg, foreground, primary, hover_bg) = (
-            theme.border,
+            crate::views::design::subtle_hairline(cx),
             theme.muted_foreground,
             theme.background,
             theme.foreground,
@@ -295,6 +338,20 @@ impl Render for TabsBar {
                 } else {
                     method_color(method, cx).opacity(0.72)
                 };
+                let is_dragging = self.dragging.as_ref() == Some(&id);
+                let drop_side = self
+                    .drop_target
+                    .as_ref()
+                    .filter(|(target, _)| *target == id)
+                    .map(|&(_, after)| after);
+                let dragged_tab = DraggedTab {
+                    id: id.clone(),
+                    name: name.clone().into(),
+                    method,
+                };
+                let drag_view = cx.entity().downgrade();
+                let drag_id = id.clone();
+                let target_id = id.clone();
                 h_flex()
                     .id(("api-tab", index))
                     .relative()
@@ -307,8 +364,46 @@ impl Render for TabsBar {
                     .border_r_1()
                     .border_color(border)
                     .text_xs()
+                    .when(is_dragging, |tab| tab.opacity(0.45))
                     .cursor_pointer()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_drag(dragged_tab, move |dragged, _, _, cx| {
+                        let _ = drag_view.update(cx, |this, cx| {
+                            this.dragging = Some(drag_id.clone());
+                            cx.notify();
+                        });
+                        cx.new(|_| dragged.clone())
+                    })
+                    .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                        let dragged_id = event.drag(cx).id.clone();
+                        this.dragging = Some(dragged_id.clone());
+                        let next = if dragged_id == target_id {
+                            None
+                        } else {
+                            let bounds = event.bounds;
+                            let after = event.event.position.x > bounds.left() + bounds.size.width / 2.;
+                            Some((target_id.clone(), after))
+                        };
+                        if this.drop_target != next {
+                            this.drop_target = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                        this.dragging = None;
+                        let Some((target, after)) = this.drop_target.take() else {
+                            cx.notify();
+                            return;
+                        };
+                        let id = dragged.id.clone();
+                        this.state
+                            .update(cx, |state, cx| state.move_tab(&id, &target, after, cx));
+                        cx.notify();
+                    }))
+                    .when_some(drop_side, |tab, after| {
+                        let bar = div().absolute().top_0().bottom_0().w(px(2.)).bg(primary);
+                        tab.child(if after { bar.right_0() } else { bar.left_0() })
+                    })
                     // Active tab merges into the editor surface below without a
                     // bottom hairline; inactive tabs keep a 1px boundary on the trough.
                     .when(active, |tab| {
@@ -323,9 +418,11 @@ impl Render for TabsBar {
                         )
                     })
                     .when(!active, |tab| {
+                        let wash = crate::views::design::active_wash(cx);
                         tab.border_b_1()
                             .border_color(border)
                             .hover(move |style| style.bg(hover_bg))
+                            .active(move |style| style.bg(wash))
                     })
                     .child(
                         div()

@@ -54,12 +54,12 @@ fn open_for(workspace: Entity<WorkspaceState>, folder: Option<ItemId>, window: &
         None => t!("source.title").to_string(),
     };
     let view = cx.new(|cx| SourceView::new(workspace.downgrade(), folder, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let sync = {
             let view = view.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| view.update(cx, |view, cx| view.sync(window, cx))
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(600.))
             .child(crate::views::dialog_body(view.clone()))

@@ -4,15 +4,13 @@
 //! members, and what each is for. A type named in a field goes to that
 //! type; a field's name goes into the query, where its caret was.
 
+use crate::views::{close_side_drawer, design, open_side_drawer};
 use cyberapi_core::graphql_schema::{InputDef, Schema, TypeDef};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, RopeExt as _};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarAxis};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -35,29 +33,31 @@ pub fn open_schema_browser(
 ) {
     let browser = cx.new(|cx| SchemaBrowser::new(schema, query, window, cx));
     let fetch = std::rc::Rc::new(fetch);
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_side_drawer(window, cx, move |drawer, _, _| {
         let fetch = fetch.clone();
-        dialog
+        drawer
             .title(t!("editor.schema_title").to_string())
-            .w(px(820.))
-            .on_ok(|_, _, _| false)
+            .width(px(760.))
+            .scrollable(false)
             .child(browser.clone())
             .footer(
-                DialogFooter::new()
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
                     .child(
                         Button::new("schema-fetch")
                             .outline()
                             .label(t!("editor.schema_fetch_again").to_string())
                             .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
+                                close_side_drawer(window, cx);
                                 fetch(window, cx);
                             }),
                     )
-                    .child(div().flex_1())
                     .child(
                         Button::new("schema-close")
                             .label(t!("common.close").to_string())
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| close_side_drawer(window, cx)),
                     ),
             )
     });
@@ -123,7 +123,7 @@ impl SchemaBrowser {
             editor.set_cursor_position(position, window, cx);
             editor.insert(text, window, cx);
         });
-        window.close_dialog(cx);
+        close_side_drawer(window, cx);
     }
 
     fn row(&self, index: usize, name: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -147,6 +147,10 @@ impl SchemaBrowser {
             .cursor_pointer()
             .when(picked, |this| this.bg(theme.accent))
             .hover(|this| this.bg(theme.accent))
+            .active({
+                let wash = design::active_wash(cx);
+                move |this| this.bg(wash)
+            })
             .child(div().flex_1().min_w_0().truncate().text_sm().child(name.to_string()))
             .child(
                 div()
@@ -338,7 +342,7 @@ impl Render for SchemaBrowser {
                 .into_any_element(),
         };
         h_flex()
-            .h(px(480.))
+            .size_full()
             .gap_3()
             .child(
                 v_flex()

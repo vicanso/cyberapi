@@ -39,8 +39,8 @@ pub fn open_load_dialog(
 ) {
     let title = t!("load.title", name = name.clone()).to_string();
     let view = cx.new(|cx| LoadView::new(workspace, api, name, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(760.))
             .on_ok(|_, _, _| false)
@@ -284,6 +284,7 @@ impl LoadView {
                                 div()
                                     .text_sm()
                                     .font_semibold()
+                                    .font_features(crate::views::design::tabular_nums())
                                     .when(*bad, |this| this.text_color(danger))
                                     .child(value.clone()),
                             )
@@ -353,6 +354,7 @@ impl LoadView {
                             .flex_none()
                             .text_right()
                             .text_color(muted)
+                            .font_features(crate::views::design::tabular_nums())
                             .child(format!("× {count} ({pct:.1}%)")),
                     )
             }))

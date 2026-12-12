@@ -93,7 +93,7 @@ pub fn open_name_dialog_with(
                 true
             }
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(420.))
             .child(crate::views::dialog_body(

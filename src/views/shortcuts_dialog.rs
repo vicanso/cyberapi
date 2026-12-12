@@ -9,18 +9,19 @@ use super::workspace::{
     TreeNext, TreeOpen, TreePrevious, TreeRemove, TreeRename, TreeToggle,
 };
 use crate::this_build;
+use crate::views::open_side_drawer;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Action, AnyElement, App, AsKeystroke as _, IntoElement, ParentElement as _, Styled as _, Window, div, px,
 };
 use rust_i18n::t;
 
 pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
-        dialog
+    open_side_drawer(window, cx, |drawer, _, cx| {
+        drawer
             .title(t!("shortcuts.title").to_string())
-            .w(px(460.))
+            .width(px(420.))
             .child(shortcuts(cx))
     });
 }

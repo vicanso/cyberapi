@@ -13,10 +13,10 @@ use super::project_diff::ProjectDiffView;
 use crate::i18n;
 use crate::states::{MonitorsTab, WorkspaceState};
 use crate::views::inline_confirm::inline_confirm;
+use crate::views::{close_side_drawer, open_side_drawer};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -38,18 +38,21 @@ pub fn open_versions_dialog_at(
 ) {
     workspace.update(cx, |workspace, cx| workspace.load_versions(cx));
     let view = cx.new(|cx| VersionsView::new(workspace, initial_version, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    open_side_drawer(window, cx, move |drawer, _, cx| {
+        let width = if view.read(cx).is_comparing() {
+            px(820.)
+        } else {
+            px(560.)
+        };
+        drawer
             .title(t!("versions.title").to_string())
-            .w(px(560.))
-            .on_ok(|_, _, _| false)
+            .width(width)
+            .scrollable(false)
             .child(view.clone())
             .footer(
-                DialogFooter::new().child(
-                    Button::new("versions-close")
-                        .label(t!("common.close").to_string())
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
+                Button::new("versions-close")
+                    .label(t!("common.close").to_string())
+                    .on_click(|_, window, cx| close_side_drawer(window, cx)),
             )
     });
 }
@@ -95,6 +98,10 @@ impl VersionsView {
             pending_compare,
             _observe: observe,
         }
+    }
+
+    fn is_comparing(&self) -> bool {
+        self.comparing.is_some()
     }
 
     /// G8: version `id` compared with the project now, or with the
@@ -221,6 +228,7 @@ impl VersionsView {
             Some(Ok(diff)) => diff.clone().into_any_element(),
         };
         v_flex()
+            .size_full()
             .gap_2()
             .child(header)
             .child(
@@ -229,7 +237,14 @@ impl VersionsView {
                     .text_color(muted)
                     .child(t!("versions.compare_hint").to_string()),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("versions-compare-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 }
@@ -372,53 +387,48 @@ impl Render for VersionsView {
                 v_flex().children(banner).child(list_el).into_any_element()
             }
         };
-        crate::views::dialog_body(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(hint.to_string()),
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(hint.to_string()),
+                    )
+                    .when(keeps_channels, |row| {
+                        let ws = ws_channels.clone();
+                        row.child(
+                            Button::new("versions-open-channels")
+                                .outline()
+                                .xsmall()
+                                .icon(Icons::Send)
+                                .label(t!("versions.channels_button").to_string())
+                                .on_click(move |_, window, cx| {
+                                    let ws = ws.clone();
+                                    close_side_drawer(window, cx);
+                                    window.defer(cx, move |window, cx| {
+                                        super::monitors::open_monitors_dialog_at(ws, MonitorsTab::Channels, window, cx);
+                                    });
+                                }),
                         )
-                        .when(keeps_channels, |row| {
-                            let ws = ws_channels.clone();
-                            row.child(
-                                Button::new("versions-open-channels")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icons::Send)
-                                    .label(t!("versions.channels_button").to_string())
-                                    .on_click(move |_, window, cx| {
-                                        let ws = ws.clone();
-                                        window.close_dialog(cx);
-                                        window.defer(cx, move |window, cx| {
-                                            super::monitors::open_monitors_dialog_at(
-                                                ws,
-                                                MonitorsTab::Channels,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .id("versions-list")
-                        .max_h(px(420.))
-                        .overflow_y_scroll()
-                        .child(body),
-                ),
-        )
-        .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .id("versions-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
     }
 }

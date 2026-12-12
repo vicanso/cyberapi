@@ -48,7 +48,7 @@ pub fn open_group_dialog(
                     window.close_dialog(cx);
                 })
         });
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(420.))
             .child(crate::views::dialog_body(

@@ -23,7 +23,7 @@ pub fn open_conflict_dialog(
     let (mine, servers) = (Rc::new(mine), Rc::new(servers));
     window.open_dialog(cx, move |dialog, _, cx| {
         let (mine, servers) = (mine.clone(), servers.clone());
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(460.))
             .child(

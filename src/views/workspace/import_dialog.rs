@@ -891,7 +891,7 @@ fn open(
             });
         })
         .detach();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let submit = {
             let (view, import) = (view.clone(), import.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -931,7 +931,7 @@ fn open(
                 }
             }
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(720.))
             .child(crate::views::dialog_body(view.clone()))

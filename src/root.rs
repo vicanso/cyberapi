@@ -12,7 +12,7 @@ use crate::views::{
 use cyberapi_core::model::VariableCategory;
 #[cfg(not(target_family = "wasm"))]
 use cyberapi_core::prefs::{MonitorPlacement, fills_monitor};
-use cyberapi_core::prefs::{TextPrefs, ThemeMode};
+use cyberapi_core::prefs::{MotionPreference, TextPrefs, ThemeMode};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -21,6 +21,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode as ComponentThemeMode, TitleBar, WindowExt as _, h_flex,
     try_parse_color, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, WeakEntity, Window, div, hsla, px,
@@ -76,6 +77,8 @@ pub struct CyberApi {
     theme: ThemeMode,
     text: TextPrefs,
     language: Option<String>,
+    motion: MotionPreference,
+    translucent: bool,
     _subscriptions: Vec<Subscription>,
     /// A windowed position waiting until it stops moving. A zoom drops it,
     /// so an animation frame never becomes the size to restore.
@@ -93,6 +96,7 @@ impl CyberApi {
         let state = AppStore::global(cx).state().clone();
         let prefs = state.read(cx).prefs().clone();
         apply_theme(prefs.theme, &prefs.text, window, cx);
+        crate::views::design::apply_motion_preference(prefs.motion, cx);
         let mut subscriptions = vec![
             // F14.1: "follow the system" keeps following it.
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -146,6 +150,8 @@ impl CyberApi {
             theme: prefs.theme,
             text: prefs.text,
             language: prefs.language,
+            motion: prefs.motion,
+            translucent: prefs.translucent_materials,
             _subscriptions: subscriptions,
             #[cfg(not(target_family = "wasm"))]
             pending_window: None,
@@ -295,6 +301,17 @@ impl CyberApi {
             self.text = prefs.text.clone();
             apply_text(&prefs.text, window, cx);
         }
+        if prefs.motion != self.motion {
+            self.motion = prefs.motion;
+            crate::views::design::apply_motion_preference(prefs.motion, cx);
+            window.refresh();
+        }
+        if prefs.translucent_materials != self.translucent {
+            self.translucent = prefs.translucent_materials;
+            window.set_background_appearance(crate::views::design::window_background_appearance(cx));
+            cx.refresh_windows();
+            cx.notify();
+        }
         if prefs.language != self.language {
             self.language = prefs.language.clone();
             crate::i18n::apply(prefs.language.as_deref());
@@ -392,6 +409,7 @@ fn apply_theme(mode: ThemeMode, text: &TextPrefs, window: &mut Window, cx: &mut 
     let accent = try_parse_color(if dark { "neutral-600" } else { "neutral-200" }).expect("neutral scale");
     Theme::update(cx, |theme| {
         theme.accent = accent;
+        crate::views::design::apply_motion_tokens(theme);
         // Notes come up in the bottom corner: in the top one they lay over
         // the response's buttons (text or tree, copy) for as long as they
         // stayed, and opening a project with unsynced changes shows one.
@@ -564,9 +582,9 @@ fn discard_item(menu: PopupMenu, workspace: WeakEntity<WorkspaceState>, cx: &App
             .icon(Icons::Undo2)
             .on_click(move |_, window, cx| {
                 let Some(workspace) = workspace.upgrade() else { return };
-                window.open_alert_dialog(cx, move |alert, _, _| {
+                window.open_alert_dialog(cx, move |alert, _, cx| {
                     let workspace = workspace.clone();
-                    alert
+                    crate::views::design::standard_alert(alert, cx)
                         .title(t!("sync.discard_title").to_string())
                         .description(t!("sync.discard_description").to_string())
                         .confirm()
@@ -657,9 +675,9 @@ fn confirm_restore(path: PathBuf, window: &mut Window, cx: &mut App) {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let path = path.clone();
-        alert
+        crate::views::design::standard_alert(alert, cx)
             .title(t!("backup.restore_title", name = name).to_string())
             .description(t!("backup.restore_description").to_string())
             .confirm()
@@ -685,7 +703,11 @@ impl Render for CyberApi {
         let store = AppStore::global(cx);
         let app_entity = store.state().clone();
         let has_transport = store.bridge_transport(cx).is_some();
-        if has_transport && app_entity.read(cx).has_pending_self_check() && !window.has_active_dialog(cx) {
+        if has_transport
+            && app_entity.read(cx).has_pending_self_check()
+            && !window.has_active_dialog(cx)
+            && !crate::views::has_active_side_drawer(window, cx)
+        {
             cx.defer_in(window, move |_, window, cx| {
                 if app_entity.update(cx, |app, _| app.take_pending_self_check()) {
                     open_self_check_dialog(window, cx);
@@ -698,6 +720,10 @@ impl Render for CyberApi {
             Page::Workspace(view) => view.clone().into_any_element(),
         };
         let theme = cx.theme();
+        let translucent = crate::views::design::translucent_active(cx);
+        let root_bg = theme.background;
+        let titlebar_bg = crate::views::design::titlebar_bg(cx);
+        let hairline = crate::views::design::subtle_hairline(cx);
         v_flex()
             .key_context(ROOT_CONTEXT)
             // F2: ⌘/Ctrl-K, on every page.
@@ -709,41 +735,46 @@ impl Render for CyberApi {
                 open_palette(workspace, window, cx);
             }))
             .size_full()
-            .bg(theme.background)
+            .when(!translucent, |this| this.bg(root_bg))
             .text_color(theme.foreground)
             .child(
-                TitleBar::new().w_full().overflow_hidden().child(
-                    h_flex()
-                        .flex_1()
-                        .flex_basis(px(0.))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .items_center()
-                        // Explicit 0px flex-basis (not flex_1()'s 0% + w(px(0.))):
-                        // Taffy treats 0% as indefinite during MinContent sizing
-                        // of the kit's bar and ignores w(px(0.)), so many pins
-                        // would otherwise push the menu out of the window.
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .flex_basis(px(0.))
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(self.render_title(cx)),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .pr_2()
-                                .gap_1()
-                                .items_center()
-                                .children(update_chip(cx))
-                                .child(crate::views::stop_titlebar_drag(
-                                    "title-settings-container",
-                                    self.render_menu(cx),
-                                )),
-                        ),
-                ),
+                TitleBar::new()
+                    .w_full()
+                    .overflow_hidden()
+                    .bg(titlebar_bg)
+                    .border_color(hairline)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .flex_basis(px(0.))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .items_center()
+                            // Explicit 0px flex-basis (not flex_1()'s 0% + w(px(0.))):
+                            // Taffy treats 0% as indefinite during MinContent sizing
+                            // of the kit's bar and ignores w(px(0.)), so many pins
+                            // would otherwise push the menu out of the window.
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .flex_basis(px(0.))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(self.render_title(cx)),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .pr_2()
+                                    .gap_1()
+                                    .items_center()
+                                    .children(update_chip(cx))
+                                    .child(crate::views::stop_titlebar_drag(
+                                        "title-settings-container",
+                                        self.render_menu(cx),
+                                    )),
+                            ),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(page))
     }

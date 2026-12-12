@@ -363,6 +363,7 @@ fn render_scope(
   --ws: #0891b2;
   --warn: #eab308;
   --selection: #bfdbfe;
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.03);
 }}
 @media (prefers-color-scheme: dark) {{
   :root {{
@@ -387,6 +388,7 @@ fn render_scope(
     --ws: #22d3ee;
     --warn: #facc15;
     --selection: #1d4ed8;
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 16px rgba(0, 0, 0, 0.35);
   }}
 }}
 * {{ box-sizing: border-box; }}
@@ -395,6 +397,8 @@ body {{
   margin: 0;
   font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
   font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
   background: var(--bg);
   color: var(--fg);
   line-height: 1.5;
@@ -420,6 +424,8 @@ body {{
 .sidebar h1 {{
   font-size: 14px;
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
   margin: 2px 4px 10px;
   word-break: break-word;
 }}
@@ -474,7 +480,7 @@ body {{
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }}
-.project-header h2 {{ margin: 0 0 4px 0; font-size: 20px; font-weight: 600; }}
+.project-header h2 {{ margin: 0 0 4px 0; font-size: 20px; font-weight: 600; line-height: 1.25; letter-spacing: -0.02em; }}
 .project-desc {{ margin: 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }}
 .base-urls {{ margin: 4px 0 8px; }}
 .base-urls .section-title {{ margin-top: 0; }}
@@ -489,7 +495,7 @@ body {{
   padding-bottom: 6px;
   border-bottom: 1px solid var(--line);
 }}
-.folder-heading h3 {{ margin: 0; font-size: 16px; font-weight: 600; }}
+.folder-heading h3 {{ margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }}
 .folder-desc {{ margin: 4px 0 0 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }}
 .api-card {{
   background: var(--panel);
@@ -497,6 +503,7 @@ body {{
   border-radius: 8px;
   padding: 16px 18px;
   margin-bottom: 16px;
+  box-shadow: var(--card-shadow);
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 }}
@@ -544,6 +551,8 @@ body {{
 .api-title {{
   font-size: 16px;
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
   margin: 0 0 8px 0;
 }}
 .auth {{
@@ -616,6 +625,7 @@ pre {{
   padding: 4px 10px;
   border-radius: 6px;
   cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
 }}
 .tab-btn:hover {{ color: var(--fg); }}
 .tab-btn.active {{
@@ -638,6 +648,10 @@ pre {{
   border-radius: 6px;
   padding: 3px 8px;
   cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}}
+.nav-tools button:active, .copy:active, .show-fields:active, .tab-btn:active, .nav-toggle:active {{
+  transform: scale(0.975);
 }}
 .nav-tools button:hover, .copy:hover, .show-fields:hover {{ color: var(--fg); }}
 #doc-count {{ margin-left: auto; color: var(--muted); font-size: 12px; }}
@@ -743,6 +757,7 @@ tr.folded {{ display: none; }}
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
 }}
 .nav-toggle:hover {{ background: var(--hover); }}
 @media (max-width: 860px) {{
@@ -750,11 +765,20 @@ tr.folded {{ display: none; }}
   .sidebar {{
     width: 100%;
     height: auto;
-    position: static;
+    position: sticky;
+    top: 0;
+    z-index: 20;
     border-right: 0;
     border-bottom: 1px solid var(--line);
     padding: 12px 16px;
     overflow: visible;
+  }}
+  @supports (backdrop-filter: blur(12px)) {{
+    .sidebar {{
+      background: color-mix(in srgb, var(--sidebar) 84%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }}
   }}
   .nav-toggle {{ display: inline-flex; align-items: center; }}
   .sidebar:not(.nav-open) #doc-nav {{ display: none; }}
@@ -774,6 +798,30 @@ tr.folded {{ display: none; }}
     max-width: 100%;
   }}
   .api-head {{ flex-wrap: wrap; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  .nav-tools button, .copy, .show-fields, .tab-btn, .nav-toggle {{
+    transition: none;
+  }}
+  .nav-tools button:active, .copy:active, .show-fields:active, .tab-btn:active, .nav-toggle:active {{
+    transform: none;
+  }}
+}}
+@media (prefers-contrast: more) {{
+  :root {{
+    --line: #737373;
+    --input: #737373;
+  }}
+  .api-card, .search, .nav-tools button, .copy, .show-fields, .nav-toggle {{
+    border-width: 1.5px;
+  }}
+}}
+@media (prefers-reduced-transparency: reduce) {{
+  .sidebar {{
+    background: var(--sidebar);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }}
 }}
 </style>
 </head>

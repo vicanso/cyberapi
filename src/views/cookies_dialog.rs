@@ -56,8 +56,8 @@ pub fn open_cookies_dialog(workspace: Option<Entity<WorkspaceState>>, window: &m
         .unwrap_or(CookieScope::Shared);
     let state = cx.new(|cx| CookiesState::new(storage, scope, cx));
     let editor = cx.new(|cx| CookiesEditor::new(state, workspace, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("cookies.title").to_string())
             .w(px(860.))
             .child(crate::views::dialog_body(editor.clone()))

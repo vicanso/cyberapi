@@ -3249,6 +3249,34 @@ impl WorkspaceState {
         cx.notify();
     }
 
+    /// F1: moves an open tab before or after `target`, keeping its Top-5 slot when promoted.
+    pub fn move_tab(&mut self, dragged: &ItemId, target: &ItemId, after: bool, cx: &mut Context<Self>) {
+        if !tab_order::move_item(&mut self.prefs.open, dragged, target, after) {
+            return;
+        }
+        let now = Self::now_secs();
+        if self
+            .prefs
+            .open
+            .iter()
+            .take(tab_order::TOP_STABLE)
+            .any(|id| id == dragged)
+        {
+            tab_order::promote_to_top(&mut self.prefs.tab_usage, &self.prefs.open, dragged, now);
+        }
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
+    /// F12: moves a pinned tab before or after `target` within this project's pin bar.
+    pub fn move_pin(&mut self, dragged: &ItemId, target: &ItemId, after: bool, cx: &mut Context<Self>) {
+        if !tab_order::move_item(&mut self.prefs.pinned, dragged, target, after) {
+            return;
+        }
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
     /// F1: a scratch request, not in the tree, opened as a tab. It uses this
     /// project's variables and environment. A viewer may make one: it is
     /// theirs, not the project's. `name` is what the tab shows.
@@ -7516,6 +7544,56 @@ mod tests {
             .expect("the old pins");
         let again = open(&storage, collection, cx);
         again.read_with(cx, |state, _| assert!(state.pinned().is_empty()));
+    }
+
+    #[gpui_kit::test]
+    async fn move_tab_and_move_pin_reorder_and_persist(cx: &mut TestAppContext) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let mut ids = Vec::new();
+        for name in ["a", "b", "c"] {
+            let api = storage
+                .tree()
+                .create_api(collection.id.clone(), None, name.into())
+                .await
+                .expect("api")
+                .item
+                .id;
+            ids.push(api);
+        }
+        let state = open(&storage, collection.clone(), cx);
+        state.update(cx, |state, cx| {
+            state.select(&ids[0], cx);
+            state.select(&ids[1], cx);
+            state.select(&ids[2], cx);
+        });
+        cx.run_until_parked();
+
+        let (a, c) = (ids[0].clone(), ids[2].clone());
+        state.update(cx, |state, cx| state.move_tab(&a, &c, true, cx));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            let order: Vec<_> = state.tabs().into_iter().map(|tab| tab.id).collect();
+            assert_eq!(order, vec![ids[1].clone(), ids[2].clone(), ids[0].clone()]);
+        });
+        let prefs = storage.prefs().workspace(collection.id.clone()).await.expect("prefs");
+        assert_eq!(prefs.open, vec![ids[1].clone(), ids[2].clone(), ids[0].clone()]);
+
+        state.update(cx, |state, cx| {
+            state.set_pinned(&ids[0], true, cx);
+            state.set_pinned(&ids[1], true, cx);
+            state.set_pinned(&ids[2], true, cx);
+        });
+        state.update(cx, |state, cx| state.move_pin(&c, &a, false, cx));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            let order: Vec<_> = state.pinned().into_iter().map(|api| api.id.clone()).collect();
+            assert_eq!(order, vec![ids[2].clone(), ids[0].clone(), ids[1].clone()]);
+        });
+        assert_eq!(
+            crate::pins_local::get("", &collection.id),
+            Some(vec![ids[2].clone(), ids[0].clone(), ids[1].clone()])
+        );
     }
 
     #[gpui_kit::test]

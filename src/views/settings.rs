@@ -20,7 +20,9 @@ use crate::views::inline_confirm::inline_confirm;
 use crate::views::json_tree::json_view_label;
 use crate::views::server_section::ServerSection;
 use crate::views::update_dialog::open_update_dialog;
-use cyberapi_core::prefs::{AppPrefs, HttpVersion, SendPrefs, TextPrefs, ThemeMode, Timeouts, WindowPrefs};
+use cyberapi_core::prefs::{
+    AppPrefs, HttpVersion, MotionPreference, SendPrefs, TextPrefs, ThemeMode, Timeouts, WindowPrefs,
+};
 use cyberapi_core::proxy::{ProxyMode, ProxyPrefs};
 use cyberapi_core::redirect::MAX_REDIRECTS;
 use cyberapi_core::response::{DISPLAY_MIB, DISPLAY_SIZES, HISTORY_LIMIT, HISTORY_SIZES};
@@ -50,6 +52,13 @@ const LANGUAGES: [(Option<&str>, &str); 3] = [(None, ""), (Some("zh-CN"), "ä¸­æ–
 
 /// F14.1, in the list's order.
 const THEMES: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+/// Motion policy choices in the Appearance section.
+const MOTIONS: [MotionPreference; 3] = [
+    MotionPreference::System,
+    MotionPreference::Reduce,
+    MotionPreference::Allow,
+];
 
 /// F14.10, in the list's order.
 const HTTP_VERSIONS: [HttpVersion; 3] = [HttpVersion::Auto, HttpVersion::Http1, HttpVersion::Http2];
@@ -82,10 +91,10 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
     // centred on the page widened on both sides with each step of the text
     // size, and the step button ran from under the pointer.
     let rem = cx.theme().font_size;
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let viewport = window.viewport_size();
         let height = (viewport.height - px(160.)).min(rem * 40.).max(px(280.));
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("settings.title").to_string())
             // Within a narrow page, at the largest text too.
             .w((rem * 54.).min(viewport.width - px(32.)).max(px(480.)))
@@ -245,6 +254,7 @@ pub struct SettingsView {
     /// size would move the rows, and its own buttons from under the pointer.
     rem: Pixels,
     theme: Choices,
+    motion: Choices,
     language: Choices,
     json_view: Choices,
     http_version: Choices,
@@ -297,6 +307,24 @@ impl SettingsView {
             |index, cx| {
                 let app = AppStore::global(cx).state().clone();
                 app.update(cx, |app, cx| app.set_theme(THEMES[index], cx));
+            },
+            window,
+            cx,
+            &mut subscriptions,
+        );
+        let motion = Self::choices(
+            vec![
+                t!("settings.motion_system").to_string(),
+                t!("settings.motion_reduce").to_string(),
+                t!("settings.motion_allow").to_string(),
+            ],
+            MOTIONS.iter().position(|motion| *motion == prefs.motion).unwrap_or(0),
+            |index, cx| {
+                let motion = MOTIONS[index];
+                let app = AppStore::global(cx).state().clone();
+                app.update(cx, |app, cx| app.set_motion(motion, cx));
+                crate::views::design::apply_motion_preference(motion, cx);
+                cx.refresh_windows();
             },
             window,
             cx,
@@ -572,6 +600,7 @@ impl SettingsView {
             rem: cx.theme().font_size,
             main,
             theme,
+            motion,
             language,
             json_view,
             http_version,
@@ -907,8 +936,9 @@ impl SettingsView {
             .h_full()
             .p_2()
             .gap_0p5()
+            .bg(crate::views::design::sidebar_bg(cx))
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .children(self.sections().into_iter().map(|section| {
                 ListItem::new(section.id())
                     .selected(section == self.section)
@@ -956,12 +986,41 @@ impl SettingsView {
                         cx,
                     ),
                     setting_row(
+                        t!("settings.motion").to_string(),
+                        Some(t!("settings.motion_desc").to_string()),
+                        Select::new(&self.motion).small(),
+                        cx,
+                    ),
+                    setting_row(
                         t!("settings.language").to_string(),
                         Some(t!("settings.language_desc").to_string()),
                         Select::new(&self.language).small(),
                         cx,
                     ),
                 ]);
+                if this_build::supports_translucent_materials() {
+                    let desc = if this_build::system_reduces_transparency() {
+                        format!(
+                            "{} {}",
+                            t!("settings.translucent_desc"),
+                            t!("settings.translucent_system_note")
+                        )
+                    } else {
+                        t!("settings.translucent_desc").to_string()
+                    };
+                    rows.push(setting_row(
+                        t!("settings.translucent").to_string(),
+                        Some(desc),
+                        Switch::new("settings-translucent")
+                            .checked(prefs.translucent_materials)
+                            .on_click(|checked, _, cx| {
+                                let app = AppStore::global(cx).state().clone();
+                                app.update(cx, |app, cx| app.set_translucent_materials(*checked, cx));
+                                cx.refresh_windows();
+                            }),
+                        cx,
+                    ));
+                }
                 rows
             }
             Section::Editor => {
@@ -1496,6 +1555,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .bg(cx.theme().background)
                     .px_6()
                     .pb_4()
                     .child(header)
@@ -1590,6 +1650,11 @@ mod tests {
             .expect("the window is open")
         };
         assert!(!shown(cx, "settings-wrap"), "the Editor section's, not the first's");
+        if this_build::supports_translucent_materials() {
+            assert!(prefs(cx).translucent_materials);
+            click(cx, handle, &["settings-translucent"]);
+            assert!(!prefs(cx).translucent_materials);
+        }
 
         click(
             cx,
@@ -1670,6 +1735,8 @@ mod tests {
         };
         pick(cx, |view| view.theme.clone(), 2);
         assert_eq!(prefs(cx).theme, ThemeMode::Dark);
+        pick(cx, |view| view.motion.clone(), 1);
+        assert_eq!(prefs(cx).motion, MotionPreference::Reduce);
         pick(cx, |view| view.language.clone(), 2);
         assert_eq!(prefs(cx).language.as_deref(), Some("en"));
         pick(cx, |view| view.http_version.clone(), 1);
@@ -1680,6 +1747,8 @@ mod tests {
 
         click(cx, handle, &["settings-data", "settings-reset", "inline-ok"]);
         assert_eq!(prefs(cx).theme, ThemeMode::System);
+        assert_eq!(prefs(cx).motion, MotionPreference::System);
+        assert!(prefs(cx).translucent_materials);
         assert_eq!(prefs(cx).timeouts, Timeouts::default());
         assert_eq!(prefs(cx).sending, SendPrefs::default());
         let connect = cx.read(|cx| view.read(cx).connect.clone());

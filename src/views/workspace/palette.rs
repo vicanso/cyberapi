@@ -129,8 +129,8 @@ enum Item {
 pub fn open_palette(workspace: Option<Entity<WorkspaceState>>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| PaletteView::new(workspace, window, cx));
     let input = view.read(cx).input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::instant_dialog(dialog, cx)
             .w(px(640.))
             .close_button(false)
             .on_ok(|_, _, _| false)
@@ -460,6 +460,10 @@ impl PaletteView {
             .cursor_pointer()
             .when(at == self.chosen, |row| row.bg(accent))
             .hover(move |style| style.bg(accent))
+            .active({
+                let wash = crate::views::design::active_wash(cx);
+                move |style| style.bg(wash)
+            })
             .child(div().w(px(40.)).flex_none().flex().justify_center().child(lead))
             .child(middle)
             .when(!note.is_empty(), |row| {

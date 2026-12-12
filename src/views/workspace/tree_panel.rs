@@ -97,22 +97,39 @@ struct Renaming {
 struct DraggedItem {
     id: ItemId,
     name: SharedString,
+    kind: ItemKind,
+    method: HttpMethod,
 }
 
 impl Render for DraggedItem {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div()
-            .px_2()
+        let lead: AnyElement = match self.kind {
+            ItemKind::Folder => Icon::new(IconName::FolderClosed)
+                .small()
+                .text_color(theme.muted_foreground)
+                .into_any_element(),
+            ItemKind::Api => div()
+                .text_size(rems(0.72))
+                .font_bold()
+                .text_color(method_color(self.method, cx))
+                .child(method_label(self.method))
+                .into_any_element(),
+        };
+        h_flex()
+            .px_2p5()
             .py_1()
-            .rounded(theme.radius)
+            .gap_1p5()
+            .items_center()
+            .rounded(theme.radius_lg)
             .border_1()
-            .border_color(theme.border)
+            .border_color(crate::views::design::overlay_border(cx))
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .text_sm()
-            .shadow_md()
-            .child(self.name.clone())
+            .shadow_lg()
+            .child(lead)
+            .child(div().max_w(px(220.)).truncate().font_medium().child(self.name.clone()))
     }
 }
 
@@ -140,6 +157,7 @@ pub struct TreePanel {
     reveal: Option<ItemId>,
     /// The rows as last drawn; the pointer is read against them.
     drawn: Rc<[Row]>,
+    dragging: Option<ItemId>,
     drop_target: Option<DropTarget>,
     /// The tree's own focus, for its keys.
     focus: FocusHandle,
@@ -196,6 +214,7 @@ impl TreePanel {
             scroll: UniformListScrollHandle::new(),
             reveal: None,
             drawn: Rc::from([]),
+            dragging: None,
             drop_target: None,
             focus: cx.focus_handle(),
             cursor: None,
@@ -394,6 +413,7 @@ impl TreePanel {
 
     fn on_drag_move(&mut self, event: &DragMoveEvent<DraggedItem>, cx: &mut Context<Self>) {
         let moving = event.drag(cx).id.clone();
+        self.dragging = Some(moving.clone());
         let target = self.drop_target_at(event.event.position, event.bounds, &moving, cx);
         if self.drop_target != target {
             self.drop_target = target;
@@ -403,7 +423,9 @@ impl TreePanel {
 
     /// F3.7: the drop moves the item where the indicator showed.
     fn on_drop(&mut self, dragged: &DraggedItem, cx: &mut Context<Self>) {
+        self.dragging = None;
         let Some(target) = self.drop_target.take() else {
+            cx.notify();
             return;
         };
         if let Some(placement) = self.placement(&dragged.id, &target, cx) {
@@ -466,10 +488,7 @@ impl TreePanel {
             .rows()
             .iter()
             .any(|row| row.kind == ItemKind::Folder && row.open);
-        // `muted` and `border` are the same tone in the dark theme.
-        let border = cx.theme().foreground.opacity(0.12);
-        // Aligns with the open-APIs tab bar (36 px) when shown, or with the
-        // 44 px URL and response status bars when the tab bar is hidden.
+        let hairline = crate::views::design::subtle_hairline(cx);
         let show_tabs = cx
             .try_global::<AppStore>()
             .is_none_or(|store| store.state().read(cx).prefs().text.show_tabs);
@@ -481,7 +500,7 @@ impl TreePanel {
             .gap_1()
             .items_center()
             .border_b_1()
-            .border_color(border)
+            .border_color(hairline)
             .child(
                 div()
                     .flex_1()
@@ -624,9 +643,12 @@ impl TreePanel {
         let menu_state = self.state.downgrade();
         let (menu_id, menu_name) = (id.clone(), name.clone());
         let renaming = self.renaming.as_ref().is_some_and(|renaming| renaming.id == id);
+        let is_dragging = self.dragging.as_ref() == Some(&id);
         let dragged = DraggedItem {
             id: id.clone(),
             name: name.clone().into(),
+            kind,
+            method: node.method(),
         };
         let drop = match &self.drop_target {
             Some(DropTarget::Row { id: target, position }) if *target == id => Some(*position),
@@ -652,9 +674,15 @@ impl TreePanel {
             .items_center()
             .rounded(theme.radius)
             .text_sm()
+            .when(is_dragging, |this| this.opacity(0.45))
             .cursor_pointer()
             .when(selected, |this| this.bg(theme.list_active))
-            .when(!selected, |this| this.hover(|style| style.bg(theme.list_hover)))
+            .when(!selected, |this| {
+                let hover = theme.list_hover;
+                let wash = crate::views::design::active_wash(cx);
+                this.hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(wash))
+            })
             .when(drop == Some(DropPosition::Over), |this| this.bg(theme.drop_target))
             .when_some(
                 drop.filter(|position| *position != DropPosition::Over),
@@ -664,7 +692,16 @@ impl TreePanel {
                         .left(px(8. + INDENT * line_depth as f32))
                         .right_0()
                         .h(px(2.))
-                        .bg(theme.primary);
+                        .bg(theme.primary)
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-2.))
+                                .top(px(-2.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(theme.primary),
+                        );
                     this.child(match position {
                         DropPosition::Above => line.top_0(),
                         _ => line.bottom_0(),
@@ -672,7 +709,15 @@ impl TreePanel {
                 },
             )
             .when(!renaming && editable, |this| {
-                this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                let drag_view = view.clone();
+                let drag_id = id.clone();
+                this.on_drag(dragged, move |dragged, _, _, cx| {
+                    let _ = drag_view.update(cx, |this, cx| {
+                        this.dragging = Some(drag_id.clone());
+                        cx.notify();
+                    });
+                    cx.new(|_| dragged.clone())
+                })
             })
             // A line down each level the row is inside, under its folder's
             // chevron: where a folder's contents end shows at a glance.
@@ -715,6 +760,7 @@ impl TreePanel {
                         .px_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
+                        .font_features(crate::views::design::tabular_nums())
                         .child(count.to_string()),
                 )
             })
@@ -919,7 +965,16 @@ impl TreePanel {
                                 .left(px(12.))
                                 .right(px(12.))
                                 .h(px(2.))
-                                .bg(primary),
+                                .bg(primary)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(-2.))
+                                        .top(px(-2.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(primary),
+                                ),
                         )
                     })
                     .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll)))
@@ -1591,11 +1646,12 @@ impl Render for TreePanel {
         // A drag let go outside the tree leaves no target behind.
         if !cx.has_active_drag() {
             self.drop_target = None;
+            self.dragging = None;
         }
         let focused = self.focus.is_focused(window);
         v_flex()
             .size_full()
-            .bg(cx.theme().muted)
+            .bg(crate::views::design::sidebar_bg(cx))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Previous, window, cx| this.step(false, window, cx)))

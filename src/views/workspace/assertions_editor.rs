@@ -533,7 +533,7 @@ impl AssertionsEditor {
                 }
             };
             let muted = cx.theme().muted_foreground;
-            dialog
+            crate::views::design::standard_dialog(dialog, cx)
                 .title(t!("assertions.schema_title").to_string())
                 .w(px(640.))
                 .child(crate::views::dialog_body(

@@ -29,8 +29,8 @@ pub fn open_import_report_dialog(lost: Arc<Vec<Lost>>, window: &mut Window, cx: 
         return;
     }
     let view = cx.new(|_| ImportReportView::new(&lost));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("import.report_title").to_string())
             .w(px(640.))
             .on_ok(|_, _, _| false)

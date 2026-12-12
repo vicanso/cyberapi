@@ -35,8 +35,8 @@ pub fn open_teams_dialog(window: &mut Window, cx: &mut App) {
     };
     let state = cx.new(|_| DirectoryState::new(directory));
     let editor = cx.new(|cx| TeamsEditor::new(state, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("teams.title").to_string())
             .w(px(820.))
             .child(crate::views::dialog_body(editor.clone()))

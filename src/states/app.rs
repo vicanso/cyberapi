@@ -10,7 +10,9 @@ use cyberapi_core::collection::SortOrder;
 use cyberapi_core::directory::Me;
 use cyberapi_core::import::ImportBundle;
 use cyberapi_core::model::Collection;
-use cyberapi_core::prefs::{AppPrefs, ColumnWidths, SendPrefs, TextPrefs, ThemeMode, Timeouts, WindowPrefs};
+use cyberapi_core::prefs::{
+    AppPrefs, ColumnWidths, MotionPreference, SendPrefs, TextPrefs, ThemeMode, Timeouts, WindowPrefs,
+};
 #[cfg(not(target_family = "wasm"))]
 use cyberapi_core::prefs::{MonitorPlacement, remember_monitor};
 use cyberapi_core::{CollectionId, ItemId, Timestamp};
@@ -182,6 +184,13 @@ impl AppStore {
 
     pub fn global(cx: &App) -> &Self {
         cx.global::<Self>()
+    }
+
+    /// Whether the user enabled native translucent window materials (`false`
+    /// when no global `AppStore` is installed, e.g. headless unit tests).
+    pub fn global_translucent(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|store| store.state().read(cx).prefs().translucent_materials)
     }
 
     pub fn storage(&self) -> &Storage {
@@ -722,6 +731,24 @@ impl AppState {
     pub fn set_theme(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
         if self.prefs.theme != theme {
             self.prefs.theme = theme;
+            self.save_prefs(cx);
+            cx.notify();
+        }
+    }
+
+    /// Updates motion preference (`System`, `Reduce`, or `Allow`) and persists it.
+    pub fn set_motion(&mut self, motion: MotionPreference, cx: &mut Context<Self>) {
+        if self.prefs.motion != motion {
+            self.prefs.motion = motion;
+            self.save_prefs(cx);
+            cx.notify();
+        }
+    }
+
+    /// Toggles macOS translucent window materials and persists it.
+    pub fn set_translucent_materials(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.prefs.translucent_materials != enabled {
+            self.prefs.translucent_materials = enabled;
             self.save_prefs(cx);
             cx.notify();
         }

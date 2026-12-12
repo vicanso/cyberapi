@@ -222,6 +222,66 @@ pub fn prune_usage(
     }
 }
 
+/// Moves `dragged` immediately before or after `target` inside `items`.
+/// Returns `true` when the vector order changed.
+pub fn move_item(items: &mut Vec<ItemId>, dragged: &ItemId, target: &ItemId, after: bool) -> bool {
+    if dragged == target {
+        return false;
+    }
+    let Some(from) = items.iter().position(|id| id == dragged) else {
+        return false;
+    };
+    let Some(target_pos) = items.iter().position(|id| id == target) else {
+        return false;
+    };
+    let dest = target_pos + usize::from(after);
+    let insert_at = if from < dest { dest - 1 } else { dest }.min(items.len() - 1);
+    if insert_at == from {
+        return false;
+    }
+    let item = items.remove(from);
+    items.insert(insert_at, item);
+    true
+}
+
+/// Ensures a manually promoted tab that landed within the Top-K window retains
+/// enough Frecency score to survive the next automatic `reorder` without
+/// disturbing any unrelated tabs' usage records.
+pub fn promote_to_top(usage: &mut BTreeMap<ItemId, TabUsage>, open: &[ItemId], moved: &ItemId, now: i64) {
+    if open.len() <= TOP_STABLE || usage.is_empty() {
+        return;
+    }
+    if !open[..TOP_STABLE].iter().any(|id| id == moved) {
+        return;
+    }
+    let outside = &open[TOP_STABLE..];
+    let max_outside_total = outside.iter().map(|id| score(usage, id, now)).fold(0.0_f64, f64::max);
+    let max_outside_long = outside
+        .iter()
+        .map(|id| {
+            usage.get(id).map_or(0.0, |entry| {
+                decay(
+                    entry.score_millis as f64 / SCALE,
+                    now.saturating_sub(entry.last_used),
+                    LONG_HALF_LIFE_SECS,
+                )
+            })
+        })
+        .fold(0.0_f64, f64::max);
+    let current_long = usage.get(moved).map_or(0.0, |entry| {
+        decay(
+            entry.score_millis as f64 / SCALE,
+            now.saturating_sub(entry.last_used),
+            LONG_HALF_LIFE_SECS,
+        )
+    });
+    let needed_long = (max_outside_long + OPEN_WEIGHT).max(max_outside_total + OPEN_WEIGHT - SHORT_BOOST);
+    let final_long = current_long.max(needed_long);
+    let entry = usage.entry(moved.clone()).or_default();
+    entry.score_millis = to_millis(final_long * SCALE);
+    entry.last_used = now.max(entry.last_used);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +491,42 @@ mod tests {
         prune_usage(&mut usage, |item| *item != id("dead"), now, 1);
         assert_eq!(usage.len(), 1);
         assert!(usage.contains_key(&id("high")));
+    }
+
+    #[test]
+    fn move_item_reorders_before_after_and_ignores_noops() {
+        let mut items = vec![id("a"), id("b"), id("c")];
+        assert!(!move_item(&mut items, &id("a"), &id("a"), false));
+        assert!(!move_item(&mut items, &id("a"), &id("b"), false));
+        assert!(!move_item(&mut items, &id("b"), &id("a"), true));
+        assert!(!move_item(&mut items, &id("missing"), &id("b"), true));
+        assert_eq!(items, [id("a"), id("b"), id("c")]);
+
+        assert!(move_item(&mut items, &id("a"), &id("b"), true));
+        assert_eq!(items, [id("b"), id("a"), id("c")]);
+
+        assert!(move_item(&mut items, &id("c"), &id("b"), false));
+        assert_eq!(items, [id("c"), id("b"), id("a")]);
+    }
+
+    #[test]
+    fn promote_to_top_keeps_manually_dragged_tab_in_top_five() {
+        let now = 1_000_000;
+        let mut open = vec![id("t1"), id("t2"), id("t3"), id("t4"), id("t5"), id("f")];
+        let mut usage = seed(&[
+            ("t1", 20_000, now),
+            ("t2", 18_000, now),
+            ("t3", 15_000, now),
+            ("t4", 12_000, now),
+            ("t5", 10_000, now),
+        ]);
+        let before_t1 = usage[&id("t1")];
+        assert!(move_item(&mut open, &id("f"), &id("t2"), false));
+        promote_to_top(&mut usage, &open, &id("f"), now);
+
+        assert_eq!(usage[&id("t1")], before_t1);
+        assert_eq!(reorder(&open, &usage, now, TOP_STABLE), open);
+        // Even two hours later once short boost decays, manual promotion holds.
+        assert_eq!(reorder(&open, &usage, now + 7_200, TOP_STABLE), open);
     }
 }

@@ -5,6 +5,7 @@
 
 use crate::{APP_NAME, CloseWindow};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Window, WindowBounds, WindowOptions, div, px,
@@ -52,6 +53,7 @@ pub(super) fn open<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mut
         // side.
         window_min_size: Some(size(px(640.), px(420.))),
         titlebar: Some(titlebar),
+        window_background: crate::views::design::window_background_appearance(cx),
         ..TitleBar::window_options()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| {
@@ -93,9 +95,13 @@ impl<V: Render> Render for Frame<V> {
             self.title = title.clone();
         }
         let theme = cx.theme();
+        let translucent = crate::views::design::translucent_active(cx);
+        let bg = theme.background;
+        let titlebar_bg = crate::views::design::titlebar_bg(cx);
+        let hairline = crate::views::design::subtle_hairline(cx);
         v_flex()
             .size_full()
-            .bg(theme.background)
+            .when(!translucent, |this| this.bg(bg))
             .text_color(theme.foreground)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
@@ -106,7 +112,12 @@ impl<V: Render> Render for Frame<V> {
             // ⌘W closes this window, and only it: the app-wide answer hides
             // the app, which would leave the settings open on their own.
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
-            .child(TitleBar::new().child(h_flex().flex_1().justify_center().text_sm().child(title)))
+            .child(
+                TitleBar::new()
+                    .bg(titlebar_bg)
+                    .border_color(hairline)
+                    .child(h_flex().flex_1().justify_center().text_sm().child(title)),
+            )
             .child(div().flex_1().min_h_0().w_full().child(self.content.clone()))
     }
 }

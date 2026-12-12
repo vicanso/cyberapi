@@ -123,7 +123,7 @@ pub fn open_move_dialog(
             })
             .collect::<Vec<_>>();
         let empty = rows.is_empty();
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("workspace.move_title", name = name).to_string())
             .w(px(520.))
             .child(crate::views::dialog_body(
@@ -227,7 +227,7 @@ pub fn open_save_scratch_dialog(
             })
             .collect::<Vec<_>>();
         let empty = rows.is_empty();
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("workspace.save_scratch_title", name = name).to_string())
             .w(px(520.))
             .child(crate::views::dialog_body(

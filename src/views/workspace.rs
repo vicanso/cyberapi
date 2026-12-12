@@ -504,9 +504,9 @@ fn confirm_delete(
         ),
     };
     let (title, description) = (title.to_string(), description.to_string());
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let (state, id) = (state.clone(), id.clone());
-        alert
+        crate::views::design::standard_alert(alert, cx)
             .title(title.clone())
             .description(description.clone())
             .confirm()
@@ -1094,24 +1094,29 @@ impl WorkspaceView {
         } else {
             (t!("workspace.nothing_selected"), t!("workspace.select_hint"))
         };
-        v_flex().size_full().justify_center().items_center().child(
-            v_flex().max_w(px(420.)).px_8().items_center().child(
-                Empty::new()
-                    .header(
-                        EmptyHeader::new()
-                            .media(
-                                EmptyMedia::new()
-                                    .with_variant(EmptyMediaVariant::Icon)
-                                    .child(Icon::new(IconName::FileText)),
-                            )
-                            .title(EmptyTitle::new().child(title.to_string()))
-                            .description(EmptyDescription::new().child(hint.to_string())),
-                    )
-                    .when(!shortcuts.is_empty(), |empty| {
-                        empty.content(EmptyContent::new().child(v_flex().gap_2().children(shortcuts)))
-                    }),
-            ),
-        )
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .justify_center()
+            .items_center()
+            .child(
+                v_flex().max_w(px(420.)).px_8().items_center().child(
+                    Empty::new()
+                        .header(
+                            EmptyHeader::new()
+                                .media(
+                                    EmptyMedia::new()
+                                        .with_variant(EmptyMediaVariant::Icon)
+                                        .child(Icon::new(IconName::FileText)),
+                                )
+                                .title(EmptyTitle::new().child(title.to_string()))
+                                .description(EmptyDescription::new().child(hint.to_string())),
+                        )
+                        .when(!shortcuts.is_empty(), |empty| {
+                            empty.content(EmptyContent::new().child(v_flex().gap_2().children(shortcuts)))
+                        }),
+                ),
+            )
     }
 }
 
@@ -1178,6 +1183,7 @@ impl Render for WorkspaceView {
                     resizable_panel().child(
                         v_flex()
                             .size_full()
+                            .bg(cx.theme().background)
                             .when(show_tabs, |column| column.child(self.tabs.clone()))
                             .child(div().w_full().flex_1().min_h_0().child(split)),
                     ),
@@ -1188,6 +1194,7 @@ impl Render for WorkspaceView {
                 resizable_panel().child(
                     v_flex()
                         .size_full()
+                        .bg(cx.theme().background)
                         .when(show_tabs, |column| column.child(self.tabs.clone()))
                         .child(self.render_apart(cx)),
                 ),

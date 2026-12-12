@@ -45,8 +45,8 @@ pub fn open_run_dialog(workspace: Entity<WorkspaceState>, folder: Option<ItemId>
         t!("run.title", name = name).to_string()
     };
     let view = cx.new(|cx| RunView::new(workspace, folder, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(760.))
             .on_ok(|_, _, _| false)
@@ -291,7 +291,7 @@ impl RunView {
                 }
                 let today = jiff::ZonedDateTime::now().date();
                 HistoryRow::of(response, today, cx)
-                    .render(Some(&name), 640., cx)
+                    .render(Some(&name), Some(640.), cx)
                     .into_any_element()
             }
             Err(why) => v_flex()
@@ -475,6 +475,7 @@ impl Render for RunView {
                                     .truncate()
                                     .text_sm()
                                     .text_color(muted)
+                                    .font_features(crate::views::design::tabular_nums())
                                     .child(summary),
                             )
                             .when(!running && count > 0, |row| {

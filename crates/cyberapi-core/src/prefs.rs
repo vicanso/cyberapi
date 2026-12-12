@@ -11,10 +11,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppPrefs {
     pub theme: ThemeMode,
+    /// Motion preference: follow the system, reduce, or allow.
+    pub motion: MotionPreference,
+    /// Whether macOS desktop uses translucent blurred materials on title bar
+    /// and sidebar (`true` by default; ignored on other platforms and web).
+    #[serde(default = "default_true")]
+    pub translucent_materials: bool,
     /// `None` follows the system language (F15.2).
     pub language: Option<String>,
     /// Text sizes and wrapping (F14.6, F14.7).
@@ -50,6 +56,35 @@ pub struct AppPrefs {
     pub backups: BackupPrefs,
     /// G10: whether a browser administrator has seen the post-deployment self-check page.
     pub seen_self_check: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppPrefs {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::default(),
+            motion: MotionPreference::default(),
+            translucent_materials: true,
+            language: None,
+            text: TextPrefs::default(),
+            collection_sort: SortOrder::default(),
+            columns: ColumnWidths::default(),
+            window: WindowPrefs::default(),
+            monitors: BTreeMap::new(),
+            last_monitor: String::new(),
+            timeouts: Timeouts::default(),
+            sending: SendPrefs::default(),
+            last_collection: None,
+            project_groups: BTreeMap::new(),
+            folded_groups: Vec::new(),
+            updates: UpdatePrefs::default(),
+            backups: BackupPrefs::default(),
+            seen_self_check: false,
+        }
+    }
 }
 
 /// F6: whether the desktop backs its data up by itself, once a day
@@ -103,6 +138,19 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+}
+
+/// How the interface handles motion and animations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MotionPreference {
+    /// Follows the operating system or browser `prefers-reduced-motion` setting.
+    #[default]
+    System,
+    /// Replaces spatial slides and springs with subtle cross-fades or static changes.
+    Reduce,
+    /// Enables full motion regardless of the system setting.
+    Allow,
 }
 
 /// How text shows: sizes in pixels, `0` the default (F14.6), whether long
@@ -1225,5 +1273,24 @@ mod tests {
         assert!(json.contains("\"isolatedCookies\":true"), "{json}");
         let back: WorkspacePrefs = serde_json::from_str(&json).expect("deserialize");
         assert!(back.isolated_cookies);
+    }
+
+    #[test]
+    fn motion_and_translucent_materials_default_and_round_trip() {
+        let legacy: AppPrefs = serde_json::from_str("{}").expect("parses legacy prefs");
+        assert_eq!(legacy.motion, MotionPreference::System);
+        assert!(legacy.translucent_materials);
+
+        let custom = AppPrefs {
+            motion: MotionPreference::Reduce,
+            translucent_materials: false,
+            ..AppPrefs::default()
+        };
+        let json = serde_json::to_string(&custom).expect("serialize");
+        assert!(json.contains("\"motion\":\"reduce\""), "{json}");
+        assert!(json.contains("\"translucentMaterials\":false"), "{json}");
+        let roundtrip: AppPrefs = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(roundtrip.motion, MotionPreference::Reduce);
+        assert!(!roundtrip.translucent_materials);
     }
 }

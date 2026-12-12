@@ -336,7 +336,7 @@ impl DocsEditor {
             let editor_for_fmt = editor.clone();
             let api_for_clear = api.clone();
 
-            dialog
+            crate::views::design::standard_dialog(dialog, cx)
                 .title(title.clone())
                 .w(px(640.))
                 .child(crate::views::dialog_body(

@@ -45,6 +45,17 @@ pub fn set_page_visible(visible: bool) {
     }
 }
 
+/// Records the browser's `prefers-reduced-motion` state and re-applies the
+/// current application motion policy immediately.
+pub fn set_system_reduce_motion(reduced: bool, cx: &mut App) {
+    this_build::set_web_system_reduce_motion(reduced);
+    if let Some(store) = cx.try_global::<AppStore>() {
+        let motion = store.state().read(cx).prefs().motion;
+        views::design::apply_motion_preference(motion, cx);
+        cx.refresh_windows();
+    }
+}
+
 use crate::root::CyberApi;
 use crate::states::AppStore;
 use crate::views::StartupError;
@@ -298,6 +309,7 @@ pub fn launch(cx: &mut App, storage: Storage, engine: Arc<dyn HttpEngine>, prefs
     views::bind_workspace_keys(cx);
     views::bind_dashboard_keys(cx);
     views::bind_palette_keys(cx);
+    views::register_shell_plugin(cx);
     open_main_window(cx, |window, cx| cx.new(|cx| CyberApi::new(window, cx)));
 }
 
@@ -390,6 +402,7 @@ fn main_window_options(cx: &App) -> WindowOptions {
         // WM_PAINT, which a hidden window never receives, and Wayland cannot
         // reliably reveal a window that was never mapped.
         show: cfg!(not(target_os = "macos")),
+        window_background: views::design::window_background_appearance(cx),
         ..TitleBar::window_options()
     }
 }

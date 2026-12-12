@@ -9,80 +9,160 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #ffffff; --fg: #0a0a0a; --muted: #71717a; --line: #e4e4e7;
+    --bg: #ffffff; --surface: #fafafa; --fg: #0a0a0a; --muted: #71717a; --line: #e4e4e7;
     --field: #ffffff; --accent: #18181b; --accent-fg: #fafafa; --bad: #dc2626;
+    --card-shadow: 0 1px 3px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .04);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0a0a0a; --fg: #fafafa; --muted: #a1a1aa; --line: #27272a;
+      --bg: #0a0a0a; --surface: #141416; --fg: #fafafa; --muted: #a1a1aa; --line: #27272a;
       --field: #18181b; --accent: #fafafa; --accent-fg: #18181b; --bad: #f87171;
+      --card-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 8px 28px rgba(0, 0, 0, .42);
     }
   }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); }
-  body { font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  body {
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+  }
   canvas { display: block; }
   [hidden] { display: none !important; }
   .center { display: flex; height: 100%; align-items: center; justify-content: center; padding: 0 16px; box-sizing: border-box; }
-  #loading { opacity: .6; }
+  #loading { gap: 10px; opacity: .78; }
+  #loading::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--line);
+    border-top-color: var(--fg);
+    border-radius: 50%;
+    animation: cyberapi-spin .8s linear infinite;
+  }
   #loading.bad { color: var(--bad); opacity: 1; white-space: pre-wrap; }
-  form { width: 100%; max-width: 22rem; display: flex; flex-direction: column; gap: .875rem; }
-  h1 { font-size: 1.125rem; margin: 0; }
-  .hint { margin: -.25rem 0 0; color: var(--muted); font-size: .8125rem; }
+  #loading.bad::before { display: none; }
+  @keyframes cyberapi-spin { to { transform: rotate(360deg); } }
+  .card {
+    width: 100%;
+    max-width: 24rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 24px;
+    box-shadow: var(--card-shadow);
+    box-sizing: border-box;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    font-weight: 600;
+    font-size: .8125rem;
+    letter-spacing: -.01em;
+    color: var(--muted);
+  }
+  .brand img { border-radius: 7px; flex: none; }
+  form { width: 100%; display: flex; flex-direction: column; gap: .875rem; }
+  h1 { font-size: 1.125rem; line-height: 1.25; letter-spacing: -.018em; margin: 0; }
+  .hint { margin: -.25rem 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
   label span { display: block; margin-bottom: .25rem; font-size: .8125rem; font-weight: 500; }
-  input { width: 100%; box-sizing: border-box; padding: .5rem .625rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--field); color: inherit; font: inherit; }
+  input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: .5rem .625rem;
+    border: 1px solid var(--line);
+    border-radius: .375rem;
+    background: var(--field);
+    color: inherit;
+    font: inherit;
+    transition: border-color .14s ease;
+  }
   input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  button { padding: .5rem; border: 0; border-radius: .375rem; background: var(--accent); color: var(--accent-fg); font: inherit; font-weight: 500; cursor: pointer; }
+  button {
+    padding: .5rem;
+    border: 0;
+    border-radius: .375rem;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: transform .12s cubic-bezier(.22, 1, .36, 1), opacity .14s ease;
+  }
   button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  button:active:not(:disabled) { transform: scale(.975); }
   button:disabled { opacity: .6; cursor: default; }
   .msg { min-height: 1.25rem; margin: 0; color: var(--bad); font-size: .8125rem; }
   .aside { color: var(--muted); font-size: .8125rem; text-align: center; }
   .check { display: flex; align-items: center; gap: .5rem; font-size: .8125rem; cursor: pointer; }
   .check input { width: auto; margin: 0; }
   .check span { display: inline; margin: 0; font-weight: 400; }
+  @media (prefers-reduced-motion: reduce) {
+    #loading::before { animation: none; border-top-color: var(--muted); }
+    button, input { transition: none; }
+    button:active:not(:disabled) { transform: none; }
+  }
+  @media (prefers-contrast: more) {
+    :root { --line: #71717a; }
+    .card, input, button.ghost { border-width: 1.5px; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .card { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  }
 </style>
 </head>
 <body>
 <div id="loading" class="center"></div>
 
 <div id="login" class="center" hidden>
-  <form id="login-form">
-    <h1 data-t="login_title"></h1>
-    <label><span data-t="name"></span><input id="login-name" autocomplete="username" required /></label>
-    <label><span data-t="password"></span><input id="login-password" type="password" autocomplete="current-password" required /></label>
-    <label class="check"><input id="login-remember" type="checkbox" checked /><span data-t="remember"></span></label>
-    <p id="login-msg" class="msg" role="alert"></p>
-    <button id="login-go" data-t="sign_in"></button>
-    <button type="button" class="ghost" id="login-oidc" data-t="oidc" hidden></button>
-  </form>
+  <div class="card">
+    <div class="brand"><img src="./icon.png" alt="" width="24" height="24" /><span>Cyber API</span></div>
+    <form id="login-form">
+      <h1 data-t="login_title"></h1>
+      <label><span data-t="name"></span><input id="login-name" autocomplete="username" required /></label>
+      <label><span data-t="password"></span><input id="login-password" type="password" autocomplete="current-password" required /></label>
+      <label class="check"><input id="login-remember" type="checkbox" checked /><span data-t="remember"></span></label>
+      <p id="login-msg" class="msg" role="alert"></p>
+      <button id="login-go" data-t="sign_in"></button>
+      <button type="button" class="ghost" id="login-oidc" data-t="oidc" hidden></button>
+    </form>
+  </div>
 </div>
 
 <div id="setup" class="center" hidden>
-  <form id="setup-form">
-    <h1 data-t="setup_title"></h1>
-    <p class="hint" data-t="setup_hint"></p>
-    <label><span data-t="setup_token"></span><input id="setup-token" autocomplete="off" required /></label>
-    <label><span data-t="name"></span><input id="setup-name" autocomplete="username" required /></label>
-    <label><span data-t="display_name"></span><input id="setup-display" autocomplete="name" /></label>
-    <label><span data-t="password"></span><input id="setup-password" type="password" autocomplete="new-password" minlength="8" required /></label>
-    <label class="check"><input id="setup-remember" type="checkbox" checked /><span data-t="remember"></span></label>
-    <p id="setup-msg" class="msg" role="alert"></p>
-    <button id="setup-go" data-t="create_admin"></button>
-  </form>
+  <div class="card">
+    <div class="brand"><img src="./icon.png" alt="" width="24" height="24" /><span>Cyber API</span></div>
+    <form id="setup-form">
+      <h1 data-t="setup_title"></h1>
+      <p class="hint" data-t="setup_hint"></p>
+      <label><span data-t="setup_token"></span><input id="setup-token" autocomplete="off" required /></label>
+      <label><span data-t="name"></span><input id="setup-name" autocomplete="username" required /></label>
+      <label><span data-t="display_name"></span><input id="setup-display" autocomplete="name" /></label>
+      <label><span data-t="password"></span><input id="setup-password" type="password" autocomplete="new-password" minlength="8" required /></label>
+      <label class="check"><input id="setup-remember" type="checkbox" checked /><span data-t="remember"></span></label>
+      <p id="setup-msg" class="msg" role="alert"></p>
+      <button id="setup-go" data-t="create_admin"></button>
+    </form>
+  </div>
 </div>
 
 <!-- An invitation's link (`docs/server-sync.md` §5): `#invite=<token>`. -->
 <div id="invite" class="center" hidden>
-  <form id="invite-form">
-    <h1 data-t="invite_title"></h1>
-    <p id="invite-from" class="hint"></p>
-    <label><span data-t="name"></span><input id="invite-name" autocomplete="username" required /></label>
-    <label><span data-t="display_name"></span><input id="invite-display" autocomplete="name" /></label>
-    <label><span data-t="password"></span><input id="invite-password" type="password" autocomplete="new-password" minlength="8" required /></label>
-    <label class="check"><input id="invite-remember" type="checkbox" checked /><span data-t="remember"></span></label>
-    <p id="invite-msg" class="msg" role="alert"></p>
-    <button id="invite-go" data-t="create_account"></button>
-    <a id="invite-skip" class="aside" href="" data-t="have_account"></a>
-  </form>
+  <div class="card">
+    <div class="brand"><img src="./icon.png" alt="" width="24" height="24" /><span>Cyber API</span></div>
+    <form id="invite-form">
+      <h1 data-t="invite_title"></h1>
+      <p id="invite-from" class="hint"></p>
+      <label><span data-t="name"></span><input id="invite-name" autocomplete="username" required /></label>
+      <label><span data-t="display_name"></span><input id="invite-display" autocomplete="name" /></label>
+      <label><span data-t="password"></span><input id="invite-password" type="password" autocomplete="new-password" minlength="8" required /></label>
+      <label class="check"><input id="invite-remember" type="checkbox" checked /><span data-t="remember"></span></label>
+      <p id="invite-msg" class="msg" role="alert"></p>
+      <button id="invite-go" data-t="create_account"></button>
+      <a id="invite-skip" class="aside" href="" data-t="have_account"></a>
+    </form>
+  </div>
 </div>
 
 <script type="module">
@@ -468,6 +548,11 @@
         if (event.persisted) checkSession();
       });
       mod.set_page_visible(!document.hidden);
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      if (reducedMotion && mod.set_system_reduce_motion) {
+        mod.set_system_reduce_motion(reducedMotion.matches);
+        reducedMotion.addEventListener?.("change", (event) => mod.set_system_reduce_motion(event.matches));
+      }
     }
   } catch (error) {
     show("loading");

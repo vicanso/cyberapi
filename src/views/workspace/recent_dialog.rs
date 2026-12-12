@@ -5,9 +5,9 @@
 use super::response_panel::HistoryRow;
 use crate::i18n;
 use crate::states::WorkspaceState;
+use crate::views::{close_side_drawer, design, open_side_drawer};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
@@ -18,18 +18,15 @@ use rust_i18n::t;
 pub fn open_recent_dialog(workspace: Entity<WorkspaceState>, window: &mut Window, cx: &mut gpui_kit::App) {
     workspace.update(cx, |workspace, cx| workspace.load_recent(cx));
     let list = cx.new(|cx| RecentList::new(workspace, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    open_side_drawer(window, cx, move |drawer, _, _| {
+        drawer
             .title(t!("recent.title").to_string())
-            .w(px(560.))
-            .on_ok(|_, _, _| false)
+            .width(px(520.))
             .child(list.clone())
             .footer(
-                DialogFooter::new().child(
-                    Button::new("recent-close")
-                        .label(t!("common.close").to_string())
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
+                Button::new("recent-close")
+                    .label(t!("common.close").to_string())
+                    .on_click(|_, window, cx| close_side_drawer(window, cx)),
             )
     });
 }
@@ -76,10 +73,14 @@ impl Render for RecentList {
                             .text_sm()
                             .cursor_pointer()
                             .hover(move |style| style.bg(hover))
-                            .child(row.render(name.as_deref(), 500., cx))
+                            .active({
+                                let wash = design::active_wash(cx);
+                                move |style| style.bg(wash)
+                            })
+                            .child(row.render(name.as_deref(), None, cx))
                             .on_click(move |_, window, cx| {
                                 workspace.update(cx, |workspace, cx| workspace.open_response(&api, &id, cx));
-                                window.close_dialog(cx);
+                                close_side_drawer(window, cx);
                             })
                     })
                     .collect();
@@ -89,6 +90,6 @@ impl Render for RecentList {
         v_flex()
             .gap_2()
             .child(div().text_xs().text_color(muted).child(t!("recent.hint").to_string()))
-            .child(div().id("recent-list").max_h(px(440.)).overflow_y_scroll().child(body))
+            .child(div().id("recent-list").child(body))
     }
 }

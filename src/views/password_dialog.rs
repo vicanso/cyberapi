@@ -23,7 +23,7 @@ pub fn open_password_dialog(window: &mut Window, cx: &mut App) {
     };
     let state = cx.new(|_| DirectoryState::new(directory));
     let form = cx.new(|cx| PasswordForm::new(state, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         // Kept open until the store answers; the form closes it then.
         let submit = {
             let form = form.clone();
@@ -32,7 +32,7 @@ pub fn open_password_dialog(window: &mut Window, cx: &mut App) {
                 false
             }
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("password.title").to_string())
             .w(px(420.))
             .child(crate::views::dialog_body(form.clone()))

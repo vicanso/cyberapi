@@ -55,7 +55,7 @@ pub fn open_prompt_dialog(
                 .child(Input::new(input))
                 .into_any_element()
         });
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("editor.prompt_title").to_string())
             .w(px(420.))
             .child(crate::views::dialog_body(

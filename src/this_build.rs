@@ -514,6 +514,47 @@ pub fn system_proxy() -> bool {
     false
 }
 
+#[cfg(target_family = "wasm")]
+static WEB_SYSTEM_REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Records the browser's `prefers-reduced-motion: reduce` state.
+#[cfg(not(target_family = "wasm"))]
+pub fn set_web_system_reduce_motion(_reduced: bool) {}
+#[cfg(target_family = "wasm")]
+pub fn set_web_system_reduce_motion(reduced: bool) {
+    WEB_SYSTEM_REDUCE_MOTION.store(reduced, Ordering::Relaxed);
+}
+
+/// Applies the system's reduced-motion reading when `MotionPreference::System`
+/// is active (desktop reads the OS continuously via `gpui_base`; web syncs
+/// from the last `matchMedia('(prefers-reduced-motion: reduce)')` update).
+#[cfg(not(target_family = "wasm"))]
+pub fn apply_system_motion(_cx: &mut gpui_kit::App) {}
+#[cfg(target_family = "wasm")]
+pub fn apply_system_motion(cx: &mut gpui_kit::App) {
+    cx.set_reduce_motion(WEB_SYSTEM_REDUCE_MOTION.load(Ordering::Relaxed));
+}
+
+/// Whether this build supports native translucent window materials (macOS desktop).
+#[cfg(all(not(target_family = "wasm"), target_os = "macos"))]
+pub fn supports_translucent_materials() -> bool {
+    true
+}
+#[cfg(not(all(not(target_family = "wasm"), target_os = "macos")))]
+pub fn supports_translucent_materials() -> bool {
+    false
+}
+
+/// Whether the operating system asks applications to reduce transparency.
+#[cfg(all(not(target_family = "wasm"), target_os = "macos", not(test)))]
+pub fn system_reduces_transparency() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+}
+#[cfg(not(all(not(target_family = "wasm"), target_os = "macos", not(test))))]
+pub fn system_reduces_transparency() -> bool {
+    false
+}
+
 /// Whether the app sizes its own window (F14.2); a page's is the tab's.
 #[cfg(not(target_family = "wasm"))]
 pub fn sizes_window() -> bool {

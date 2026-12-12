@@ -1,0 +1,199 @@
+//! Shared Apple-inspired design tokens: restrained critically damped motion,
+//! layered materials (macOS vibrancy with crisp opaque fallbacks), subtle
+//! shadows/specular highlights, pointer-down feedback, and OpenType tabular
+//! numerals.
+
+use crate::states::AppStore;
+use crate::this_build;
+use cyberapi_core::prefs::MotionPreference;
+use gpui_kit::base::{ReduceMotionPreference, Spring, set_reduce_motion_preference};
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme};
+use gpui_kit::{App, BoxShadow, FontFeatures, Hsla, WindowBackgroundAppearance, hsla, px, rems};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+/// Applies restrained, developer-tool-grade critically damped motion tokens
+/// across the component library.
+pub(crate) fn apply_motion_tokens(theme: &mut Theme) {
+    theme.motion.duration_fast = Duration::from_millis(110);
+    theme.motion.duration_normal = Duration::from_millis(170);
+    theme.motion.duration_slow = Duration::from_millis(240);
+    theme.motion.spring_control = Spring::new(Duration::from_millis(180));
+    theme.motion.spring_move = Spring::new(Duration::from_millis(260))
+        .with_damping(1.0)
+        .with_epsilon(0.1);
+    theme.motion.distance_short = rems(0.35);
+    theme.motion.distance_medium = rems(0.6);
+}
+
+/// Synchronizes GPUI's reduced-motion setting with the user's preference and
+/// platform/browser signals.
+pub(crate) fn apply_motion_preference(pref: MotionPreference, cx: &mut App) {
+    let mapped = match pref {
+        MotionPreference::System => ReduceMotionPreference::System,
+        MotionPreference::Reduce => ReduceMotionPreference::Reduce,
+        MotionPreference::Allow => ReduceMotionPreference::Allow,
+    };
+    set_reduce_motion_preference(mapped, cx);
+    if pref == MotionPreference::System {
+        this_build::apply_system_motion(cx);
+    }
+}
+
+/// Whether native blurred translucent materials are active on this window.
+pub(crate) fn translucent_active(cx: &App) -> bool {
+    this_build::supports_translucent_materials()
+        && !this_build::system_reduces_transparency()
+        && AppStore::global_translucent(cx)
+}
+
+/// Window backdrop appearance for new and live desktop windows.
+pub(crate) fn window_background_appearance(cx: &App) -> WindowBackgroundAppearance {
+    if translucent_active(cx) {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
+/// Background fill for the top window title bar.
+pub(crate) fn titlebar_bg(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if translucent_active(cx) {
+        theme.title_bar.opacity(if theme.is_dark() { 0.80 } else { 0.84 })
+    } else {
+        theme.title_bar
+    }
+}
+
+/// Background fill for primary navigation sidebars (workspace tree, settings nav).
+pub(crate) fn sidebar_bg(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let dark = theme.is_dark();
+    if translucent_active(cx) {
+        if dark {
+            theme.title_bar.opacity(0.80)
+        } else {
+            theme.sidebar.opacity(0.84)
+        }
+    } else if dark {
+        theme.title_bar
+    } else {
+        theme.background.darken(0.025)
+    }
+}
+
+/// Soft low-contrast divider hairline for dense workspace chrome.
+pub(crate) fn subtle_hairline(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    theme.foreground.opacity(if theme.is_dark() { 0.09 } else { 0.08 })
+}
+
+/// Resting fill for dashboard project cards.
+pub(crate) fn card_surface(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.background.lighten(1.0)
+    } else {
+        theme.background.darken(0.02)
+    }
+}
+
+/// Crisp card border that catches light gently in dark mode.
+pub(crate) fn card_border(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        gpui_kit::white().opacity(0.09)
+    } else {
+        theme.border.opacity(0.85)
+    }
+}
+
+/// Layered resting shadow (and dark-mode top specular catchlight) for cards.
+pub(crate) fn card_shadow(cx: &App) -> Vec<BoxShadow> {
+    if cx.theme().is_dark() {
+        vec![
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.07)).inset(),
+            BoxShadow::new(px(0.), px(2.), gpui_kit::black().opacity(0.32)).blur_radius(px(8.)),
+        ]
+    } else {
+        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(3.))]
+    }
+}
+
+/// Subtle elevation shift on card hover.
+pub(crate) fn card_hover_shadow(cx: &App) -> Vec<BoxShadow> {
+    if cx.theme().is_dark() {
+        vec![
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.11)).inset(),
+            BoxShadow::new(px(0.), px(4.), gpui_kit::black().opacity(0.42)).blur_radius(px(14.)),
+        ]
+    } else {
+        vec![BoxShadow::new(px(0.), px(3.), gpui_kit::black().opacity(0.08)).blur_radius(px(10.))]
+    }
+}
+
+/// Immediate pointer-down wash for custom list rows, tabs, and pills.
+pub(crate) fn active_wash(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    theme.foreground.opacity(if theme.is_dark() { 0.12 } else { 0.08 })
+}
+
+/// Immediate pointer-down surface for dashboard cards.
+pub(crate) fn active_card_bg(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.background.lighten(1.0).lighten(0.35)
+    } else {
+        theme.background.darken(0.05)
+    }
+}
+
+/// Light scrim behind contextual right-side drawers so workspace context stays visible.
+pub(crate) fn drawer_scrim(cx: &App) -> Hsla {
+    hsla(0., 0., 0., if cx.theme().is_dark() { 0.24 } else { 0.16 })
+}
+
+/// Horizontal drop shadow separating right-side drawers from workspace content.
+pub(crate) fn drawer_shadow(cx: &App) -> Vec<BoxShadow> {
+    let alpha = if cx.theme().is_dark() { 0.42 } else { 0.14 };
+    vec![BoxShadow::new(px(-8.), px(0.), gpui_kit::black().opacity(alpha)).blur_radius(px(28.))]
+}
+
+/// Crisp floating surface border, brighter on dark backgrounds.
+pub(crate) fn overlay_border(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        gpui_kit::white().opacity(0.13)
+    } else {
+        cx.theme().border
+    }
+}
+
+/// OpenType `tnum` feature for aligned, jitter-free dynamic numeric readouts.
+pub(crate) fn tabular_nums() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
+    TABULAR.clone()
+}
+
+/// Standard modal dialog presentation (`FadeSlide`, crisp border in dark mode).
+pub(crate) fn standard_dialog(dialog: Dialog, cx: &App) -> Dialog {
+    use gpui_kit::Styled as _;
+    dialog
+        .entrance(DialogEntrance::FadeSlide)
+        .border_color(overlay_border(cx))
+}
+
+/// Instant command-palette presentation (`Fade`, minimal latency).
+pub(crate) fn instant_dialog(dialog: Dialog, cx: &App) -> Dialog {
+    use gpui_kit::Styled as _;
+    dialog.entrance(DialogEntrance::Fade).border_color(overlay_border(cx))
+}
+
+/// Standard alert dialog presentation (`FadeSlide`, crisp border in dark mode).
+pub(crate) fn standard_alert(alert: AlertDialog, cx: &App) -> AlertDialog {
+    use gpui_kit::Styled as _;
+    alert
+        .entrance(DialogEntrance::FadeSlide)
+        .border_color(overlay_border(cx))
+}

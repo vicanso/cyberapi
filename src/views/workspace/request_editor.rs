@@ -1493,9 +1493,9 @@ impl RequestEditor {
             return;
         }
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
-            alert
+            crate::views::design::standard_alert(alert, cx)
                 .title(t!("editor.change_type_title").to_string())
                 .description(t!("editor.change_type_description").to_string())
                 .confirm()
@@ -2026,7 +2026,8 @@ impl RequestEditor {
             }
         };
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let muted = theme.muted_foreground;
+        let hairline = crate::views::design::subtle_hairline(cx);
         let method_color = method_color(method, cx);
         let env_color = if env_value.is_some() { theme.info } else { theme.warning };
         // F4.1–F4.4: the method, the environment and the URI read as one
@@ -2065,7 +2066,7 @@ impl RequestEditor {
                         )
                         .dropdown_menu_with_anchor(Anchor::TopLeft, method_menu),
                 )
-                .child(div().w(px(1.)).h(px(16.)).bg(border))
+                .child(div().w(px(1.)).h(px(16.)).bg(hairline))
                 .child(
                     Button::new("request-env")
                         .ghost()
@@ -2181,7 +2182,7 @@ impl RequestEditor {
             .gap_1p5()
             .items_center()
             .border_b_1()
-            .border_color(border)
+            .border_color(hairline)
             .child(address)
             .when(can_load, |bar| {
                 bar.child(
@@ -2366,7 +2367,7 @@ impl RequestEditor {
     /// run beside the variables' title.
     fn render_graphql(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = theme.muted_foreground;
         let editor = commentable_editor;
         v_flex()
             .flex_1()
@@ -2379,7 +2380,7 @@ impl RequestEditor {
                     .gap_2()
                     .items_center()
                     .border_t_1()
-                    .border_color(border)
+                    .border_color(crate::views::design::subtle_hairline(cx))
                     .child(
                         div()
                             .flex_1()
@@ -2945,7 +2946,7 @@ impl RequestEditor {
             .gap_2()
             .items_center()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(
@@ -3287,7 +3288,6 @@ impl Render for RequestEditor {
             RequestTab::Query => {
                 let has_path = !cyberapi_core::model::path_param_names(&self.current_full_uri(cx)).is_empty();
                 let muted = cx.theme().muted_foreground;
-                let border = cx.theme().border;
                 div()
                     .id("request-query")
                     .size_full()
@@ -3326,7 +3326,7 @@ impl Render for RequestEditor {
                                         .gap_1()
                                         .pt_2()
                                         .border_t_1()
-                                        .border_color(border)
+                                        .border_color(crate::views::design::subtle_hairline(cx))
                                         .child(
                                             div()
                                                 .px_1()

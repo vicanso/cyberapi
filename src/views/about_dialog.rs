@@ -169,7 +169,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
             )
             .children(desktop_update_action(cx));
 
-        dialog
+        super::design::standard_dialog(dialog, cx)
             .title(t!("about.title").to_string())
             .w(px(420.))
             .child(super::dialog_body(

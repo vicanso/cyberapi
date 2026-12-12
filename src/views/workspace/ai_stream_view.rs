@@ -107,6 +107,7 @@ pub(super) fn render_toolbar(
                             .truncate()
                             .text_xs()
                             .text_color(muted)
+                            .font_features(crate::views::design::tabular_nums())
                             .child(metrics_text),
                     )
                 }),
@@ -229,6 +230,7 @@ fn render_reasoning(
                                 .text_xs()
                                 .text_color(muted)
                                 .truncate()
+                                .font_features(crate::views::design::tabular_nums())
                                 .child(format_size(reasoning.len() as u64)),
                         ),
                 )

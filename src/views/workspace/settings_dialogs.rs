@@ -384,12 +384,12 @@ pub fn open_folder_settings(workspace: &Entity<WorkspaceState>, id: ItemId, wind
     let Some((title, editable, view)) = new_folder_settings_view(workspace, id, window, cx) else {
         return;
     };
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let save = {
             let view_for_save = view.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| view_for_save.update(cx, |view, cx| view.save(cx))
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(660.))
             .child(crate::views::dialog_body(view.clone()))
@@ -471,7 +471,7 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
                 true
             }
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("project_auth.title").to_string())
             .w(px(660.))
             .child(crate::views::dialog_body(

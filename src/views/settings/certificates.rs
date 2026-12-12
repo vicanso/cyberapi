@@ -156,12 +156,12 @@ fn open_client_dialog(index: Option<usize>, window: &mut Window, cx: &mut App) {
     }
     .to_string();
     let host = form.read(cx).host.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let submit = {
             let form = form.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| form.update(cx, |form, cx| form.submit(cx))
         };
-        dialog
+        crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
             .w(px(480.))
             .child(crate::views::dialog_body(div().child(form.clone())))

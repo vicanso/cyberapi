@@ -29,8 +29,8 @@ pub fn open_compare_dialog(api: Entity<ApiState>, window: &mut Window, cx: &mut 
         return;
     }
     let view = cx.new(|cx| CompareView::new(api, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
+    window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::design::standard_dialog(dialog, cx)
             .title(t!("compare.title").to_string())
             .w(px(860.))
             .on_ok(|_, _, _| false)
