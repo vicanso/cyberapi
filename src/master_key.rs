@@ -152,9 +152,13 @@ mod real {
     #[cfg(debug_assertions)]
     const KEY_FILE_NAME: &str = "master-dev.key";
 
-    #[cfg(all(any(target_os = "macos", target_os = "windows"), not(debug_assertions)))]
+    // Compiled in debug builds too so `keyring` is type-checked and linted
+    // without triggering `unused_dependencies`, though only release builds invoke it.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     const KEYRING_SERVICE: &str = "com.bigtree.cyberapi";
-    #[cfg(all(any(target_os = "macos", target_os = "windows"), not(debug_assertions)))]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     const KEYRING_ACCOUNT: &str = "master-key";
 
     pub(super) fn resolve() -> [u8; 32] {
@@ -189,7 +193,8 @@ mod real {
         bytes.as_slice().try_into().ok()
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "windows"), not(debug_assertions)))]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     fn keyring_key() -> Result<[u8; 32], keyring::Error> {
         let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)?;
         match entry.get_password() {
