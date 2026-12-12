@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.8.0](https://github.com/vicanso/cyberapi/compare/v0.7.0..v0.8.0) - 2026-12-12
+
+### ⛰️  Features
+
+- *(A12)* Add run records with two-run diff and JUnit/HTML export - ([2871182](https://github.com/vicanso/cyberapi/commit/28711826223f138d80e1528ef5bdd7532e7ed9b7))
+- *(A13)* Add project and folder shared scripts for templates and sandbox - ([4fb3eea](https://github.com/vicanso/cyberapi/commit/4fb3eea74de899870cbc6cd3f2b7b7fb418f792e))
+- *(A5)* Add pre/post scripts with Boa sandbox, persisted runtime variables, and console panel - ([ba70a25](https://github.com/vicanso/cyberapi/commit/ba70a25bc3da0a2692c8519ae35512e7cd43cebf))
+- *(A5b)* Run monitor and MCP scripts in isolated bridge worker sandbox - ([6bcca60](https://github.com/vicanso/cyberapi/commit/6bcca60c648d2475f4125144c00a13f3fd6d0bdf))
+- *(B12)* Add deterministic YAML directory format export, diff-preview import, and CLI run - ([80e58ac](https://github.com/vicanso/cyberapi/commit/80e58ac08dc420e8beb53e1f448aed84768931f7))
+- *(G10, G9b)* Add post-deployment self-check and git mirror import - ([840333d](https://github.com/vicanso/cyberapi/commit/840333d429ffde096036f35a170d7d15198e549f))
+- *(G7)* Add scheduled monitors with encrypted credentials and webhook channels - ([b0163f0](https://github.com/vicanso/cyberapi/commit/b0163f00e03765ddcbfbe83634633574fdb38ef8))
+- *(G9)* Add one-way bridge git mirror with DB leader lock and unpushed version status - ([374723c](https://github.com/vicanso/cyberapi/commit/374723c661d0dea6e4afea5cb83008198e0dccb7))
+- *(H3)* Add opt-in contextual AI actions with preview and bridge proxy - ([a1b0140](https://github.com/vicanso/cyberapi/commit/a1b0140724ea3a54c0469f1c0fbc82c228064cca))
+- *(R16a)* Add project sync change notifications and version diff deep links - ([52ebd03](https://github.com/vicanso/cyberapi/commit/52ebd03d089bba80e2a7257483819436af436bae))
+- *(R19)* Support optional per-project cookie jar isolation - ([98477e8](https://github.com/vicanso/cyberapi/commit/98477e84fc477519940a75cafb8ae7800a6d1fd7))
+- *(R3)* Add standalone Markdown documentation export and copy-as-Markdown - ([47df8ca](https://github.com/vicanso/cyberapi/commit/47df8caf412e887011bf38a19ade5b4fdbfa2bed))
+- *(R4)* Add per-environment palette colors across workspace, apart window, and importers - ([a2524a3](https://github.com/vicanso/cyberapi/commit/a2524a3e4f2242fbb0d263e6d76e0627451c4bcd))
+- *(R6)* Add load test charts, HTML/JSON report export, and quick entry points - ([466e0f1](https://github.com/vicanso/cyberapi/commit/466e0f106e7cd9bf5b632a7bbe4461d2ecaf324f))
+- *(R8)* Add schema/faker dynamic mock, condition matching, and delay/status simulation - ([dd83a53](https://github.com/vicanso/cyberapi/commit/dd83a53dc00720df73b52be4769878c4052ff822))
+- *(ui)* Refine materials, motion, side drawers, and direct manipulation - ([aa5fa78](https://github.com/vicanso/cyberapi/commit/aa5fa7849a25dd43e899931153b7f5b1a69fe8d7))
+- Highlight the web editors with syntect ([#102](https://github.com/vicanso/cyberapi/issues/102)) - ([667a557](https://github.com/vicanso/cyberapi/commit/667a557f0fa487c944e2c67542d1d869b8de1a00))
+- Copy as cURL one option a line ([#101](https://github.com/vicanso/cyberapi/issues/101)) - ([56c08e1](https://github.com/vicanso/cyberapi/commit/56c08e17e1d62035a937eb59bf6465ced0cdc1dc))
+- Add AI LLM streaming aggregation view for SSE responses - ([b7d2538](https://github.com/vicanso/cyberapi/commit/b7d253861ec4b5fe60096d3ee988f353747a6e80))
+- Allow copying and selecting saved examples in Docs tab ([#100](https://github.com/vicanso/cyberapi/issues/100)) - ([63dddd1](https://github.com/vicanso/cyberapi/commit/63dddd1ac6f0540e9e81550775623940b55c2316))
+
+### 🐛 Bug Fixes
+
+- *(ui)* Compact request bar and response summary in narrow columns - ([3a95d56](https://github.com/vicanso/cyberapi/commit/3a95d56dc95a4ee2ae267dcdc936dcb8e821d671))
+
+### 📚 Documentation
+
+- *(A5)* Complete scripts-design.md specification - ([e53cc51](https://github.com/vicanso/cyberapi/commit/e53cc51ec0d35e3a31c085ae128fd02fbe5ceee9))
+- *(A5-spike)* Benchmark Boa wasm size, runtime limits, and CryptoJS shim - ([de181c9](https://github.com/vicanso/cyberapi/commit/de181c9bd4abe06234f45af4e98e43d87d694aba))
+- Add CONTEXT.md, ADRs 0001-0003, and D-positioning roadmap - ([ac86646](https://github.com/vicanso/cyberapi/commit/ac86646439e483009780edc54b6f985b580dc2d5))
+- Highlight AI SSE view, dynamic mock, load charts, and Markdown docs - ([36d1947](https://github.com/vicanso/cyberapi/commit/36d194736a49ee1415d39ab315bf0a63ffed7fe3))
+
+### ⚡ Performance
+
+- *(PERF-17)* Add web wasm zstd size budget and CI check - ([db746cf](https://github.com/vicanso/cyberapi/commit/db746cf3607334160bed03cb64a81ebdea3db049))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(DIST-1)* Automate Homebrew tap, Scoop bucket, and winget manifests on release - ([8113322](https://github.com/vicanso/cyberapi/commit/81133229089e3225d78b75eb5e91cf692341d87b))
+- *(ci)* Lower Linux cyberapi-cli and bridge glibc baseline to 2.28 - ([a404570](https://github.com/vicanso/cyberapi/commit/a4045708008eb34950c8223c3f93b8f03ef4ef5d))
+- Drop flaky Microsoft apt repo before apt-get update - ([44fa612](https://github.com/vicanso/cyberapi/commit/44fa61241e4b2882831101acfaabf5847087fc43))
+- Silence unused keyring dependency warning in debug builds - ([a96ce7f](https://github.com/vicanso/cyberapi/commit/a96ce7f22d24fb7e4147bf3afec777beacf6a3fb))
+
 ## [0.7.0](https://github.com/vicanso/cyberapi/compare/v0.6.3..v0.7.0) - 2026-11-26
 
 ### ⛰️  Features
