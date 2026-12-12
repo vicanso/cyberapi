@@ -34,9 +34,9 @@ scoop install cyberapi
 | macOS（Apple 芯片） | `cyberapi-<版本>-aarch64-apple-darwin.dmg` | 已签名并公证。把 CyberAPI 拖进“应用程序”。 |
 | macOS（Intel） | `cyberapi-<版本>-x86_64-apple-darwin.dmg` | |
 | Windows（x86_64） | `cyberapi-<版本>-x86_64-pc-windows-msvc.zip` | 解压后运行 `cyberapi.exe`。未签名，SmartScreen 可能会提示一次。 |
-| Linux（x86_64、arm64） | `cyberapi_<版本>_amd64.deb`、`cyberapi_<版本>_arm64.deb` | Debian、Ubuntu 及其衍生版。 |
+| Linux（x86_64、arm64） | `cyberapi_<版本>_amd64.deb`、`cyberapi_<版本>_arm64.deb` | Debian、Ubuntu 及其衍生版（需要 glibc 2.35 或更新）。 |
 | Linux（x86_64、aarch64） | `cyberapi-<版本>-<架构>-unknown-linux-gnu.tar.gz` | 只有程序本身。需要 glibc 2.35 或更新。 |
-| 命令行（macOS、Linux、Windows） | `cyberapi-cli-<版本>-<平台>.tar.gz` / `.zip` | 终端与 CI 使用的 `cyberapi-cli`。 |
+| 命令行（macOS、Linux、Windows） | `cyberapi-cli-<版本>-<平台>.tar.gz` / `.zip` | 终端与 CI 使用的 `cyberapi-cli`（Linux 版自 *0.7.1* 起需要 glibc 2.28 或更新）。 |
 
 ## 命令行
 

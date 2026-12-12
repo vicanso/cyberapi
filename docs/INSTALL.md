@@ -34,9 +34,9 @@ Download from [Releases](https://github.com/vicanso/cyberapi/releases). Each rel
 | macOS (Apple silicon) | `cyberapi-<version>-aarch64-apple-darwin.dmg` | Signed and notarized. Drag CyberAPI to Applications. |
 | macOS (Intel) | `cyberapi-<version>-x86_64-apple-darwin.dmg` | |
 | Windows (x86_64) | `cyberapi-<version>-x86_64-pc-windows-msvc.zip` | Unzip and run `cyberapi.exe`. Not signed: SmartScreen may ask once. |
-| Linux (x86_64, arm64) | `cyberapi_<version>_amd64.deb`, `cyberapi_<version>_arm64.deb` | Debian, Ubuntu and their relatives. |
+| Linux (x86_64, arm64) | `cyberapi_<version>_amd64.deb`, `cyberapi_<version>_arm64.deb` | Debian, Ubuntu and their relatives (glibc 2.35 or newer). |
 | Linux (x86_64, aarch64) | `cyberapi-<version>-<arch>-unknown-linux-gnu.tar.gz` | The binary alone. Needs glibc 2.35 or newer. |
-| CLI (macOS, Linux, Windows) | `cyberapi-cli-<version>-<target>.tar.gz` / `.zip` | `cyberapi-cli` for terminals and CI. |
+| CLI (macOS, Linux, Windows) | `cyberapi-cli-<version>-<target>.tar.gz` / `.zip` | `cyberapi-cli` for terminals and CI (Linux builds need glibc 2.28 or newer from *0.7.1*). |
 
 ## The command line
 

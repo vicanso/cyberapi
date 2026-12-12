@@ -12,6 +12,9 @@
 # cyberapi-web/www holds when it compiles, which after a `make web-bundle`
 # is the large iteration build. The binary is the host's own: build on the
 # platform it will run on.
+#
+# On Linux, setting CYBERAPI_LINUX_GLIBC228=1 builds cyberapi-bridge inside an
+# AlmaLinux 8 (glibc 2.28) container via scripts/linux-glibc228-build.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,10 +32,15 @@ echo "==> page (release)"
 scripts/web-bundle.sh --release
 
 echo "==> cyberapi-bridge (release)"
-cargo build --release -p cyberapi-bridge
-BIN="$TARGET_DIR/release/cyberapi-bridge"
-if [ -f "$BIN.exe" ]; then
-  BIN="$BIN.exe"
+if [ "$(uname -s)" = Linux ] && [ "${CYBERAPI_LINUX_GLIBC228:-}" = 1 ]; then
+  scripts/linux-glibc228-build.sh cyberapi-bridge
+  BIN="${TARGET_DIR}-glibc228/release/cyberapi-bridge"
+else
+  cargo build --release -p cyberapi-bridge
+  BIN="$TARGET_DIR/release/cyberapi-bridge"
+  if [ -f "$BIN.exe" ]; then
+    BIN="$BIN.exe"
+  fi
 fi
 
 rm -rf "$STAGE"

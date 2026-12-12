@@ -13,6 +13,9 @@
 # names the .deb for Cargo.toml's, so it is renamed, and the package inside
 # keeps that version.
 #
+# On Linux, setting CYBERAPI_LINUX_GLIBC228=1 builds cyberapi-cli inside an
+# AlmaLinux 8 (glibc 2.28) container via scripts/linux-glibc228-build.sh.
+#
 # On macOS the app is ad-hoc signed unless these name a Developer ID:
 #
 #   CYBERAPI_SIGN_IDENTITY   a codesign identity in the keychain, e.g.
@@ -108,11 +111,17 @@ case "$(uname -s)" in
     cp "$TARGET_DIR/release/cyberapi" LICENSE "$STAGE/"
     tar -czf "$OUT_DIR/$NAME.tar.gz" -C "$OUT_DIR" "$NAME"
     checksum "$NAME.tar.gz"
-    cargo build --release -p cyberapi-cli
+    if [ "${CYBERAPI_LINUX_GLIBC228:-}" = 1 ]; then
+      scripts/linux-glibc228-build.sh cyberapi-cli
+      CLI_BIN="${TARGET_DIR}-glibc228/release/cyberapi-cli"
+    else
+      cargo build --release -p cyberapi-cli
+      CLI_BIN="$TARGET_DIR/release/cyberapi-cli"
+    fi
     CLI_STAGE="$OUT_DIR/$CLI_NAME"
     rm -rf "$CLI_STAGE"
     mkdir -p "$CLI_STAGE"
-    cp "$TARGET_DIR/release/cyberapi-cli" LICENSE "$CLI_STAGE/"
+    cp "$CLI_BIN" LICENSE "$CLI_STAGE/"
     tar -czf "$OUT_DIR/$CLI_NAME.tar.gz" -C "$OUT_DIR" "$CLI_NAME"
     rm -rf "$CLI_STAGE"
     checksum "$CLI_NAME.tar.gz"

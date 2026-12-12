@@ -46,7 +46,7 @@ jobs:
           - { name: macOS aarch64, os: macos-latest }
           - { name: macOS x86_64, os: macos-15-intel }
           # 22.04, not the newest: its glibc (2.35) is the oldest the
-          # binary then asks for.
+          # desktop GUI binary then asks for (cyberapi-cli uses glibc 2.28).
           - { name: Linux x86_64, os: ubuntu-22.04 }
           - { name: Linux aarch64, os: ubuntu-22.04-arm }
           - { name: Windows x86_64, os: windows-latest }
@@ -105,7 +105,33 @@ jobs:
           CYBERAPI_NOTARY_APPLE_ID: ${{ secrets.AC_USERNAME }}
           CYBERAPI_NOTARY_PASSWORD: ${{ secrets.AC_PASSWORD }}
           CYBERAPI_NOTARY_TEAM_ID: ${{ secrets.AC_TEAM_ID }}
+          CYBERAPI_LINUX_GLIBC228: ${{ runner.os == 'Linux' && '1' || '' }}
         run: scripts/desktop-dist.sh
+      - name: verify glibc baseline
+        if: runner.os == 'Linux'
+        run: |
+          shopt -s nullglob
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          gui_checked=0
+          cli_checked=0
+          for archive in target/desktop-dist/*.tar.gz; do
+            case "$(basename "$archive")" in
+              cyberapi-cli-*)
+                mkdir -p "$work/cli"
+                tar -xzf "$archive" -C "$work/cli" --strip-components=1
+                scripts/check-glibc.sh --strict-needed "$work/cli/cyberapi-cli" 2.28
+                cli_checked=$((cli_checked + 1))
+                ;;
+              cyberapi-*)
+                mkdir -p "$work/gui"
+                tar -xzf "$archive" -C "$work/gui" --strip-components=1
+                scripts/check-glibc.sh "$work/gui/cyberapi" 2.35
+                gui_checked=$((gui_checked + 1))
+                ;;
+            esac
+          done
+          [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 1 ]
       - uses: actions/upload-artifact@v7
         with:
           name: package-desktop-${{ matrix.os }}
@@ -147,9 +173,24 @@ jobs:
       - name: wasm-pack
         run: cargo install --locked wasm-pack
       - name: package
+        env:
+          CYBERAPI_LINUX_GLIBC228: "1"
         run: scripts/web-dist.sh
       - name: wasm size budget
         run: scripts/wasm-size.sh
+      - name: verify glibc baseline
+        run: |
+          shopt -s nullglob
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          checked=0
+          for archive in target/web-dist/cyberapi-web-*.tar.gz; do
+            mkdir -p "$work/web"
+            tar -xzf "$archive" -C "$work/web" --strip-components=1
+            scripts/check-glibc.sh --strict-needed "$work/web/cyberapi-bridge" 2.28
+            checked=$((checked + 1))
+          done
+          [ "$checked" -eq 1 ]
       - uses: actions/upload-artifact@v7
         with:
           name: package-web-linux
