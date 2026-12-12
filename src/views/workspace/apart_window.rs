@@ -112,8 +112,15 @@ impl ApartView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let columns = cx.new(|_| ResizableState::default());
         let editor = cx.new(|cx| RequestEditor::new(workspace.clone(), api.clone(), window, cx));
         let response = cx.new(|cx| ResponsePanel::new(workspace.clone(), api.clone(), window, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_column_slot(super::column_slot::ColumnSlot::apart(columns.clone(), 0), cx);
+        });
+        response.update(cx, |response, cx| {
+            response.set_column_slot(super::column_slot::ColumnSlot::apart(columns.clone(), 1), cx);
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let collection = workspace.read(cx).collection().id.clone();
@@ -168,7 +175,7 @@ impl ApartView {
             api,
             editor,
             response,
-            columns: cx.new(|_| ResizableState::default()),
+            columns,
             focus,
             title: String::new(),
             _subscriptions: subscriptions,

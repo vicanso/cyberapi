@@ -25,6 +25,7 @@
 
 | 轮次 | 日期 | Commit | 覆盖范围 | P0 / P1 / P2 | 结论 |
 | --- | --- | --- | --- | --- | --- |
+| Round 4 | 2026-12-12 | 发版前全量 QA 与窄窗 `18px` 修复（基线 `44fa612`） | 桌面端空态/首页（浅深）/空工作区/HTTP（浅深）/GraphQL/gRPC/WS/SSE/Scratch + `900×600` 窄窗与 `18px` 最大字号（`en` / `zh-CN`）+ `F6`/`F18` + `bridge` 9 矩阵 + CLI E2E | 0 / 0 / 2（2/2 已验证） | 2 个极端窄窗 `900×600` + `18px` 自适应排版问题已修复并在隔离真窗口复验通过，`1280×820` 常规布局无回归 |
 | Round 3 | 2026-12-11 | Apple Design 优化（基线 `840333d`） | 首页卡片阴影与暗色高光、macOS 半透明材质与实色回退、`tnum` 等宽数字、细线降噪、外观设置（动效/半透明材质）、`⌘K` 面板、居中弹窗、右侧抽屉（`Shortcuts`/`Recent`）、窄窗 `900×600` + `18px` | 0 / 1 / 0（1/1 已验证） | 1 个 `Recent responses` 抽屉行宽固定导致时间戳裁切 P1 已修复并复验通过 |
 | Round 2 | 2026-12-07 | Batch 6（基线 `a1b0140`） | `G10` 部署后自检弹窗（首次自动弹出 / 二次不重开 / 浅深 / `zh-CN` & `en` / `14px` & `18px`）与 `G9b` Git 镜像导入（`⌘K` 触发 / `B12` 差异预览 / 确认应用 `Not synced`） | 0 / 1 / 0（1/1 已验证） | 1 个桌面端直开项目启动竞态 P1 已修复并在隔离真窗口复验通过 |
 | Round 1 | 2026-11-25 | `e8ecba0` | 桌面端首页（空/有内容、浅/深）、工作区（空/多协议/Scratch、浅/深）、窄窗 `900×600` + `18px` + `en`/`zh-CN`、`⌘K` 命令面板、`⌘,` 设置窗 | 0 / 3 / 4（7/7 已验证） | 3 个 P1 溢出/重叠与 4 个 P2 体验项已全部修复并在隔离真窗口复验通过 |
@@ -51,6 +52,22 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R1-01 | P1 | 视觉与布局 | 示例：描述具体现象与触发步骤 | `src/views/...:123` | `01-shot.png` -> `01-fixed.png` | 待修复 / 已验证 |
 ```
+
+---
+
+### Round 4 — 2026-12-12（发版前全量 QA 与窄窗 `18px` 修复，基线 `44fa612`）
+
+- **环境**：macOS / Desktop Debug（`CYBERAPI_DATA_DIR=/tmp/cyberapi-qa-empty`、`/tmp/cyberapi-qa-desktop`、`/tmp/cyberapi-qa-reverify`，隔离 `CYBERAPI_LEGACY_DIR=.../no-legacy`）+ 本地 Mock（`127.0.0.1:18080`）+ 隔离 `cyberapi-bridge`（`127.0.0.1:17380`、`cyberapi_qa_bridge`）
+- **覆盖矩阵**（共 16 张 Retina 截图，保存于会话产物目录 `qa-shots/`；临时目录均已清理）：
+  - 空态首启与安全基线：`01-dashboard-empty.png`、`F6` 自动备份 `cyberapi-backup-2026-12-12-210502.zip`、`F18` `master-dev.key`（`0600` / 44 B）
+  - 首页与工作区常规视口（`1280×820`、`14px`）：`02-dashboard-light-zh.png`、`03-dashboard-dark-zh.png`、`04-workspace-empty-light.png`、`05-workspace-http-light.png` -> 复验 `05-workspace-http-light-fixed.png`、`06-workspace-http-dark.png`、`07-workspace-graphql-dark.png`、`08-workspace-grpc-dark.png`、`09-workspace-ws-dark.png`、`10-workspace-sse-light.png`、`11-workspace-scratch-light.png`
+  - 极限窄窗 + 最大字号（`900×600`、`18px`）：`12-narrow-en-18px-light.png` -> 复验 `12-narrow-en-18px-light-fixed.png`、`13-narrow-zh-18px-dark.png` -> 复验 `13-narrow-zh-18px-dark-fixed.png`
+- **日志健康**：全部启动 `stderr` 均为空，`logs/cyberapi-dev.log.*` 与 `bridge.log` 均 **0 panic、0 `WARN`、0 `ERROR`**。
+
+| ID | 级别 | 维度 | 现象、修复方案与复现路径 | 源码位置 | 截图 / 复验 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| R4-01 | P2 | 视觉与布局 | **现象**：`900×600` 窄窗 + `18px` 最大字号下，响应顶栏 `response-assertions` 设了 `.flex_none()` 并处于 `.overflow_hidden()` 容器内，导致 `584 B` 缩至 0 宽消失，红色断言徽章被无省略号硬裁切为 `"Ass"`（英文）或 `"断言"`（中文）。<br>**修复**：新增 [column_slot.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/column_slot.rs) 跟踪主工作区与 `apart_window` 分栏当前 `rem` 宽度；响应栏低于 `26.0 rem` 时通过 `assertion_pill` 切换内置矢量图标（`IconName::Check`/`Close`）+ 计数格式（如 `2/3`）并始终挂载完整文案 tooltip，低于 `21.5 rem` 时将响应大小合入延迟文本 tooltip、`px_2` 收窄边距，容器改为 `.min_w_0().overflow_hidden()` + `.truncate()` 防硬裁切（`1280×820` 常规视口保持完整文案不变）。 | [column_slot.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/column_slot.rs), [response_panel.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/response_panel.rs#L661-L880), [response_panel.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/response_panel.rs#L2691-L2730), [workspace.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace.rs#L890-L907), [apart_window.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/apart_window.rs#L115-L125) | `12-narrow-en-18px-light.png` -> `12-narrow-en-18px-light-fixed.png`, `13-narrow-zh-18px-dark.png` -> `13-narrow-zh-18px-dark-fixed.png`, `05-workspace-http-light-fixed.png` | 已验证 |
+| R4-02 | P2 | 视觉与布局 | **现象**：`900×600` + `18px` 下，请求栏 `Method` 固定宽度 + `BASE` 环境徽章 + `Send`/`发送` 文本按钮 + 压测按钮挤占全部空间，使 `request-uri` 输入框宽度坍缩至 `0–1` 字符宽；路径参数提示 `editor.path_params_hint` 亦发生无省略号硬裁切（`{pa`）。<br>**修复**：分栏低于 `25.0 rem` 时取消 `Method` 固定 `3.5rem` 宽度、收窄环境徽章 `max_w(4.5rem)`、为 `request-uri` 保底 `.min_w(rems(3.5))`；低于 `22.0 rem` 时空闲态发送/连接/订阅按钮改为紧凑主色图标按钮（保留带快捷键的完整 tooltip）；路径参数提示行补 `.min_w_0().overflow_hidden()` + `.truncate()` 与完整文案 tooltip。 | [request_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/request_editor.rs#L1869-L2220), [request_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/request_editor.rs#L2475-L2560), [request_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/request_editor.rs#L3310-L3360) | `12-narrow-en-18px-light.png` -> `12-narrow-en-18px-light-fixed.png`, `13-narrow-zh-18px-dark.png` -> `13-narrow-zh-18px-dark-fixed.png`, `05-workspace-http-light-fixed.png` | 已验证 |
 
 ---
 

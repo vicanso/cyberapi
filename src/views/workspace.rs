@@ -8,6 +8,7 @@ mod ai_stream_view;
 mod apart_window;
 mod assertions_editor;
 mod auth_editor;
+mod column_slot;
 mod compare_dialog;
 mod console_panel;
 mod docs_editor;
@@ -898,6 +899,13 @@ impl WorkspaceView {
                     self.focus.focus(window, cx);
                 }
                 let response = cx.new(|cx| ResponsePanel::new(state.clone(), api.clone(), window, cx));
+                let editor_columns = self.editor_columns.clone();
+                editor.update(cx, |editor, cx| {
+                    editor.set_column_slot(column_slot::ColumnSlot::workspace(editor_columns.clone(), 0), cx);
+                });
+                response.update(cx, |response, cx| {
+                    response.set_column_slot(column_slot::ColumnSlot::workspace(editor_columns, 1), cx);
+                });
                 let editor_events = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
                     RequestEditorEvent::EditorShare(share) => this.set_editor_share(*share, window, cx),
                 });

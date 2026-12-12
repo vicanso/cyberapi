@@ -280,6 +280,7 @@ pub struct ResponsePanel {
     stream_raw: Option<String>,
     /// A5: script console log panel.
     console: Entity<super::console_panel::ConsolePanel>,
+    column_slot: super::column_slot::ColumnSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -412,10 +413,18 @@ impl ResponsePanel {
             events,
             stream_raw: None,
             console,
+            column_slot: super::column_slot::ColumnSlot::default(),
             _subscriptions: subscriptions,
         };
         panel.sync(window, cx);
         panel
+    }
+
+    pub(super) fn set_column_slot(&mut self, slot: super::column_slot::ColumnSlot, cx: &mut Context<Self>) {
+        if let Some(columns) = slot.entity() {
+            self._subscriptions.push(cx.observe(columns, |_, _, cx| cx.notify()));
+        }
+        self.column_slot = slot;
     }
 
     /// The body editor's text. Tests read it to see which response the panel shows.
@@ -649,7 +658,11 @@ impl ResponsePanel {
         cx.notify();
     }
 
-    fn render_summary(&self, response: Option<&HttpResponse>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_summary(&self, response: Option<&HttpResponse>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let col_rems = self.column_slot.width_rems(window, cx);
+        let compact_assertions = col_rems < 26.0;
+        let tight_bar = col_rems < 21.5;
+        let show_inline_size = !tight_bar;
         let api = self.api.read(cx);
         let muted = cx.theme().muted_foreground;
         let today = jiff::ZonedDateTime::now().date();
@@ -786,12 +799,18 @@ impl ResponsePanel {
                     } else {
                         cx.theme().danger
                     };
+                    let label = t!("assertions.passed", passed = passed, total = total).to_string();
+                    let tip = label.clone();
                     let (workspace, api) = (self.workspace.downgrade(), self.api.clone());
                     div()
                         .id("response-assertions")
-                        .flex_none()
+                        .min_w_0()
+                        .overflow_hidden()
                         .rounded_full()
                         .cursor_pointer()
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        })
                         .active({
                             let wash = crate::views::design::active_wash(cx);
                             move |style| style.bg(wash)
@@ -801,13 +820,15 @@ impl ResponsePanel {
                                 workspace.set_tab(&api, cyberapi_core::prefs::RequestTab::Assertions, cx)
                             });
                         })
-                        .child(pill(
-                            t!("assertions.passed", passed = passed, total = total).to_string(),
-                            color,
-                        ))
+                        .child(assertion_pill(passed, total, label, compact_assertions, color))
                 });
+                let latency_text = format_duration(response.latency);
+                let latency_tip = (!show_inline_size)
+                    .then(|| size.as_ref().map(|size| format!("{latency_text} · {size}")))
+                    .flatten();
                 h_flex()
-                    .gap_2()
+                    .when(tight_bar, |row| row.gap_1p5())
+                    .when(!tight_bar, |row| row.gap_2())
                     .min_w_0()
                     .overflow_hidden()
                     .items_center()
@@ -816,12 +837,18 @@ impl ResponsePanel {
                     .child(status)
                     .child(
                         div()
+                            .id("response-latency")
                             .flex_none()
                             .whitespace_nowrap()
                             .text_color(muted)
-                            .child(format_duration(response.latency)),
+                            .when_some(latency_tip, |el, tip| {
+                                el.tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                            })
+                            .child(latency_text),
                     )
-                    .children(size.map(|size| {
+                    .children(show_inline_size.then_some(size).flatten().map(|size| {
                         let tip = size.clone();
                         div()
                             .id("response-size")
@@ -845,7 +872,8 @@ impl ResponsePanel {
         let searchable = self.searchable_editor(cx).is_some();
         h_flex()
             .gap_1()
-            .px_3()
+            .when(tight_bar, |bar| bar.px_2())
+            .when(!tight_bar, |bar| bar.px_3())
             .h(px(44.))
             .items_center()
             .overflow_hidden()
@@ -2660,6 +2688,47 @@ fn pill(text: String, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// Assertion summary pill: keeps the full `"Assertions N/M"` label on wide
+/// panes and switches to a vector icon + `"N/M"` count when the column is narrow.
+fn assertion_pill(passed: usize, total: usize, label: String, compact: bool, color: Hsla) -> AnyElement {
+    if compact {
+        let icon = if passed == total {
+            IconName::Check
+        } else {
+            IconName::Close
+        };
+        h_flex()
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .h(px(22.))
+            .px_1p5()
+            .gap_1()
+            .items_center()
+            .rounded_full()
+            .bg(color.opacity(0.16))
+            .font_semibold()
+            .text_color(color)
+            .child(Icon::new(icon).xsmall().flex_none().text_color(color))
+            .child(div().min_w_0().truncate().child(format!("{passed}/{total}")))
+            .into_any_element()
+    } else {
+        h_flex()
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .h(px(22.))
+            .px_2()
+            .items_center()
+            .rounded_full()
+            .bg(color.opacity(0.16))
+            .font_semibold()
+            .text_color(color)
+            .child(div().min_w_0().truncate().child(label))
+            .into_any_element()
+    }
+}
+
 /// Whether a response's body shows as events: a stream's, whole.
 fn shows_events(response: &HttpResponse) -> bool {
     response.error.is_none() && response.body_omitted.is_none() && response.notice.is_none() && response.is_stream()
@@ -2686,7 +2755,7 @@ impl Render for ResponsePanel {
         {
             self.sync_wire(response, window, cx);
         }
-        let summary = self.render_summary(response.as_deref(), cx);
+        let summary = self.render_summary(response.as_deref(), window, cx);
         let live = self.api.read(cx).live().is_some();
         let pre_script_failure = self.api.read(cx).pre_script_failure().cloned();
         let content: AnyElement = match &response {

@@ -130,6 +130,7 @@ pub struct RequestEditor {
     query_in_url: bool,
     /// What typing `{{` in the body or a value offers (M6).
     hints: HintSource,
+    column_slot: super::column_slot::ColumnSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -628,12 +629,20 @@ impl RequestEditor {
             wrap,
             query_in_url,
             hints,
+            column_slot: super::column_slot::ColumnSlot::default(),
             _subscriptions: subscriptions,
         };
         editor.follow_sending(cx);
         editor.check_json(cx);
         editor.sync_body_tree_if_shown(cx);
         editor
+    }
+
+    pub(super) fn set_column_slot(&mut self, slot: super::column_slot::ColumnSlot, cx: &mut Context<Self>) {
+        if let Some(columns) = slot.entity() {
+            self._subscriptions.push(cx.observe(columns, |_, _, cx| cx.notify()));
+        }
+        self.column_slot = slot;
     }
 
     /// Works out why the JSON body would not parse once typing stops, off
@@ -1857,7 +1866,10 @@ impl RequestEditor {
         }
     }
 
-    fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let col_rems = self.column_slot.width_rems(window, cx);
+        let compact_bar = col_rems < 25.0;
+        let compact_send = col_rems < 22.0;
         // What the bar shows of the request, not its body (PERF-10).
         let (uri, variables, method, content_type, client_streams) = {
             let api = self.api.read(cx);
@@ -2036,6 +2048,7 @@ impl RequestEditor {
             h_flex()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .h(px(30.))
                 .items_center()
                 .rounded(theme.radius)
@@ -2056,7 +2069,7 @@ impl RequestEditor {
                                 // to the next.
                                 .child(
                                     div()
-                                        .w(rems(3.5))
+                                        .when(!compact_bar, |el| el.w(rems(3.5)))
                                         .text_xs()
                                         .font_bold()
                                         .text_color(method_color)
@@ -2086,14 +2099,23 @@ impl RequestEditor {
                                 .text_color(env_color)
                                 .text_xs()
                                 .font_medium()
-                                .child(div().max_w(rems(8.)).truncate().child(name.clone()))
+                                .child(
+                                    div()
+                                        .max_w(if compact_bar { rems(4.5) } else { rems(8.) })
+                                        .truncate()
+                                        .child(name.clone()),
+                                )
                                 .child(Icon::new(IconName::ChevronDown).xsmall().text_color(env_color)),
                             None => h_flex()
                                 .gap_1()
                                 .items_center()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(t!("editor.environment").to_string())
+                                .child(
+                                    div()
+                                        .when(compact_bar, |el| el.max_w(rems(3.5)).truncate())
+                                        .child(t!("editor.environment").to_string()),
+                                )
                                 .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
                         })
                         .tooltip(env_tooltip)
@@ -2103,7 +2125,8 @@ impl RequestEditor {
                     div()
                         .id("request-uri")
                         .flex_1()
-                        .min_w_0()
+                        .when(compact_bar, |el| el.min_w(rems(3.5)))
+                        .when(!compact_bar, |el| el.min_w_0())
                         .when_some(uri_tooltip, |el, tip| {
                             el.tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -2139,14 +2162,14 @@ impl RequestEditor {
                 .child(
                     match sending {
                         // E1: a WebSocket connects, and is closed or given up.
-                        _ if method == HttpMethod::WebSocket => self.socket_button(sending, cx),
+                        _ if method == HttpMethod::WebSocket => self.socket_button(sending, compact_send, cx),
                         // E2: a method that streams from the client connects.
-                        _ if client_streams => self.grpc_call_button(sending, cx),
+                        _ if client_streams => self.grpc_call_button(sending, compact_send, cx),
                         // E3: a GraphQL API written at a WebSocket address subscribes.
                         None if content_type == ContentType::GraphQl
                             && cyberapi_core::graphql_ws::written_as_socket(&uri) =>
                         {
-                            self.graphql_subscribe_button(cx)
+                            self.graphql_subscribe_button(compact_send, cx)
                         }
                         // An event stream coming is stopped, and kept.
                         Some(started) => Button::new("request-send")
@@ -2166,7 +2189,7 @@ impl RequestEditor {
                             .primary()
                             .small()
                             .icon(gpui_kit::assets::IconName::Send)
-                            .label(t!("editor.send").to_string())
+                            .when(!compact_send, |btn| btn.label(t!("editor.send").to_string()))
                             .tooltip_with_action(t!("editor.send").to_string(), &SendAction, Some(KEY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     }
@@ -2178,8 +2201,8 @@ impl RequestEditor {
             && !(content_type == ContentType::GraphQl && cyberapi_core::graphql_ws::written_as_socket(&uri));
         h_flex()
             .h(px(44.))
-            .px_3()
-            .gap_1p5()
+            .when(compact_bar, |bar| bar.px_2().gap_1())
+            .when(!compact_bar, |bar| bar.px_3().gap_1p5())
             .items_center()
             .border_b_1()
             .border_color(hairline)
@@ -2453,12 +2476,12 @@ impl RequestEditor {
 
     /// E3: subscribe over WebSocket. A page's bridge relays none, as for a
     /// WebSocket API. Once it is running the button is the stream's Stop.
-    fn graphql_subscribe_button(&self, cx: &mut Context<Self>) -> Button {
+    fn graphql_subscribe_button(&self, compact: bool, cx: &mut Context<Self>) -> Button {
         Button::new("request-send")
             .primary()
             .small()
             .icon(gpui_kit::assets::IconName::Plug)
-            .label(t!("editor.graphql_subscribe").to_string())
+            .when(!compact, |btn| btn.label(t!("editor.graphql_subscribe").to_string()))
             .disabled(!this_build::opens_sockets())
             .tooltip(match this_build::opens_sockets() {
                 true => t!("editor.graphql_subscribe_about").to_string(),
@@ -2469,7 +2492,7 @@ impl RequestEditor {
 
     /// E2: a client or bidirectional call's button: connect, give up
     /// connecting, or close it. A page's bridge relays none.
-    fn grpc_call_button(&self, sending: Option<web_time::Instant>, cx: &mut Context<Self>) -> Button {
+    fn grpc_call_button(&self, sending: Option<web_time::Instant>, compact: bool, cx: &mut Context<Self>) -> Button {
         let open = self.api.read(cx).call_open();
         match sending {
             Some(started) => Button::new("request-send")
@@ -2492,7 +2515,7 @@ impl RequestEditor {
                 .primary()
                 .small()
                 .icon(gpui_kit::assets::IconName::Plug)
-                .label(t!("editor.ws_connect").to_string())
+                .when(!compact, |btn| btn.label(t!("editor.ws_connect").to_string()))
                 .disabled(!this_build::streams_bodies())
                 .tooltip(match this_build::streams_bodies() {
                     true => t!("editor.grpc_connect_about").to_string(),
@@ -2503,7 +2526,7 @@ impl RequestEditor {
     }
 
     /// E1: a WebSocket's button: connect, give up connecting, or close it.
-    fn socket_button(&self, sending: Option<web_time::Instant>, cx: &mut Context<Self>) -> Button {
+    fn socket_button(&self, sending: Option<web_time::Instant>, compact: bool, cx: &mut Context<Self>) -> Button {
         let open = self.api.read(cx).socket_open();
         match sending {
             Some(started) => Button::new("request-send")
@@ -2526,7 +2549,7 @@ impl RequestEditor {
                 .primary()
                 .small()
                 .icon(gpui_kit::assets::IconName::Plug)
-                .label(t!("editor.ws_connect").to_string())
+                .when(!compact, |btn| btn.label(t!("editor.ws_connect").to_string()))
                 // A page's bridge relays no WebSocket.
                 .disabled(!this_build::opens_sockets())
                 .tooltip(match this_build::opens_sockets() {
@@ -3279,7 +3302,7 @@ impl RequestEditor {
 }
 
 impl Render for RequestEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let raw_tab = self.workspace.read(cx).tab(&self.api, cx);
         let tab = self.effective_tab(raw_tab, cx);
         let content: AnyElement = match tab {
@@ -3288,6 +3311,8 @@ impl Render for RequestEditor {
             RequestTab::Query => {
                 let has_path = !cyberapi_core::model::path_param_names(&self.current_full_uri(cx)).is_empty();
                 let muted = cx.theme().muted_foreground;
+                let path_hint = t!("editor.path_params_hint").to_string();
+                let path_hint_tip = path_hint.clone();
                 div()
                     .id("request-query")
                     .size_full()
@@ -3303,9 +3328,12 @@ impl Render for RequestEditor {
                                         h_flex()
                                             .px_1()
                                             .gap_2()
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .items_center()
                                             .child(
                                                 div()
+                                                    .flex_none()
                                                     .text_xs()
                                                     .font_semibold()
                                                     .text_color(muted)
@@ -3313,9 +3341,19 @@ impl Render for RequestEditor {
                                             )
                                             .child(
                                                 div()
+                                                    .id("request-path-params-hint")
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_xs()
                                                     .text_color(muted)
-                                                    .child(t!("editor.path_params_hint").to_string()),
+                                                    .tooltip(move |window, cx| {
+                                                        gpui_kit::component::tooltip::Tooltip::new(
+                                                            path_hint_tip.clone(),
+                                                        )
+                                                        .build(window, cx)
+                                                    })
+                                                    .child(path_hint),
                                             ),
                                     )
                                     .child(self.path_params.clone()),
@@ -3368,7 +3406,7 @@ impl Render for RequestEditor {
         let missing = self.missing_extractions(cx);
         v_flex()
             .size_full()
-            .child(self.render_bar(cx))
+            .child(self.render_bar(window, cx))
             .when(!missing.is_empty(), |column| {
                 column.child(self.render_missing_extractions(&missing, cx))
             })
