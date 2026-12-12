@@ -62,7 +62,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: system libraries
         run: |
-          sudo apt-get update
+          # Drop the preinstalled Microsoft apt repo: its CDN intermittently
+          # returns 403 on GitHub runners and none of our packages come from it.
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && grep -q 'packages\.microsoft\.com' "$f"; then
+              sudo rm -f "$f"
+            fi
+          done
+          sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y libfontconfig1-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libssl-dev
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -81,7 +88,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: system libraries
         run: |
-          sudo apt-get update
+          # Drop the preinstalled Microsoft apt repo: its CDN intermittently
+          # returns 403 on GitHub runners and none of our packages come from it.
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && grep -q 'packages\.microsoft\.com' "$f"; then
+              sudo rm -f "$f"
+            fi
+          done
+          sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev
       # cyberapi-web/rust-toolchain.toml: nightly with the wasm32 target.
       - name: toolchain

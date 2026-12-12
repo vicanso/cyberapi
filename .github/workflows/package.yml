@@ -60,7 +60,14 @@ jobs:
       - name: system libraries
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # Drop the preinstalled Microsoft apt repo: its CDN intermittently
+          # returns 403 on GitHub runners and none of our packages come from it.
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && grep -q 'packages\.microsoft\.com' "$f"; then
+              sudo rm -f "$f"
+            fi
+          done
+          sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y libfontconfig1-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libssl-dev
       - name: toolchain
         shell: bash
@@ -154,7 +161,14 @@ jobs:
           echo "CYBERAPI_BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M:%S UTC")" >> "$GITHUB_ENV"
       - name: system libraries and wasm-opt
         run: |
-          sudo apt-get update
+          # Drop the preinstalled Microsoft apt repo: its CDN intermittently
+          # returns 403 on GitHub runners and none of our packages come from it.
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && grep -q 'packages\.microsoft\.com' "$f"; then
+              sudo rm -f "$f"
+            fi
+          done
+          sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev zstd
           # From GitHub, not apt: Ubuntu's binaryen (108) is older than the
           # wasm a current rustc / wasm-bindgen emits.
