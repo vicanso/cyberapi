@@ -23,8 +23,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, DisplayId, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window,
+    WindowBounds, WindowOptions, div, px, size,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -32,7 +32,10 @@ use tracing::error;
 
 /// The tabs' own windows while they are open.
 #[derive(Default)]
-struct Open(HashMap<ItemId, AnyWindowHandle>);
+struct Open {
+    handles: HashMap<ItemId, AnyWindowHandle>,
+    opening: HashMap<ItemId, Task<()>>,
+}
 
 impl Global for Open {}
 
@@ -40,7 +43,7 @@ impl Global for Open {}
 #[cfg(not(target_os = "macos"))]
 pub fn is_apart_window(window: AnyWindowHandle, cx: &App) -> bool {
     cx.try_global::<Open>()
-        .is_some_and(|open| open.0.values().any(|handle| *handle == window))
+        .is_some_and(|open| open.handles.values().any(|handle| *handle == window))
 }
 
 /// Opens `id`'s tab of `workspace` in a window of its own, on `display`
@@ -48,9 +51,15 @@ pub fn is_apart_window(window: AnyWindowHandle, cx: &App) -> bool {
 /// caller's to say: the main window is the one being updated then, and
 /// could not be asked from here (BUG-18).
 pub fn open_apart(workspace: Entity<WorkspaceState>, id: ItemId, display: Option<DisplayId>, cx: &mut App) {
-    if let Some(open) = cx.try_global::<Open>().and_then(|open| open.0.get(&id).copied())
-        && open.update(cx, |_, window, _| window.activate_window()).is_ok()
+    let (handle, opening) = cx.try_global::<Open>().map_or((None, false), |open| {
+        (open.handles.get(&id).copied(), open.opening.contains_key(&id))
+    });
+    if let Some(handle) = handle
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
+        return;
+    }
+    if opening {
         return;
     }
     let Some(api) = workspace.read(cx).kept_api(&id).cloned() else {
@@ -70,24 +79,38 @@ pub fn open_apart(workspace: Entity<WorkspaceState>, id: ItemId, display: Option
         window_background: crate::views::design::window_background_appearance(cx),
         ..TitleBar::window_options()
     };
-    let (built, kept) = (workspace.clone(), id.clone());
-    match gpui_kit::open_window(options, cx, move |window, cx| {
+    let (built, kept, build_id) = (workspace.clone(), id.clone(), id.clone());
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.default_global::<Open>()
+            .handles
+            .insert(build_id, window.window_handle());
         cx.new(|cx| ApartView::new(built, kept, api, window, cx))
-    }) {
-        Ok((handle, _)) => {
-            cx.default_global::<Open>().0.insert(id, handle);
-        }
-        Err(e) => {
-            error!(error = %e, "a tab's window could not be opened");
-            workspace.update(cx, |workspace, cx| workspace.join(&id, cx));
-        }
-    }
+    });
+    let open_id = id.clone();
+    let task = cx.spawn(async move |cx| {
+        let result = opened.await;
+        cx.update(|cx| {
+            cx.default_global::<Open>().opening.remove(&open_id);
+            if let Err(e) = result {
+                error!(error = %e, "a tab's window could not be opened");
+                workspace.update(cx, |workspace, cx| workspace.join(&open_id, cx));
+            }
+        });
+    });
+    cx.default_global::<Open>().opening.insert(id, task);
 }
 
 /// Closes `id`'s own window, which puts its tab back.
 pub fn close_apart(id: &ItemId, cx: &mut App) {
-    if let Some(open) = cx.try_global::<Open>().and_then(|open| open.0.get(id).copied()) {
-        let _ = open.update(cx, |_, window, _| window.remove_window());
+    if let Some(open) = cx.try_global::<Open>() {
+        let had_opening = open.opening.contains_key(id);
+        let handle = open.handles.get(id).copied();
+        if had_opening {
+            cx.global_mut::<Open>().opening.remove(id);
+        }
+        if let Some(open) = handle {
+            let _ = open.update(cx, |_, window, _| window.remove_window());
+        }
     }
 }
 
@@ -161,9 +184,9 @@ impl ApartView {
                 }
                 if cx
                     .try_global::<Open>()
-                    .is_some_and(|open| open.0.contains_key(&this.id))
+                    .is_some_and(|open| open.handles.contains_key(&this.id))
                 {
-                    cx.global_mut::<Open>().0.remove(&this.id);
+                    cx.global_mut::<Open>().handles.remove(&this.id);
                 }
                 let id = this.id.clone();
                 this.workspace.update(cx, |workspace, cx| workspace.join(&id, cx));
@@ -493,7 +516,10 @@ mod tests {
         workspace.update(cx, |workspace, cx| workspace.close_tab(&a, cx));
         cx.run_until_parked();
         assert_eq!(windows(cx), 0, "the tab closed, its window with it");
-        assert!(cx.read(|cx| cx.try_global::<Open>().is_none_or(|open| open.0.is_empty())));
+        assert!(cx.read(|cx| {
+            cx.try_global::<Open>()
+                .is_none_or(|open| open.handles.is_empty() && open.opening.is_empty())
+        }));
 
         // A pinned API is not in `tabs()`, yet opens in its own window with its title.
         workspace.update(cx, |workspace, cx| {
@@ -562,14 +588,13 @@ mod tests {
             workspace.update(cx, |workspace, cx| workspace.part(&id, cx));
             let api = workspace.read_with(cx, |workspace, _| workspace.kept_api(&id).cloned().expect("kept"));
             let (built, kept) = (workspace.clone(), id.clone());
-            let (handle, view) = cx
-                .update(|cx| {
-                    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                        cx.new(|cx| ApartView::new(built, kept, api, window, cx))
-                    })
+            let task = cx.update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    cx.new(|cx| ApartView::new(built, kept, api, window, cx))
                 })
-                .expect("open");
+            });
             cx.run_until_parked();
+            let (handle, view) = futures::executor::block_on(task).expect("open");
             (handle, view)
         };
         let type_uri = |handle: AnyWindowHandle, view: &Entity<ApartView>, text: &str, cx: &mut TestAppContext| {

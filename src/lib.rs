@@ -323,7 +323,7 @@ pub fn launch_failed(cx: &mut App, message: String) {
     });
 }
 
-fn open_main_window<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V>) {
+fn open_main_window<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static) {
     #[cfg(target_os = "macos")]
     install_mac_menus(cx);
     // Closing the window hides the app on macOS (F1.4); elsewhere the last
@@ -342,7 +342,7 @@ fn open_main_window<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mu
     .detach();
 
     cx.activate(true);
-    let opened = gpui_kit::open_window(main_window_options(cx), cx, |window, cx| {
+    let opened = gpui_kit::open_window(main_window_options(cx), cx, move |window, cx| {
         #[cfg(target_os = "macos")]
         {
             window.on_window_should_close(cx, |_window, cx| {
@@ -355,9 +355,12 @@ fn open_main_window<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mu
         }
         build(window, cx)
     });
-    if let Err(e) = opened {
-        error!(error = %e, "the main window could not be opened");
-    }
+    cx.spawn(async move |_| {
+        if let Err(e) = opened.await {
+            error!(error = %e, "the main window could not be opened");
+        }
+    })
+    .detach();
 }
 
 fn main_window_options(cx: &App) -> WindowOptions {

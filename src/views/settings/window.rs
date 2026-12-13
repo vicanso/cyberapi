@@ -16,7 +16,10 @@ use tracing::error;
 
 /// The settings window while it is open.
 #[derive(Default)]
-struct Open(Option<AnyWindowHandle>);
+struct Open {
+    handle: Option<AnyWindowHandle>,
+    opening: bool,
+}
 
 impl Global for Open {}
 
@@ -25,14 +28,20 @@ impl Global for Open {}
 /// no window at all.
 #[cfg(not(target_os = "macos"))]
 pub fn is_settings_window(window: AnyWindowHandle, cx: &App) -> bool {
-    cx.try_global::<Open>().and_then(|open| open.0) == Some(window)
+    cx.try_global::<Open>().and_then(|open| open.handle) == Some(window)
 }
 
 /// Opens the window `build` fills, or brings the open one forward.
 pub(super) fn open<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static) {
-    if let Some(open) = cx.try_global::<Open>().and_then(|open| open.0)
-        && open.update(cx, |_, window, _| window.activate_window()).is_ok()
+    let (handle, opening) = cx
+        .try_global::<Open>()
+        .map_or((None, false), |open| (open.handle, open.opening));
+    if let Some(handle) = handle
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
+        return;
+    }
+    if opening {
         return;
     }
     // Centered on the monitor the main window is on, not always the
@@ -56,13 +65,25 @@ pub(super) fn open<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mut
         window_background: crate::views::design::window_background_appearance(cx),
         ..TitleBar::window_options()
     };
-    match gpui_kit::open_window(options, cx, move |window, cx| {
+    cx.set_global(Open {
+        handle: None,
+        opening: true,
+    });
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.set_global(Open {
+            handle: Some(window.window_handle()),
+            opening: false,
+        });
         let content = build(window, cx);
         cx.new(|cx| Frame::new(content, window, cx))
-    }) {
-        Ok((handle, _)) => cx.set_global(Open(Some(handle))),
-        Err(e) => error!(error = %e, "the settings window could not be opened"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        if let Err(e) = opened.await {
+            error!(error = %e, "the settings window could not be opened");
+            cx.update(|cx| cx.set_global(Open::default()));
+        }
+    })
+    .detach();
 }
 
 /// The title bar over the settings, and the keys that close them.

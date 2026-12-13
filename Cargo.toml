@@ -41,7 +41,7 @@ repository = "https://github.com/vicanso/cyberapi"
 # platform (`gpui_kit::platform`, and `gpui_kit::web` on wasm), the component
 # library (`gpui_kit::component`) and its icons (`gpui_kit::assets`). It pins
 # the `gpui-pre-*` family itself, so there is no second version to keep in step.
-gpui-kit = "0.12.0"
+gpui-kit = { version = "0.13.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 # The in-tree crates. `crates/*` compile for wasm as well as natively.
@@ -57,11 +57,11 @@ boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }
 async-lock = "3.5.0"
 aes-gcm = "0.11.1"
 base64 = "0.23.1"
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 keyring = "4.2.0"
 # Parsing and formatting only: what "now" is comes from the caller, so no
 # `tz-system` feature and nothing that needs a wasm time source.
-jiff = { version = "1.1.0", default-features = false, features = ["std", "serde", "perf-inline"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "perf-inline"] }
 # Toneless readings with every heteronym, for matching names by pinyin (F15.1).
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 directories = "6.0.0"
@@ -85,13 +85,13 @@ prost-reflect = { version = "0.16.5", features = ["serde"] }
 protox = "0.10.0"
 pollster = "1.0.3"
 pretty_assertions = "1.4.1"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 # Objects keep their keys in the order written: a formatted body and a shown
 # response read as they were sent.
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # YAML imports (#59): pure Rust, so it builds for a page too, and it does
 # not panic on what it is given; an alias bomb stops at its limits.
-serde-saphyr = "2.1.1"
+serde-saphyr = "3.0.0"
 # The response filter (#63): RFC 9535 JSONPath. Pure Rust; unlike
 # `serde_json_path` it needs no `inventory`, whose constructors a page may
 # not run.
@@ -100,10 +100,10 @@ jsonpath-rust = "1.0.13"
 regex = "1.13.2"
 # A6's schema assertions. Without its default features it fetches no remote
 # `$ref` (no HTTP, no files), and it builds for the page.
-jsonschema = { version = "0.64.1", default-features = false }
+jsonschema = { version = "0.66.0", default-features = false }
 # D4's comparison of two responses. Pure Rust, already in the tree; given no
 # timeout it reads no clock, which a page has not.
-similar = { version = "3.2.1", default-features = false, features = ["text"] }
+similar = { version = "3.3.0", default-features = false, features = ["text"] }
 sha2 = "0.11.3"
 # D7's sha1() and hmacSha1(): pure Rust, the same family as sha2.
 sha1 = "0.11.0"
@@ -124,7 +124,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 sys-locale = "0.3.2"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time"] }
 toml = "1.2.3"
 # The desktop's database: an in-process engine that reads and writes the
 # SQLite format, so the Tauri app's `my_db.db` opens as it is. Without the
@@ -187,7 +187,7 @@ gpui-kit = { workspace = true, features = ["tree-sitter", "tree-sitter-html", "g
 # GraphQL's grammar for the GraphQL body's query, registered with highlights
 # of our own (`src/syntax.rs`): gpui-kit's `tree-sitter-graphql` feature
 # brings the grammar with an empty highlight query.
-tree-sitter = "0.26.13"
+tree-sitter = "0.27.2"
 tree-sitter-graphql = "0.1.0"
 # A gRPC call's definitions from .proto files the reader picks.
 protox = { workspace = true }
@@ -216,7 +216,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWork
 # Highlighting in the page's editors: tree-sitter's grammars are C and
 # gpui-component leaves them out of wasm, so the page takes its syntect
 # backend (pure Rust, regex-based) instead.
-gpui-kit = { workspace = true, features = ["syntect"] }
+gpui-kit = { workspace = true, features = ["gpui-pre", "syntect"] }
 # A file the page saves is a download the browser makes (`this_build`).
 js-sys = "0.3.106"
 # `get_locale()` reads `navigator.languages` only behind this feature.

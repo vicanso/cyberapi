@@ -29,7 +29,7 @@ ulid = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 jiff = { workspace = true, features = ["js"] }
-getrandom = { version = "0.4.3", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
 cyberapi-store = { workspace = true, features = ["conformance"] }

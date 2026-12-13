@@ -28,11 +28,11 @@ web-time = "1.1.0"
 zip = { workspace = true }
 # The seed of a send's random template values (`uuid`, `random`): the
 # browser's crypto in a page (`wasm_js`).
-getrandom = "0.4.3"
+getrandom = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 jiff = { workspace = true, features = ["js"] }
-getrandom = { version = "0.4.3", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
 pollster = { workspace = true }

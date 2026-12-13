@@ -23,7 +23,7 @@ cyberapi-core = { workspace = true }
 cyberapi-store-bridge = { workspace = true }
 # The channel the icon watcher sleeps on, and reading a response body.
 futures = { workspace = true }
-gpui-kit = { workspace = true }
+gpui-kit = { workspace = true, features = ["gpui-pre"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 # `tracing` has nowhere to go in a page without a writer for the console.
