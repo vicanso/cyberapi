@@ -292,3 +292,19 @@ fn pre_phase_blocks_response_access_and_reports_forbidden_api() {
         Some(ScriptErrorKind::ForbiddenApi)
     );
 }
+
+#[test]
+fn lazy_globals_and_properties_keep_identity_and_allow_overwrite() {
+    let script = r#"
+        if (!('CryptoJS' in globalThis)) throw new Error('missing CryptoJS property');
+        if (pm.request !== pm.request) throw new Error('pm.request identity mismatch');
+        if (pm.variables !== insomnia.variables) throw new Error('pm/insomnia identity mismatch');
+        if (CryptoJS.SHA256('abc').toString().length !== 64) throw new Error('bad sha256');
+        CryptoJS = 7;
+        if (CryptoJS !== 7) throw new Error('overwrite failed');
+        pm.environment = { custom: 42 };
+        if (pm.environment.custom !== 42) throw new Error('pm property overwrite failed');
+    "#;
+    let out = run_phase_in_process(base_input(ScriptPhase::PreRequest, script));
+    assert_eq!(out.error, None);
+}

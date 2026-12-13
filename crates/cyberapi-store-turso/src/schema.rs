@@ -171,6 +171,8 @@ const MIGRATIONS: &[&[&str]] = &[
         )",
         "CREATE INDEX IF NOT EXISTS run_records_collection ON run_records (collection)",
     ],
+    // 10: precomputed response summaries without bodies (PERF-9).
+    &["ALTER TABLE responses ADD COLUMN summary TEXT"],
 ];
 
 /// Migration 7's named environments (#61): also what the repair of the old

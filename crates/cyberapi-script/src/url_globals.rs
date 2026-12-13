@@ -1,5 +1,6 @@
 //! Standard WHATWG `URL` and `URLSearchParams` backed by Rust's `url` crate.
 
+use crate::lazy::define_lazy_global;
 use crate::state::{arg_str, array_len, state_rc};
 use boa_engine::context::intrinsics::StandardConstructor;
 use boa_engine::object::builtins::JsArray;
@@ -58,15 +59,12 @@ impl ParamsBacking {
 }
 
 pub(crate) fn install(context: &mut Context) -> JsResult<()> {
-    let params_ctor = build_url_search_params_ctor(context);
-    context.register_global_property(
-        js_string!("URLSearchParams"),
-        params_ctor.constructor(),
-        Attribute::all(),
+    define_lazy_global(
+        "URLSearchParams",
+        |ctx| Ok(build_url_search_params_ctor(ctx).constructor().into()),
+        context,
     )?;
-
-    let url_ctor = build_url_ctor(context);
-    context.register_global_property(js_string!("URL"), url_ctor.constructor(), Attribute::all())
+    define_lazy_global("URL", |ctx| Ok(build_url_ctor(ctx).constructor().into()), context)
 }
 
 fn build_url_search_params_ctor(context: &mut Context) -> StandardConstructor {

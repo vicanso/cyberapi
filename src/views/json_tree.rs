@@ -8,6 +8,7 @@ use crate::states::ApiState;
 use cyberapi_core::assertions::{Assertion, Extraction, Op, Subject};
 use cyberapi_core::json_view::{self, JsonNodeKind, JsonTreeNode};
 use cyberapi_core::prefs::RequestTab;
+use cyberapi_core::response::HttpResponse;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -26,6 +27,7 @@ use rust_i18n::t;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Horizontal step per nesting level.
 const INDENT: f32 = 16.;
@@ -109,9 +111,11 @@ pub(crate) struct JsonTree {
     /// The API whose response this tree displays (`None` for a request's
     /// body tree).
     api: Option<Entity<ApiState>>,
-    /// The text last drawn, so an unchanged body does not rebuild the rows.
+    /// The text last drawn for editor-backed trees.
     text: String,
-    doc: Option<Value>,
+    /// Stable cache key for response-backed trees (`response.id` or filtered key).
+    source_key: Option<String>,
+    doc: Option<Arc<Value>>,
     rows: Rc<HashMap<SharedString, Row>>,
     /// Containers the reader opened, kept across a rebuild.
     expanded: HashSet<SharedString>,
@@ -140,6 +144,7 @@ impl JsonTree {
             tree_state,
             api: None,
             text: String::new(),
+            source_key: None,
             doc: None,
             rows: Rc::new(HashMap::new()),
             expanded: HashSet::new(),
@@ -161,24 +166,131 @@ impl JsonTree {
         self
     }
 
+    /// Releases any cached JSON DOM and rows when switching away from Tree view.
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.text.is_empty()
+            && self.source_key.is_none()
+            && self.doc.is_none()
+            && self.unavailable.is_none()
+            && self.parse_task.is_none()
+            && !self.loading
+            && self.rows.is_empty()
+        {
+            return;
+        }
+        self.parse_task = None;
+        self.loading = false;
+        self.text = String::new();
+        self.source_key = None;
+        self.doc = None;
+        self.unavailable = None;
+        self.rebuild_from_node(None, cx);
+    }
+
     /// Shows `reason` in place of a tree.
     pub(crate) fn set_unavailable(&mut self, reason: SharedString, cx: &mut Context<Self>) {
         self.parse_task = None;
         self.loading = false;
-        self.text.clear();
+        self.text = String::new();
+        self.source_key = None;
         self.doc = None;
         self.unavailable = Some(reason);
         self.rebuild_from_node(None, cx);
     }
 
-    /// Show `text`. Blank or not JSON leaves the tree empty, and the view
-    /// says so.
-    pub(crate) fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if text == self.text && self.unavailable.is_none() {
+    /// Shows a shared parsed JSON value (e.g. from [`ApiState`] or a JSONPath filter).
+    pub(crate) fn set_response_value(
+        &mut self,
+        key: String,
+        doc: Arc<Value>,
+        size_hint: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source_key.as_ref() == Some(&key) && self.unavailable.is_none() {
             return;
         }
         self.parse_task = None;
         self.unavailable = None;
+        self.text = String::new();
+        self.source_key = Some(key);
+        if size_hint > ASYNC_PARSE_BYTES {
+            self.loading = true;
+            self.doc = None;
+            self.rebuild_from_node(None, cx);
+            let work = cx.background_spawn(async move {
+                let root = json_view::json_tree(&doc);
+                (doc, root)
+            });
+            self.parse_task = Some(cx.spawn(async move |this, cx| {
+                let (doc, root) = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.loading = false;
+                    this.parse_task = None;
+                    this.doc = Some(doc);
+                    this.rebuild_from_node(Some(&root), cx);
+                });
+            }));
+            return;
+        }
+        self.loading = false;
+        let root = json_view::json_tree(&doc);
+        self.doc = Some(doc);
+        self.rebuild_from_node(Some(&root), cx);
+    }
+
+    /// Parses raw response bytes without retaining a duplicate raw `String`,
+    /// sharing the parsed [`Value`] back into [`ApiState`].
+    pub(crate) fn set_response_bytes(&mut self, key: String, response: Arc<HttpResponse>, cx: &mut Context<Self>) {
+        if self.source_key.as_ref() == Some(&key) && self.unavailable.is_none() {
+            return;
+        }
+        self.parse_task = None;
+        self.unavailable = None;
+        self.text = String::new();
+        self.source_key = Some(key);
+        if response.body.len() > ASYNC_PARSE_BYTES {
+            self.loading = true;
+            self.doc = None;
+            self.rebuild_from_node(None, cx);
+            let response_id = response.id.clone();
+            let work = cx.background_spawn(async move {
+                let doc = serde_json::from_slice::<Value>(&response.body).ok().map(Arc::new);
+                let root = doc.as_deref().map(json_view::json_tree);
+                (doc, root)
+            });
+            self.parse_task = Some(cx.spawn(async move |this, cx| {
+                let (doc, root) = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.loading = false;
+                    this.parse_task = None;
+                    if let Some(api) = &this.api {
+                        api.read(cx).store_parsed_json(response_id, doc.clone());
+                    }
+                    this.doc = doc;
+                    this.rebuild_from_node(root.as_ref(), cx);
+                });
+            }));
+            return;
+        }
+        self.loading = false;
+        let doc = serde_json::from_slice::<Value>(&response.body).ok().map(Arc::new);
+        if let Some(api) = &self.api {
+            api.read(cx).store_parsed_json(response.id.clone(), doc.clone());
+        }
+        self.doc = doc;
+        let root = self.doc.as_deref().map(json_view::json_tree);
+        self.rebuild_from_node(root.as_ref(), cx);
+    }
+
+    /// Show `text`. Blank or not JSON leaves the tree empty, and the view
+    /// says so.
+    pub(crate) fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.source_key.is_none() && text == self.text && self.unavailable.is_none() {
+            return;
+        }
+        self.parse_task = None;
+        self.unavailable = None;
+        self.source_key = None;
         self.text = text.to_string();
         if text.len() > ASYNC_PARSE_BYTES {
             self.loading = true;
@@ -186,8 +298,8 @@ impl JsonTree {
             self.rebuild_from_node(None, cx);
             let owned = self.text.clone();
             let work = cx.background_spawn(async move {
-                let doc: Option<Value> = serde_json::from_str(&owned).ok();
-                let root = doc.as_ref().map(json_view::json_tree);
+                let doc: Option<Arc<Value>> = serde_json::from_str::<Value>(&owned).ok().map(Arc::new);
+                let root = doc.as_deref().map(json_view::json_tree);
                 (doc, root)
             });
             self.parse_task = Some(cx.spawn(async move |this, cx| {
@@ -202,8 +314,8 @@ impl JsonTree {
             return;
         }
         self.loading = false;
-        self.doc = serde_json::from_str(text).ok();
-        let root = self.doc.as_ref().map(json_view::json_tree);
+        self.doc = serde_json::from_str::<Value>(text).ok().map(Arc::new);
+        let root = self.doc.as_deref().map(json_view::json_tree);
         self.rebuild_from_node(root.as_ref(), cx);
     }
 

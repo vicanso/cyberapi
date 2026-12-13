@@ -66,22 +66,32 @@ pub fn fill(variables: Vec<Variable>, values: &SecretValues) -> Vec<Variable> {
 /// `text` with every secret value in it masked, the longest first so a
 /// value inside another is not left half shown.
 pub fn mask(text: &str, values: &SecretValues) -> String {
+    if values.is_empty() || text.len() < SHORTEST {
+        return text.to_string();
+    }
     let mut secrets: Vec<&str> = values
         .0
         .values()
         .map(String::as_str)
-        .filter(|value| value.chars().count() >= SHORTEST)
+        .filter(|value| value.chars().count() >= SHORTEST && (text.contains(*value) || value.contains(MASK)))
         .collect();
+    if secrets.is_empty() {
+        return text.to_string();
+    }
     secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    secrets
-        .into_iter()
-        .fold(text.to_string(), |text, secret| text.replace(secret, MASK))
+    let mut out = text.to_string();
+    for secret in secrets {
+        if out.contains(secret) {
+            out = out.replace(secret, MASK);
+        }
+    }
+    out
 }
 
 /// The request as sent, its secret values masked: its address, header
 /// values and body.
 pub fn mask_sent(sent: SentRequest, values: &SecretValues) -> SentRequest {
-    if values.is_empty() {
+    if !values.0.values().any(|value| value.chars().count() >= SHORTEST) {
         return sent;
     }
     SentRequest {

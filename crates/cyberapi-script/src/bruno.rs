@@ -1,6 +1,7 @@
 //! Bruno compatibility globals: `bru`, `req`, and `res` (PostResponse only).
 
 use crate::draft::{get_header, headers_map, remove_header, set_method, update_raw_body, upsert_header};
+use crate::lazy::define_lazy_global;
 use crate::pm::parse_response_json_result;
 use crate::state::{
     VarScope, arg_str, forbidden, js_to_json, json_to_js, map_to_js_object, require_post_phase, require_pre_phase,
@@ -14,12 +15,10 @@ use cyberapi_core::format;
 use cyberapi_core::model::ContentType;
 
 pub(crate) fn install(context: &mut Context) -> JsResult<()> {
-    let bru = build_bru(context);
-    let req = build_req(context);
     let res_get = NativeFunction::from_fn_ptr(res_getter).to_js_function(context.realm());
 
-    context.register_global_property(js_string!("bru"), bru, Attribute::all())?;
-    context.register_global_property(js_string!("req"), req, Attribute::all())?;
+    define_lazy_global("bru", |ctx| Ok(build_bru(ctx).into()), context)?;
+    define_lazy_global("req", |ctx| Ok(build_req(ctx).into()), context)?;
     context
         .global_object()
         .define_property_or_throw(

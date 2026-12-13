@@ -61,6 +61,9 @@ pub struct SendOptions<'a> {
     pub watch: Option<Watch>,
     pub values: &'a [(String, String)],
     pub meta: SendMeta,
+    /// Optional preloaded raw project variables (env/custom/global headers) so
+    /// batch runners reuse one store read across steps.
+    pub raw_variables: Option<&'a [Variable]>,
 }
 
 /// Boxed details returned inside `SendFailure::PreScript`.
@@ -92,9 +95,12 @@ pub(crate) fn runtime_from_pairs(pairs: &[(String, String)]) -> RuntimeValues {
     out
 }
 
-/// Loads all project variables, fills decrypted secrets, and resolves the
-/// active environment override once per send.
-pub(crate) async fn load_variables(sender: &Sender, collection: &CollectionId) -> Result<Vec<Variable>, SendFailure> {
+/// Loads raw project variables across all three categories before secret
+/// resolution or active-environment selection.
+pub(crate) async fn load_raw_variables(
+    storage: &cyberapi_store::Storage,
+    collection: &CollectionId,
+) -> Result<Vec<Variable>, SendFailure> {
     let store = |source| SendFailure::Store { source };
     let mut variables: Vec<Variable> = Vec::new();
     for category in [
@@ -103,19 +109,27 @@ pub(crate) async fn load_variables(sender: &Sender, collection: &CollectionId) -
         VariableCategory::GlobalRequestHeader,
     ] {
         variables.extend(
-            sender
-                .storage
+            storage
                 .variables()
                 .list(collection.clone(), category)
                 .await
                 .map_err(store)?,
         );
     }
-    let variables = secrets::fill(variables, &sender.secrets);
-    Ok(environments::effective(
-        &variables,
-        sender.environment.as_ref().map(|found| &found.id),
-    ))
+    Ok(variables)
+}
+
+/// Fills decrypted secrets and resolves the active environment over raw project variables.
+pub(crate) fn resolve_variables(raw: &[Variable], sender: &Sender) -> Vec<Variable> {
+    let variables = secrets::fill(raw.to_vec(), &sender.secrets);
+    environments::effective(&variables, sender.environment.as_ref().map(|found| &found.id))
+}
+
+/// Loads all project variables, fills decrypted secrets, and resolves the
+/// active environment override once per send.
+pub(crate) async fn load_variables(sender: &Sender, collection: &CollectionId) -> Result<Vec<Variable>, SendFailure> {
+    let variables = load_raw_variables(&sender.storage, collection).await?;
+    Ok(resolve_variables(&variables, sender))
 }
 
 /// Merges folder/API variables, runtime values, run row overrides, and any

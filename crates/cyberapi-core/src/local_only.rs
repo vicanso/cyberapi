@@ -283,7 +283,11 @@ impl LocalItems {
     /// Whether the copy (`config`) has what the server has not; `None`
     /// while the level is not known.
     pub fn unsynced(&self, config: &ProjectConfig) -> Option<bool> {
-        Some(fingerprint(&self.syncable(config)) != self.level?)
+        let level = self.level?;
+        if self.roots.is_empty() {
+            return Some(fingerprint(config) != level);
+        }
+        Some(fingerprint(&self.syncable(config)) != level)
     }
 }
 
@@ -369,11 +373,43 @@ pub fn fingerprint(config: &ProjectConfig) -> u64 {
             .collect(),
         variable_environments,
     };
-    let bytes = serde_json::to_vec(&content).unwrap_or_default();
-    // FNV-1a: the same digest in every build and every version of Rust.
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    let mut writer = Fnv1aWriter::new();
+    if serde_json::to_writer(&mut writer, &content).is_err() {
+        return Fnv1aWriter::OFFSET_BASIS;
+    }
+    writer.finish()
+}
+
+/// Streaming FNV-1a hasher fed directly by `serde_json::to_writer`, eliminating
+/// intermediate `Vec<u8>` serialization allocations.
+struct Fnv1aWriter(u64);
+
+impl Fnv1aWriter {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    fn new() -> Self {
+        Self(Self::OFFSET_BASIS)
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+impl std::io::Write for Fnv1aWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut hash = self.0;
+        for &byte in buf {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(Self::PRIME);
+        }
+        self.0 = hash;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

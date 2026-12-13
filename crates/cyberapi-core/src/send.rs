@@ -1026,8 +1026,7 @@ pub fn request_schema_problem(body: &str, schema: &str) -> Option<String> {
     }
     let text = strip_json_comments(body);
     let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let schema: serde_json::Value = serde_json::from_str(schema).ok()?;
-    let validator = jsonschema::validator_for(&schema).ok()?;
+    let validator = crate::schema_cache::validator(schema).ok()?;
     let places: Vec<String> = validator
         .iter_errors(&doc)
         .take(3)

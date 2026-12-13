@@ -113,7 +113,7 @@ impl AiState {
         state
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, not(target_family = "wasm")))]
     pub(crate) fn empty_for_test() -> Self {
         Self {
             local: AiLocalConfig::default(),

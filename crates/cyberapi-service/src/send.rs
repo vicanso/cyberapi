@@ -18,7 +18,7 @@
 use crate::oauth::{self, Signed, Tokens};
 use crate::send_scripts::{
     self, PostPhaseArgs, PrePhaseArgs, PreScriptFailure, ResolveSharedArgs, ScriptEngine, SendMeta, SendOptions,
-    SendOutcome, inherited_draft_headers, load_variables, merge_variables, runtime_from_pairs,
+    SendOutcome, inherited_draft_headers, load_variables, merge_variables, resolve_variables, runtime_from_pairs,
 };
 use cyberapi_core::Timestamp;
 use cyberapi_core::assertions;
@@ -227,7 +227,10 @@ pub async fn send_detailed(
         return Err(SendFailure::GrpcStream);
     }
     let mut effective_sender = sender.for_request(&request);
-    let base_vars = load_variables(&effective_sender, &collection).await?;
+    let base_vars = match options.raw_variables {
+        Some(raw) => resolve_variables(raw, &effective_sender),
+        None => load_variables(&effective_sender, &collection).await?,
+    };
     let initial_runtime = runtime_from_pairs(&effective_sender.runtime);
     let mut working_runtime = initial_runtime.clone();
     let pre_layers = effective_sender

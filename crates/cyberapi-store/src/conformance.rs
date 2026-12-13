@@ -1834,8 +1834,14 @@ async fn recent_history_is_the_projects_newest(storage: &Storage) {
             .map(HttpResponse::summary)
             .collect()
     };
+    let got_recent = history.recent(collection.id.clone(), 4).await.expect("recent");
+    assert!(
+        got_recent
+            .iter()
+            .all(|entry| entry.body.is_empty() && entry.body_omitted == Some(7))
+    );
     assert_eq!(
-        history.recent(collection.id.clone(), 4).await.expect("recent"),
+        got_recent,
         summaries(4),
         "the newest four, of both APIs, without their bodies"
     );
@@ -1879,15 +1885,17 @@ async fn history_lists_without_bodies(storage: &Storage) {
         .expect("summaries");
     let expected: Vec<HttpResponse> = kept.iter().rev().cloned().map(HttpResponse::summary).collect();
     assert_eq!(listed, expected, "newest first, without their bodies");
-    assert!(listed.iter().all(|response| response.body.is_empty()));
-    assert_eq!(
-        history
-            .get(collection.id.clone(), login.item.id.clone(), kept[1].id.clone())
-            .await
-            .expect("get"),
-        kept[1],
-        "one whole"
+    assert!(
+        listed
+            .iter()
+            .all(|response| response.body.is_empty() && response.body_omitted == Some(7))
     );
+    let got_one = history
+        .get(collection.id.clone(), login.item.id.clone(), kept[1].id.clone())
+        .await
+        .expect("get");
+    assert_eq!(got_one, kept[1], "one whole");
+    assert_eq!(got_one.body.len(), 7);
     // Another API's, another project's, none at all.
     for (api, id) in [
         (&login.item.id, of_users.id.clone()),

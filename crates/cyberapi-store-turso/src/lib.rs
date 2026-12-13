@@ -6,6 +6,8 @@
 //! and a change that touches several rows runs in a transaction that either
 //! lands whole or not at all.
 
+#![forbid(unsafe_code)]
+
 mod legacy;
 mod rows;
 mod run_records;
@@ -378,6 +380,32 @@ async fn tree_data(conn: &Connection, id: &CollectionId) -> Result<TreeData, Sto
         top_order: frame.top_order,
         settings: frame.settings,
     })
+}
+
+async fn tree_skeleton(conn: &Connection, id: &CollectionId) -> Result<TreeData, StoreError> {
+    let folders = query_all(
+        conn,
+        &format!("SELECT {FOLDER_COLUMNS} FROM api_folders WHERE collection = ?1 ORDER BY rowid"),
+        (id.as_str(),),
+        rows::folder,
+    )
+    .await?;
+    let api_ids = query_all(
+        conn,
+        "SELECT id FROM api_settings WHERE collection = ?1 ORDER BY rowid",
+        (id.as_str(),),
+        |row| ItemId::new(rows::text(row, 0)),
+    )
+    .await?;
+    let top_order = query_one(
+        conn,
+        "SELECT items FROM top_orders WHERE collection = ?1",
+        (id.as_str(),),
+        |row| columns::parse_id_list(&rows::text(row, 0)),
+    )
+    .await?
+    .unwrap_or_default();
+    Ok(TreeData::from_skeleton(folders, api_ids, top_order))
 }
 
 /// Method, URI and extractions out of `setting`, not the rest of the request document.
@@ -984,7 +1012,9 @@ impl TreeStore for TursoStore {
             let tx = conn.transaction().await.map_err(backend)?;
             require_collection(&tx, &collection).await?;
             let id = ItemId::new(new_id());
-            let change = tree_data(&tx, &collection).await?.plan_insert(&id, parent.as_ref())?;
+            let change = tree_skeleton(&tx, &collection)
+                .await?
+                .plan_insert(&id, parent.as_ref())?;
             let folder = Folder {
                 id,
                 collection: collection.clone(),
@@ -1026,7 +1056,9 @@ impl TreeStore for TursoStore {
             let tx = conn.transaction().await.map_err(backend)?;
             require_collection(&tx, &collection).await?;
             let id = ItemId::new(new_id());
-            let change = tree_data(&tx, &collection).await?.plan_insert(&id, parent.as_ref())?;
+            let change = tree_skeleton(&tx, &collection)
+                .await?
+                .plan_insert(&id, parent.as_ref())?;
             let api = ApiSetting {
                 id,
                 collection: collection.clone(),
@@ -1162,7 +1194,7 @@ impl TreeStore for TursoStore {
             let mut conn = inner.conn.lock().await;
             let tx = conn.transaction().await.map_err(backend)?;
             require_collection(&tx, &collection).await?;
-            let change = tree_data(&tx, &collection).await?.plan_move(&item, &to)?;
+            let change = tree_skeleton(&tx, &collection).await?.plan_move(&item, &to)?;
             write_change(&tx, &collection, &change).await?;
             touch(&tx, &collection, now).await?;
             tx.commit().await.map_err(backend)?;
@@ -1181,7 +1213,7 @@ impl TreeStore for TursoStore {
             let tx = conn.transaction().await.map_err(backend)?;
             require_collection(&tx, &collection).await?;
             let assigned = assign_ids(&items, &mut || ItemId::new(new_id()));
-            let change = tree_data(&tx, &collection)
+            let change = tree_skeleton(&tx, &collection)
                 .await?
                 .plan_import(&assigned.top, parent.as_ref())?;
             let mut imported = Imported {
@@ -1253,7 +1285,7 @@ impl TreeStore for TursoStore {
             let mut conn = inner.conn.lock().await;
             let tx = conn.transaction().await.map_err(backend)?;
             require_collection(&tx, &collection).await?;
-            let removal = tree_data(&tx, &collection).await?.plan_remove(&item)?;
+            let removal = tree_skeleton(&tx, &collection).await?.plan_remove(&item)?;
             for id in &removal.folders {
                 for sql in [
                     "DELETE FROM api_folders WHERE id = ?1 AND collection = ?2",
@@ -1779,26 +1811,37 @@ fn response(row: &Row) -> Result<HttpResponse, StoreError> {
     serde_json::from_str(&rows::text(row, 0)).map_err(backend)
 }
 
+fn parse_summary_pair((summary, doc): (String, String)) -> Result<HttpResponse, StoreError> {
+    if !summary.is_empty() {
+        serde_json::from_str(&summary).map_err(backend)
+    } else {
+        HttpResponse::summary_from_json(&doc).map_err(backend)
+    }
+}
+
 impl HistoryStore for TursoStore {
     fn add(&self, response: HttpResponse, keep: usize) -> StoreFuture<HttpResponse> {
         self.run(move |inner, now| async move {
-            let mut conn = inner.conn.lock().await;
-            let tx = conn.transaction().await.map_err(backend)?;
-            require_api(&tx, &response.collection, &response.api).await?;
             let kept = HttpResponse {
                 id: new_id(),
                 created_at: now,
                 ..response
             };
+            let doc_json = serde_json::to_string(&kept).map_err(backend)?;
+            let summary_json = serde_json::to_string(&kept.summary_ref()).map_err(backend)?;
+            let mut conn = inner.conn.lock().await;
+            let tx = conn.transaction().await.map_err(backend)?;
+            require_api(&tx, &kept.collection, &kept.api).await?;
             let (collection, api) = (kept.collection.as_str(), kept.api.as_str());
             execute(
                 &tx,
-                "INSERT INTO responses (id, collection, api, doc, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO responses (id, collection, api, doc, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 (
                     kept.id.as_str(),
                     collection,
                     api,
-                    serde_json::to_string(&kept).map_err(backend)?,
+                    doc_json,
+                    summary_json,
                     now.to_rfc3339(),
                 ),
             )
@@ -1849,6 +1892,24 @@ impl HistoryStore for TursoStore {
         })
     }
 
+    fn summaries(&self, collection: CollectionId, api: ItemId) -> StoreFuture<Vec<HttpResponse>> {
+        self.run(move |inner, _| async move {
+            let pairs = {
+                let conn = inner.conn.lock().await;
+                require_api(&conn, &collection, &api).await?;
+                query_all(
+                    &conn,
+                    "SELECT summary, CASE WHEN summary IS NULL THEN doc END FROM responses \
+                     WHERE collection = ?1 AND api = ?2 ORDER BY rowid DESC",
+                    (collection.as_str(), api.as_str()),
+                    |row| (rows::text(row, 0), rows::text(row, 1)),
+                )
+                .await?
+            };
+            pairs.into_iter().map(parse_summary_pair).collect()
+        })
+    }
+
     /// PERF-9: read by its id, not found in the whole list.
     fn get(&self, collection: CollectionId, api: ItemId, id: String) -> StoreFuture<HttpResponse> {
         self.run(move |inner, _| async move {
@@ -1875,18 +1936,19 @@ impl HistoryStore for TursoStore {
 
     fn recent(&self, collection: CollectionId, limit: usize) -> StoreFuture<Vec<HttpResponse>> {
         self.run(move |inner, _| async move {
-            let conn = inner.conn.lock().await;
-            require_collection(&conn, &collection).await?;
-            let responses: Result<Vec<HttpResponse>, StoreError> = query_all(
-                &conn,
-                "SELECT doc FROM responses WHERE collection = ?1 ORDER BY rowid DESC LIMIT ?2",
-                (collection.as_str(), limit as i64),
-                response,
-            )
-            .await?
-            .into_iter()
-            .collect();
-            Ok(responses?.into_iter().map(HttpResponse::summary).collect())
+            let pairs = {
+                let conn = inner.conn.lock().await;
+                require_collection(&conn, &collection).await?;
+                query_all(
+                    &conn,
+                    "SELECT summary, CASE WHEN summary IS NULL THEN doc END FROM responses \
+                     WHERE collection = ?1 ORDER BY rowid DESC LIMIT ?2",
+                    (collection.as_str(), limit as i64),
+                    |row| (rows::text(row, 0), rows::text(row, 1)),
+                )
+                .await?
+            };
+            pairs.into_iter().map(parse_summary_pair).collect()
         })
     }
 

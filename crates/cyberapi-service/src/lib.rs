@@ -2,6 +2,8 @@
 //! ask for, written once over the store and engine traits so the desktop and
 //! the browser run the same code.
 
+#![forbid(unsafe_code)]
+
 pub mod backup;
 pub mod dir_zip;
 pub mod graphql_ws;

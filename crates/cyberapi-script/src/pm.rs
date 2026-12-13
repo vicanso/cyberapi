@@ -3,6 +3,7 @@
 //! `pm.response`, `pm.info`, `pm.test`, `pm.expect`) and disabled call traps.
 
 use crate::expect::{build_response_to, js_pm_expect, js_pm_test};
+use crate::lazy::define_lazy_property;
 use crate::pm_request::build_request;
 use crate::state::{
     VarScope, arg_str, clear_runtime_vars, forbidden, json_to_js, map_to_js_object, require_post_phase,
@@ -15,32 +16,9 @@ use boa_engine::{Context, JsArgs, JsNativeError, JsObject, JsResult, JsValue, Na
 use serde_json::Value;
 
 pub(crate) fn install(context: &mut Context) -> JsResult<()> {
-    let variables = build_var_bag(VarScope::All, context);
-    let environment = build_var_bag(VarScope::Environment, context);
-    let collection_vars = build_var_bag(VarScope::Collection, context);
-    let globals = build_var_bag(VarScope::Collection, context);
-    let cookies = build_cookies(context);
-    let request = build_request(context);
-    let info = build_info(context)?;
-    let execution = ObjectInitializer::new(context)
-        .function(
-            NativeFunction::from_fn_ptr(trap_set_next_request),
-            js_string!("setNextRequest"),
-            1,
-        )
-        .build();
-
     let resp_get = NativeFunction::from_fn_ptr(pm_response_getter).to_js_function(context.realm());
 
     let pm = ObjectInitializer::new(context)
-        .property(js_string!("variables"), variables, Attribute::all())
-        .property(js_string!("environment"), environment, Attribute::all())
-        .property(js_string!("collectionVariables"), collection_vars, Attribute::all())
-        .property(js_string!("globals"), globals, Attribute::all())
-        .property(js_string!("cookies"), cookies, Attribute::all())
-        .property(js_string!("request"), request, Attribute::all())
-        .property(js_string!("info"), info, Attribute::all())
-        .property(js_string!("execution"), execution, Attribute::all())
         .accessor(
             js_string!("response"),
             Some(resp_get),
@@ -56,10 +34,42 @@ pub(crate) fn install(context: &mut Context) -> JsResult<()> {
         )
         .build();
 
+    for (name, build) in [
+        (
+            "variables",
+            (|ctx| Ok(build_var_bag(VarScope::All, ctx).into())) as fn(&mut Context) -> JsResult<JsValue>,
+        ),
+        (
+            "environment",
+            |ctx| Ok(build_var_bag(VarScope::Environment, ctx).into()),
+        ),
+        ("collectionVariables", |ctx| {
+            Ok(build_var_bag(VarScope::Collection, ctx).into())
+        }),
+        ("globals", |ctx| Ok(build_var_bag(VarScope::Collection, ctx).into())),
+        ("cookies", |ctx| Ok(build_cookies(ctx).into())),
+        ("request", |ctx| Ok(build_request(ctx).into())),
+        ("info", |ctx| Ok(build_info(ctx)?.into())),
+        ("execution", build_execution),
+    ] {
+        define_lazy_property(&pm, name, build, context)?;
+    }
+
     context.register_global_property(js_string!("pm"), pm.clone(), Attribute::all())?;
     context.register_global_property(js_string!("insomnia"), pm, Attribute::all())?;
     context.register_global_builtin_callable(js_string!("test"), 2, NativeFunction::from_fn_ptr(js_pm_test))?;
     context.register_global_builtin_callable(js_string!("expect"), 2, NativeFunction::from_fn_ptr(js_pm_expect))
+}
+
+fn build_execution(context: &mut Context) -> JsResult<JsValue> {
+    let execution = ObjectInitializer::new(context)
+        .function(
+            NativeFunction::from_fn_ptr(trap_set_next_request),
+            js_string!("setNextRequest"),
+            1,
+        )
+        .build();
+    Ok(execution.into())
 }
 
 fn scope_code(scope: VarScope) -> u8 {

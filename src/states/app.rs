@@ -116,8 +116,19 @@ impl AppStore {
         });
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn init_isolated(storage: Storage, engine: Arc<dyn HttpEngine>, cx: &mut App) {
+        Self::set_isolated(storage, engine, cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(storage: Storage, engine: Arc<dyn HttpEngine>, cx: &mut App) {
+        Self::set_isolated(storage, engine, cx);
+    }
+
+    #[cfg(any(test, not(target_family = "wasm")))]
+    fn set_isolated(storage: Storage, engine: Arc<dyn HttpEngine>, cx: &mut App) {
         let state = cx.new(|_| AppState {
             route: Route::Dashboard,
             prefs: AppPrefs::default(),

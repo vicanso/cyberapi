@@ -45,6 +45,7 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
         return eval_template_calls(input);
     }
 
+    let _collect = CollectOnDrop;
     let started_at = Instant::now();
     let shared_layers = input.shared_layers;
     let mut current_draft = input.request;
@@ -169,14 +170,24 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
     }
 }
 
+thread_local! {
+    static SANDBOX_HOOKS: Rc<SandboxHooks> = Rc::new(SandboxHooks);
+    static NO_MODULE_LOADER: Rc<crate::shared::NoExternalModuleLoader> =
+        Rc::new(crate::shared::NoExternalModuleLoader);
+    static EMPTY_SHARED_EXPORTS: Rc<crate::shared::SharedExports> =
+        Rc::new(crate::shared::SharedExports::default());
+}
+
 fn build_sandbox_context(
     scope: &ScriptScope,
     shared_layers: &[ScriptLayer],
     state: Rc<RefCell<LayerState>>,
 ) -> Result<(Context, Rc<crate::shared::SharedExports>), Box<ScriptError>> {
+    let hooks = SANDBOX_HOOKS.with(Rc::clone);
+    let loader = NO_MODULE_LOADER.with(Rc::clone);
     let mut context = ContextBuilder::new()
-        .host_hooks(Rc::new(SandboxHooks))
-        .module_loader(Rc::new(crate::shared::NoExternalModuleLoader))
+        .host_hooks(hooks)
+        .module_loader(loader)
         .build()
         .map_err(|err| {
             Box::new(ScriptError {
@@ -201,13 +212,31 @@ fn build_sandbox_context(
     crate::pm::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
     crate::bruno::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
 
-    let shared = Rc::new(crate::shared::load_shared_layers(shared_layers, &mut context)?);
+    let shared = if shared_layers
+        .iter()
+        .all(|l| l.source.trim().is_empty() && l.source.len() <= MAX_SCRIPT_SOURCE_BYTES)
+    {
+        EMPTY_SHARED_EXPORTS.with(Rc::clone)
+    } else {
+        Rc::new(crate::shared::load_shared_layers(shared_layers, &mut context)?)
+    };
     context.insert_data(shared.clone());
     state.borrow_mut().scope = scope.clone();
     Ok((context, shared))
 }
 
+struct CollectOnDrop;
+
+impl Drop for CollectOnDrop {
+    fn drop(&mut self) {
+        // Reclaim dead Boa GC arenas right after a layer's Context drops so
+        // persistent pooled script worker threads stay near zero steady-state heap.
+        boa_engine::gc::force_collect();
+    }
+}
+
 fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
+    let _collect = CollectOnDrop;
     let started_at = Instant::now();
     let scope = input
         .shared_layers

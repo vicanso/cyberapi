@@ -34,6 +34,9 @@ mod this_build;
 #[cfg(not(target_family = "wasm"))]
 mod update_install;
 mod views;
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub use views::WorkspaceView;
 
 /// The browser page's `visibilitychange`, handed in by `cyberapi-web`. A
 /// page that is hidden may be closed next: its drafts are written now

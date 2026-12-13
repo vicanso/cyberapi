@@ -2,6 +2,7 @@
 //! "用户管理".
 
 use pinyin::ToPinyinMulti;
+use std::cell::RefCell;
 use std::ops::Range;
 
 /// Whether `keyword` occurs in `content`, ignoring case, or in its pinyin:
@@ -16,86 +17,300 @@ pub fn matches_text_or_pinyin(content: &str, keyword: &str) -> bool {
     keyword.is_empty() || match_range(content, keyword).is_some()
 }
 
+/// Case-insensitive substring check matching `haystack.to_lowercase().contains(lower_needle)`
+/// without allocating on ASCII inputs (assuming `lower_needle` is already lowercase).
+pub(crate) fn contains_lower_needle(haystack: &str, lower_needle: &str) -> bool {
+    if lower_needle.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && lower_needle.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = lower_needle.as_bytes();
+        return h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    with_scratch(|scratch| {
+        lowercase_into(haystack, &mut scratch.content_lower);
+        scratch.content_lower.contains(lower_needle)
+    })
+}
+
 /// Where [`matches_text_or_pinyin`] found `keyword` in `content`, counted in
 /// characters: the first place, by text before pinyin, the initials before
 /// the spelling. What a list marks in the name. `None` for no keyword.
 pub fn match_range(content: &str, keyword: &str) -> Option<Range<usize>> {
-    let keyword = keyword.to_lowercase();
     if keyword.is_empty() {
         return None;
     }
-    let lowered = content.to_lowercase();
-    if let Some(at) = lowered.find(&keyword) {
-        // Lower case keeps the characters one for one but in a few
-        // scripts; where it does not, the whole name stands for the place.
-        let count = content.chars().count();
-        if lowered.chars().count() != count {
-            return Some(0..count);
+    if content.is_ascii() && keyword.is_ascii() {
+        let hay = content.as_bytes();
+        let needle = keyword.as_bytes();
+        if needle.len() > hay.len() {
+            return None;
         }
-        let start = lowered[..at].chars().count();
-        return Some(start..start + keyword.chars().count());
+        return hay
+            .windows(needle.len())
+            .position(|window| window.eq_ignore_ascii_case(needle))
+            .map(|start| start..start + needle.len());
     }
-    let readings: Vec<Vec<String>> = content.chars().map(readings_of).collect();
-    initials_range(&readings, &keyword).or_else(|| spelling_range(&readings, &keyword))
+    match_range_unicode(content, keyword)
 }
 
-/// The toneless readings of a character, or the character itself (lower
-/// case) when it has none. `ü` is also offered as `v` and `u`, the two ways it
-/// is typed.
-fn readings_of(ch: char) -> Vec<String> {
-    let Some(multi) = ch.to_pinyin_multi() else {
-        return vec![ch.to_lowercase().collect()];
-    };
-    let mut readings: Vec<String> = Vec::new();
-    let mut add = |reading: String| {
-        if !readings.contains(&reading) {
-            readings.push(reading);
+fn is_already_lowercase(s: &str) -> bool {
+    s.chars().all(|c| {
+        if c.is_ascii() {
+            !c.is_ascii_uppercase()
+        } else {
+            let mut lower = c.to_lowercase();
+            lower.next() == Some(c) && lower.next().is_none()
         }
+    })
+}
+
+fn lowercase_into<'a>(text: &'a str, buf: &'a mut String) -> &'a str {
+    if is_already_lowercase(text) {
+        return text;
+    }
+    buf.clear();
+    for ch in text.chars() {
+        for lc in ch.to_lowercase() {
+            buf.push(lc);
+        }
+    }
+    buf.as_str()
+}
+
+fn match_range_unicode(content: &str, keyword: &str) -> Option<Range<usize>> {
+    let kw_owned;
+    let kw: &str = if is_already_lowercase(keyword) {
+        keyword
+    } else {
+        kw_owned = keyword.to_lowercase();
+        &kw_owned
+    };
+
+    with_scratch(|scratch| {
+        let lowered = lowercase_into(content, &mut scratch.content_lower);
+        if let Some(at) = lowered.find(kw) {
+            let count = content.chars().count();
+            if lowered.chars().count() != count {
+                return Some(0..count);
+            }
+            let start = lowered[..at].chars().count();
+            return Some(start..start + kw.chars().count());
+        }
+        if content.is_ascii() {
+            return None;
+        }
+
+        scratch.readings.clear();
+        scratch.spans.clear();
+        for ch in content.chars() {
+            let start = scratch.readings.len() as u32;
+            push_readings_of(ch, &mut scratch.readings);
+            let end = scratch.readings.len() as u32;
+            scratch.spans.push((start, end));
+        }
+
+        initials_range(&scratch.spans, &scratch.readings, kw)
+            .or_else(|| spelling_range(&scratch.spans, &scratch.readings, kw, &mut scratch.failed))
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Static(&'static str),
+    Inline { len: u8, buf: [u8; 12] },
+}
+
+impl Reading {
+    fn from_inline(s: &str) -> Option<Self> {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 12 {
+            let mut buf = [0u8; 12];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Some(Self::Inline {
+                len: bytes.len() as u8,
+                buf,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Static(s) => s,
+            Self::Inline { len, buf } => std::str::from_utf8(&buf[..usize::from(*len)]).unwrap_or(""),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SearchScratch {
+    content_lower: String,
+    readings: Vec<Reading>,
+    spans: Vec<(u32, u32)>,
+    failed: Vec<bool>,
+}
+
+thread_local! {
+    static SEARCH_SCRATCH: RefCell<SearchScratch> = RefCell::new(SearchScratch::default());
+}
+
+fn with_scratch<R>(f: impl FnOnce(&mut SearchScratch) -> R) -> R {
+    SEARCH_SCRATCH.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            f(&mut guard)
+        } else {
+            let mut local = SearchScratch::default();
+            f(&mut local)
+        }
+    })
+}
+
+fn push_unique(pool: &mut Vec<Reading>, span_start: usize, candidate: Reading) {
+    if !pool[span_start..]
+        .iter()
+        .any(|existing| existing.as_str() == candidate.as_str())
+    {
+        pool.push(candidate);
+    }
+}
+
+fn push_umlaut_replaced(pool: &mut Vec<Reading>, span_start: usize, plain: &str, with: &str) {
+    let mut buf = [0u8; 12];
+    let mut len = 0usize;
+    let mut rest = plain;
+    while let Some(pos) = rest.find('ü') {
+        let prefix = &rest[..pos];
+        let needed = len + prefix.len() + with.len();
+        if needed > buf.len() {
+            return;
+        }
+        buf[len..len + prefix.len()].copy_from_slice(prefix.as_bytes());
+        len += prefix.len();
+        buf[len..len + with.len()].copy_from_slice(with.as_bytes());
+        len += with.len();
+        rest = &rest[pos + 'ü'.len_utf8()..];
+    }
+    if len + rest.len() > buf.len() {
+        return;
+    }
+    buf[len..len + rest.len()].copy_from_slice(rest.as_bytes());
+    len += rest.len();
+    push_unique(pool, span_start, Reading::Inline { len: len as u8, buf });
+}
+
+fn push_readings_of(ch: char, pool: &mut Vec<Reading>) {
+    let span_start = pool.len();
+    let Some(multi) = ch.to_pinyin_multi() else {
+        let mut buf = [0u8; 12];
+        let mut len = 0usize;
+        for lc in ch.to_lowercase() {
+            let mut tmp = [0u8; 4];
+            let encoded = lc.encode_utf8(&mut tmp);
+            if len + encoded.len() <= buf.len() {
+                buf[len..len + encoded.len()].copy_from_slice(encoded.as_bytes());
+                len += encoded.len();
+            }
+        }
+        pool.push(Reading::Inline { len: len as u8, buf });
+        return;
     };
     for pinyin in multi {
         let plain = pinyin.plain();
         if plain.contains('ü') {
-            add(plain.replace('ü', "v"));
-            add(plain.replace('ü', "u"));
+            push_umlaut_replaced(pool, span_start, plain, "v");
+            push_umlaut_replaced(pool, span_start, plain, "u");
         }
-        add(plain.to_string());
+        let item = Reading::Static(plain);
+        if Reading::from_inline(plain).is_some() || !plain.is_empty() {
+            push_unique(pool, span_start, item);
+        }
     }
-    readings
 }
 
-/// The keyword, letter by letter, against consecutive characters' first
-/// letters.
-fn initials_range(readings: &[Vec<String>], keyword: &str) -> Option<Range<usize>> {
-    let wanted: Vec<char> = keyword.chars().collect();
-    if wanted.len() > readings.len() {
+fn span_readings(readings: &[Reading], span: (u32, u32)) -> &[Reading] {
+    &readings[span.0 as usize..span.1 as usize]
+}
+
+fn initials_range(spans: &[(u32, u32)], readings: &[Reading], keyword: &str) -> Option<Range<usize>> {
+    let mut stack_wanted = ['\0'; 32];
+    let mut heap_wanted = Vec::new();
+    let mut count = 0usize;
+    for ch in keyword.chars() {
+        if count < stack_wanted.len() {
+            stack_wanted[count] = ch;
+        } else {
+            if heap_wanted.is_empty() {
+                heap_wanted.extend_from_slice(&stack_wanted);
+            }
+            heap_wanted.push(ch);
+        }
+        count += 1;
+    }
+    let wanted: &[char] = if heap_wanted.is_empty() {
+        &stack_wanted[..count]
+    } else {
+        &heap_wanted
+    };
+    if wanted.len() > spans.len() {
         return None;
     }
-    (0..=readings.len() - wanted.len())
+    (0..=spans.len() - wanted.len())
         .find(|&start| {
-            wanted.iter().enumerate().all(|(offset, letter)| {
-                readings[start + offset]
+            wanted.iter().enumerate().all(|(offset, &letter)| {
+                span_readings(readings, spans[start + offset])
                     .iter()
-                    .any(|reading| reading.starts_with(*letter))
+                    .any(|reading| reading.as_str().starts_with(letter))
             })
         })
         .map(|start| start..start + wanted.len())
 }
 
-/// The keyword against the spelling of consecutive characters. It may start
-/// inside the first character's reading and end inside the last one's.
-fn spelling_range(readings: &[Vec<String>], keyword: &str) -> Option<Range<usize>> {
-    // `failed[at][used]`: from character `at`, with `used` bytes of the
-    // keyword matched, there is no way on. Each state is tried once.
-    let mut failed = vec![vec![false; keyword.len() + 1]; readings.len() + 1];
-    for (at, choices) in readings.iter().enumerate() {
-        for reading in choices {
-            for (offset, _) in reading.char_indices() {
-                let tail = &reading[offset..];
+fn spelling_range(
+    spans: &[(u32, u32)],
+    readings: &[Reading],
+    keyword: &str,
+    failed_scratch: &mut Vec<bool>,
+) -> Option<Range<usize>> {
+    if spans.len() <= 64 && keyword.len() < 128 {
+        let mut failed_masks = [0u128; 65];
+        for (at, &span) in spans.iter().enumerate() {
+            for reading in span_readings(readings, span) {
+                let r = reading.as_str();
+                for (offset, _) in r.char_indices() {
+                    let tail = &r[offset..];
+                    if tail.starts_with(keyword) {
+                        return Some(at..at + 1);
+                    }
+                    if keyword.starts_with(tail)
+                        && let Some(end) =
+                            continues_bits(spans, readings, keyword, at + 1, tail.len(), &mut failed_masks)
+                    {
+                        return Some(at..end);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    let stride = keyword.len() + 1;
+    let total = (spans.len() + 1) * stride;
+    failed_scratch.clear();
+    failed_scratch.resize(total, false);
+    for (at, &span) in spans.iter().enumerate() {
+        for reading in span_readings(readings, span) {
+            let r = reading.as_str();
+            for (offset, _) in r.char_indices() {
+                let tail = &r[offset..];
                 if tail.starts_with(keyword) {
                     return Some(at..at + 1);
                 }
                 if keyword.starts_with(tail)
-                    && let Some(end) = continues(readings, keyword, at + 1, tail.len(), &mut failed)
+                    && let Some(end) =
+                        continues_flat(spans, readings, keyword, at + 1, tail.len(), stride, failed_scratch)
                 {
                     return Some(at..end);
                 }
@@ -105,33 +320,66 @@ fn spelling_range(readings: &[Vec<String>], keyword: &str) -> Option<Range<usize
     None
 }
 
-/// Where the keyword's rest, from byte `used`, ends when spelt on from
-/// character `at`: the character after its last.
-fn continues(
-    readings: &[Vec<String>],
+fn continues_bits(
+    spans: &[(u32, u32)],
+    readings: &[Reading],
     keyword: &str,
     at: usize,
     used: usize,
-    failed: &mut [Vec<bool>],
+    failed: &mut [u128; 65],
 ) -> Option<usize> {
     let rest = &keyword[used..];
     if rest.is_empty() {
         return Some(at);
     }
-    if at == readings.len() || failed[at][used] {
+    let bit = 1u128 << used;
+    if at == spans.len() || (failed[at] & bit) != 0 {
         return None;
     }
-    for reading in &readings[at] {
-        if reading.starts_with(rest) {
+    for reading in span_readings(readings, spans[at]) {
+        let r = reading.as_str();
+        if r.starts_with(rest) {
             return Some(at + 1);
         }
-        if rest.starts_with(reading.as_str())
-            && let Some(end) = continues(readings, keyword, at + 1, used + reading.len(), failed)
+        if rest.starts_with(r)
+            && let Some(end) = continues_bits(spans, readings, keyword, at + 1, used + r.len(), failed)
         {
             return Some(end);
         }
     }
-    failed[at][used] = true;
+    failed[at] |= bit;
+    None
+}
+
+fn continues_flat(
+    spans: &[(u32, u32)],
+    readings: &[Reading],
+    keyword: &str,
+    at: usize,
+    used: usize,
+    stride: usize,
+    failed: &mut [bool],
+) -> Option<usize> {
+    let rest = &keyword[used..];
+    if rest.is_empty() {
+        return Some(at);
+    }
+    let idx = at * stride + used;
+    if at == spans.len() || failed[idx] {
+        return None;
+    }
+    for reading in span_readings(readings, spans[at]) {
+        let r = reading.as_str();
+        if r.starts_with(rest) {
+            return Some(at + 1);
+        }
+        if rest.starts_with(r)
+            && let Some(end) = continues_flat(spans, readings, keyword, at + 1, used + r.len(), stride, failed)
+        {
+            return Some(end);
+        }
+    }
+    failed[idx] = true;
     None
 }
 

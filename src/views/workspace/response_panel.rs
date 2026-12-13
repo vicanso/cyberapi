@@ -232,16 +232,19 @@ pub struct ResponsePanel {
     body: Entity<EditorState>,
     /// #51: the whole exchange as text, read only.
     wire: Entity<EditorState>,
-    /// The response the wire editor holds, whether its secrets showed, and
+    /// The response the wire editor holds, its body byte length, whether its secrets showed, and
     /// how many bytes of the exchange it holds.
-    wire_of: Option<(String, bool, usize)>,
+    wire_of: Option<(String, usize, bool, usize)>,
     /// The wire editor holds only the exchange's start.
     wire_clipped: bool,
-    /// Which response the body editor holds.
+    /// Which response the body editor holds, and its body byte length (to detect unparked bodies).
     shown: Option<String>,
+    shown_len: usize,
     /// The editor holds that response's JSON indented (the pretty view), not
     /// as it came.
     shown_pretty: bool,
+    /// The JSON body is drawn as a tree, leaving the hidden text editor empty.
+    shown_tree: bool,
     /// The editor holds only the start of the body: this much of it
     /// (the settings' display limit of text, `HEX_LIMIT` of bytes).
     clipped: Option<usize>,
@@ -265,9 +268,9 @@ pub struct ResponsePanel {
     tab: ResponseTab,
     /// The body as a tree, when this response's JSON is shown that way.
     json_tree: Entity<JsonTree>,
-    /// The response the tree was last given, and the filter it was given
+    /// The response the tree was last given, its body length, and the filter it was given
     /// through.
-    tree_of: Option<(String, Option<String>)>,
+    tree_of: Option<(String, usize, Option<String>)>,
     /// The view picked on the panel per response ID; responses without an
     /// entry open in the saved default (`JsonView::Pretty` by default, R4).
     body_views: std::collections::HashMap<String, JsonView>,
@@ -396,7 +399,9 @@ impl ResponsePanel {
             wire_of: None,
             wire_clipped: false,
             shown: None,
+            shown_len: 0,
             shown_pretty: false,
+            shown_tree: false,
             clipped: None,
             display_limit,
             hex: false,
@@ -510,23 +515,41 @@ impl ResponsePanel {
             path: path.clone(),
             outcome: None,
         });
+        let cached_doc = self.api.read(cx).cached_response_json(&response.id);
         let finding = cx.background_spawn({
             let path = path.clone();
             async move {
                 if response.body.len() > TREE_LIMIT {
                     return Err(NotFiltered::TooLarge(response.body.len()));
                 }
-                let doc: serde_json::Value =
-                    serde_json::from_slice(&response.body).map_err(|_| NotFiltered::NotJson)?;
-                cyberapi_core::json_filter::filter(&doc, &path)
+                let (parsed, doc_for_cache) = match cached_doc {
+                    Some(doc) => (doc, None),
+                    None => {
+                        let doc: Arc<serde_json::Value> = serde_json::from_slice(&response.body)
+                            .map(Arc::new)
+                            .map_err(|_| NotFiltered::NotJson)?;
+                        (doc.clone(), Some(doc))
+                    }
+                };
+                let filtered = cyberapi_core::json_filter::filter(&parsed, &path)
                     .map(Arc::new)
-                    .map_err(NotFiltered::Path)
+                    .map_err(NotFiltered::Path)?;
+                Ok((filtered, doc_for_cache))
             }
         });
         let response_id = self.shown.clone().unwrap_or_default();
         self._finding = Some(cx.spawn_in(window, async move |this, cx| {
-            let outcome = finding.await;
+            let result = finding.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let outcome = match result {
+                    Ok((filtered, doc_for_cache)) => {
+                        if let Some(doc) = doc_for_cache {
+                            this.api.read(cx).store_parsed_json(response_id.clone(), Some(doc));
+                        }
+                        Ok(filtered)
+                    }
+                    Err(err) => Err(err),
+                };
                 this.found = Some(Found {
                     response: response_id,
                     path,
@@ -555,21 +578,42 @@ impl ResponsePanel {
     fn sync_response_tree(&mut self, cx: &mut Context<Self>) {
         // A filter still running: the tree stays as it is till it is done.
         let running = matches!(self.found_now(cx).map(|found| &found.outcome), Some(None));
-        if !(self.shown_json(cx) && self.response_shows_tree(cx)) || running {
+        if !(self.shown_json(cx) && self.response_shows_tree(cx)) {
+            if self.tree_of.take().is_some() {
+                self.json_tree.update(cx, |tree, cx| tree.clear(cx));
+            }
             return;
         }
-        let wanted = self.shown.clone().map(|id| (id, self.wanted_filter(cx)));
+        if running {
+            return;
+        }
+        let wanted = self
+            .shown
+            .clone()
+            .map(|id| (id, self.shown_len, self.wanted_filter(cx)));
         if self.tree_of == wanted {
             return;
         }
         self.tree_of = wanted;
-        if let Some(matches) = self.matches(cx).filter(|_| self.wanted_filter(cx).is_some()) {
-            let text = matches.to_string();
-            self.json_tree.update(cx, |tree, cx| tree.set_text(&text, cx));
+        if let Some(matches) = self.matches(cx)
+            && let Some(filter) = self.wanted_filter(cx)
+        {
+            let key = format!(
+                "{}:{}:{filter}",
+                self.shown.as_deref().unwrap_or_default(),
+                self.shown_len
+            );
+            self.json_tree
+                .update(cx, |tree, cx| tree.set_response_value(key, matches, 0, cx));
             return;
         }
-        let Some(response) = self.api.read(cx).shown_response() else {
-            return;
+        let (response, cached_doc) = {
+            let api = self.api.read(cx);
+            let Some(response) = api.shown_response().cloned() else {
+                return;
+            };
+            let cached = api.cached_response_json(&response.id);
+            (response, cached)
         };
         if response.body.len() > TREE_LIMIT {
             let size = format_size(response.body.len() as u64);
@@ -577,8 +621,12 @@ impl ResponsePanel {
             self.json_tree.update(cx, |tree, cx| tree.set_unavailable(reason, cx));
             return;
         }
-        let text = String::from_utf8_lossy(&response.body).into_owned();
-        self.json_tree.update(cx, |tree, cx| tree.set_text(&text, cx));
+        let size = response.body.len();
+        let key = format!("{}:{size}", response.id);
+        self.json_tree.update(cx, |tree, cx| match cached_doc {
+            Some(doc) => tree.set_response_value(key, doc, size, cx),
+            None => tree.set_response_bytes(key, response, cx),
+        });
     }
 
     /// Puts the shown response's body in the editor when it, or the form
@@ -596,21 +644,30 @@ impl ResponsePanel {
             _ => {}
         }
         let id = shown.as_ref().map(|response| response.id.clone());
-        let changed = id != self.shown;
+        let body_len = shown.as_ref().map_or(0, |response| response.body.len());
+        let changed = id != self.shown || body_len != self.shown_len;
         self.shown = id.clone();
+        self.shown_len = body_len;
         self.find(window, cx);
+        let shows_tree = self.shown_json(cx) && self.response_shows_tree(cx);
         let pretty = self.shown_json(cx) && self.response_view(cx) == JsonView::Pretty;
         let filtered = self.wanted_filter(cx).filter(|_| pretty);
         // The amount shown can change while this response stays open.
         let limit = AppStore::global(cx).state().read(cx).prefs().sending.display_limit();
         let limit_changed = limit != self.display_limit;
         self.display_limit = limit;
-        if !changed && pretty == self.shown_pretty && filtered == self.shown_filter && !limit_changed {
+        if !changed
+            && pretty == self.shown_pretty
+            && shows_tree == self.shown_tree
+            && filtered == self.shown_filter
+            && !limit_changed
+        {
             self.sync_response_tree(cx);
             cx.notify();
             return;
         }
         self.shown_pretty = pretty;
+        self.shown_tree = shows_tree;
         if changed {
             // Another response opens fitted, as a picture.
             self.zoom = None;
@@ -628,14 +685,18 @@ impl ResponsePanel {
         // matches replace it once found.
         self.shown_filter = filtered.filter(|_| matches.is_some());
         let limit = self.display_limit;
-        let (language, text, clipped, hex) = match (&shown, matches) {
-            // #63: what the filter found, indented.
-            (Some(_), Some(matches)) => {
-                let (text, clipped) = clip_text(cyberapi_core::format::json(&*matches), limit);
-                ("json", text, clipped.then_some(limit), false)
+        let (language, text, clipped, hex) = if shows_tree {
+            ("json", String::new(), None, false)
+        } else {
+            match (&shown, matches) {
+                // #63: what the filter found, indented.
+                (Some(_), Some(matches)) => {
+                    let (text, clipped) = clip_text(cyberapi_core::format::json(&*matches), limit);
+                    ("json", text, clipped.then_some(limit), false)
+                }
+                (Some(response), None) => editor_text(response, pretty, limit),
+                (None, _) => ("text", String::new(), None, false),
             }
-            (Some(response), None) => editor_text(response, pretty, limit),
-            (None, _) => ("text", String::new(), None, false),
         };
         self.clipped = clipped;
         self.hex = hex;
@@ -1279,9 +1340,14 @@ impl ResponsePanel {
                         ),
                 )
             })
-            .on_click(cx.listener(move |this, index: &usize, _, cx| {
+            .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 if let Some(tab) = tabs.get(*index) {
                     this.tab = *tab;
+                    if this.tab != ResponseTab::Wire && this.wire_of.take().is_some() {
+                        this.wire_clipped = false;
+                        this.wire
+                            .update(cx, |editor, cx| editor.set_value(String::new(), window, cx));
+                    }
                     this.apply_search(false, cx);
                     cx.notify();
                 }
@@ -2154,7 +2220,12 @@ impl ResponsePanel {
     /// #51: the wire editor holds `response`'s exchange, its secrets as
     /// the switch says; set once for each.
     fn sync_wire(&mut self, response: &HttpResponse, window: &mut Window, cx: &mut Context<Self>) {
-        let key = (response.id.clone(), self.reveal, self.display_limit);
+        let key = (
+            response.id.clone(),
+            response.body.len(),
+            self.reveal,
+            self.display_limit,
+        );
         if self.wire_of.as_ref() == Some(&key) {
             return;
         }

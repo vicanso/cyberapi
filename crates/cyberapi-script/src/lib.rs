@@ -6,6 +6,8 @@
 //! execution limits, and cross-platform runners (`ThreadedScriptRunner` on
 //! native desktop/CLI and `WasmScriptRunner` in the browser).
 
+#![forbid(unsafe_code)]
+
 mod bruno;
 mod crypto_js;
 mod draft;
@@ -13,6 +15,7 @@ mod expect;
 mod expect_chai;
 mod expect_methods;
 mod expect_response;
+mod lazy;
 mod pm;
 mod pm_request;
 #[cfg(not(target_family = "wasm"))]

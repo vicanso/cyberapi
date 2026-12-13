@@ -242,6 +242,7 @@ pub const FOLDERS_OF: &str = "SELECT id, collection, children, name, created_at,
     FROM folders WHERE collection = $1 ORDER BY seq";
 pub const APIS_OF: &str = "SELECT id, collection, name, category, request, created_at, updated_at \
     FROM apis WHERE collection = $1 ORDER BY seq";
+pub const API_IDS_OF: &str = "SELECT id FROM apis WHERE collection = $1 ORDER BY seq";
 pub const API_GET: &str = "SELECT id, collection, name, category, request, created_at, updated_at \
     FROM apis WHERE id = $1 AND collection = $2";
 /// Method and URI out of `request`, not the document. A row that is not JSON
@@ -380,9 +381,13 @@ pub const PREFS_CLEAR_WORKSPACES: &str = "DELETE FROM prefs WHERE account = $1 A
 // The responses each API keeps, per account, newest by `seq`. They go with
 // their API, project and account by the foreign keys.
 pub const RESPONSE_INSERT: &str = "INSERT INTO responses \
-    (id, account, collection, api, doc, created_at) VALUES ($1, $2, $3, $4, $5, $6)";
+    (id, account, collection, api, doc, summary, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)";
 pub const RESPONSES_OF: &str =
     "SELECT doc FROM responses WHERE account = $1 AND collection = $2 AND api = $3 ORDER BY seq DESC";
+/// PERF-9: precomputed response summaries without bodies (falls back to `doc`
+/// when `summary` is `NULL` on pre-migration rows).
+pub const RESPONSE_SUMMARIES_OF: &str = "SELECT summary, CASE WHEN summary IS NULL THEN doc END \
+    FROM responses WHERE account = $1 AND collection = $2 AND api = $3 ORDER BY seq DESC";
 /// PERF-9: one of them, by its id.
 pub const RESPONSE_GET: &str =
     "SELECT doc FROM responses WHERE account = $1 AND collection = $2 AND api = $3 AND id = $4";
@@ -393,8 +398,8 @@ pub const RESPONSE_NEWEST: &str =
 pub const RESPONSE_OLDEST_KEPT: &str =
     "SELECT seq FROM responses WHERE account = $1 AND collection = $2 AND api = $3 ORDER BY seq DESC LIMIT 1 OFFSET $4";
 /// D4: the newest `$3` of the project's, of any API.
-pub const RESPONSES_RECENT: &str =
-    "SELECT doc FROM responses WHERE account = $1 AND collection = $2 ORDER BY seq DESC LIMIT $3";
+pub const RESPONSES_RECENT: &str = "SELECT summary, CASE WHEN summary IS NULL THEN doc END \
+    FROM responses WHERE account = $1 AND collection = $2 ORDER BY seq DESC LIMIT $3";
 /// G4: a project as it was before it was replaced whole.
 pub const VERSION_INSERT: &str = "INSERT INTO project_versions \
     (id, collection, revision, saved_at, saved_by, folders, apis, doc) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
@@ -626,6 +631,7 @@ mod tests {
         COLLECTION_TRANSFER,
         FOLDERS_OF,
         APIS_OF,
+        API_IDS_OF,
         FOLDER_OWNER,
         API_OWNER,
         VARIABLE_OWNER,
@@ -672,6 +678,7 @@ mod tests {
         PREFS_CLEAR_WORKSPACES,
         RESPONSE_INSERT,
         RESPONSES_OF,
+        RESPONSE_SUMMARIES_OF,
         RESPONSE_GET,
         RESPONSE_NEWEST,
         RESPONSE_OLDEST_KEPT,

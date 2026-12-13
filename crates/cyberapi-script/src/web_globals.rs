@@ -3,6 +3,7 @@
 //! forbidden network/navigation APIs.
 
 use crate::crypto_js::build_crypto_js;
+use crate::lazy::define_lazy_global;
 use crate::state::{arg_str, forbidden, format_js_value, state_rc};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -12,19 +13,18 @@ use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue, NativeFuncti
 use cyberapi_core::script::ScriptLogLevel;
 
 pub(crate) fn install(context: &mut Context) -> JsResult<()> {
-    install_console(context)?;
+    define_lazy_global("console", build_console, context)?;
     context.register_global_builtin_callable(js_string!("atob"), 1, NativeFunction::from_fn_ptr(js_atob))?;
     context.register_global_builtin_callable(js_string!("btoa"), 1, NativeFunction::from_fn_ptr(js_btoa))?;
 
-    let crypto_js = build_crypto_js(context);
-    context.register_global_property(js_string!("CryptoJS"), crypto_js, Attribute::all())?;
+    define_lazy_global("CryptoJS", |ctx| Ok(build_crypto_js(ctx).into()), context)?;
     context.register_global_builtin_callable(js_string!("require"), 1, NativeFunction::from_fn_ptr(js_require))?;
 
     crate::url_globals::install(context)?;
     install_forbidden_traps(context)
 }
 
-fn install_console(context: &mut Context) -> JsResult<()> {
+fn build_console(context: &mut Context) -> JsResult<JsValue> {
     let console = ObjectInitializer::new(context)
         .function(NativeFunction::from_fn_ptr(console_log), js_string!("log"), 0)
         .function(NativeFunction::from_fn_ptr(console_info), js_string!("info"), 0)
@@ -32,7 +32,7 @@ fn install_console(context: &mut Context) -> JsResult<()> {
         .function(NativeFunction::from_fn_ptr(console_error), js_string!("error"), 0)
         .function(NativeFunction::from_fn_ptr(console_debug), js_string!("debug"), 0)
         .build();
-    context.register_global_property(js_string!("console"), console, Attribute::all())
+    Ok(console.into())
 }
 
 fn log_args(level: ScriptLogLevel, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -111,6 +111,10 @@ fn install_forbidden_traps(context: &mut Context) -> JsResult<()> {
         let f = NativeFunction::from_fn_ptr(fn_ptr).to_js_function(context.realm());
         context.register_global_property(js_string!(name), f, Attribute::all())?;
     }
+    define_lazy_global("postman", build_postman, context)
+}
+
+fn build_postman(context: &mut Context) -> JsResult<JsValue> {
     let postman = ObjectInitializer::new(context)
         .function(
             NativeFunction::from_fn_ptr(trap_set_next_request),
@@ -118,7 +122,7 @@ fn install_forbidden_traps(context: &mut Context) -> JsResult<()> {
             1,
         )
         .build();
-    context.register_global_property(js_string!("postman"), postman, Attribute::all())
+    Ok(postman.into())
 }
 
 fn trap_network(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {

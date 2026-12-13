@@ -310,7 +310,7 @@ pub fn check_examples(
         return conforms(&assertion.expected, response, json);
     }
     if assertion.subject == Subject::Snapshot {
-        return matches_example(assertion, response, examples);
+        return matches_example(assertion, response, json, examples);
     }
     let found = found(assertion.subject, &assertion.target, response, json)?;
     let actual = found.as_ref().map(Found::shown);
@@ -324,6 +324,7 @@ pub fn check_examples(
 fn matches_example(
     assertion: &Assertion,
     response: &HttpResponse,
+    json: Option<&Value>,
     examples: &[crate::model::Example],
 ) -> Result<Checked, Problem> {
     let Some(status) = response.status else {
@@ -344,23 +345,35 @@ fn matches_example(
         });
     }
     let paths = ignore_paths(&assertion.expected);
-    let response_text = String::from_utf8_lossy(&response.body);
-    match (
-        serde_json::from_str::<Value>(&example.body),
-        serde_json::from_str::<Value>(&response_text),
-    ) {
-        (Ok(mut wanted), Ok(mut got)) => {
-            for path in &paths {
-                crate::json_filter::omit(&mut wanted, path).map_err(Problem::Path)?;
-                crate::json_filter::omit(&mut got, path).map_err(Problem::Path)?;
-            }
-            let passed = json_equal(&wanted, &got);
+    let wanted = crate::schema_cache::json_doc(&example.body);
+    let got_owned: Option<Value>;
+    let got_ref: Option<&Value> = match json {
+        Some(parsed) => Some(parsed),
+        None => {
+            got_owned = response.body_json();
+            got_owned.as_ref()
+        }
+    };
+    match (wanted, got_ref) {
+        (Ok(wanted_arc), Some(got_val)) => {
+            let passed = if paths.is_empty() {
+                json_equal(&wanted_arc, got_val)
+            } else {
+                let mut wanted = (*wanted_arc).clone();
+                let mut got = got_val.clone();
+                for path in &paths {
+                    crate::json_filter::omit(&mut wanted, path).map_err(Problem::Path)?;
+                    crate::json_filter::omit(&mut got, path).map_err(Problem::Path)?;
+                }
+                json_equal(&wanted, &got)
+            };
             Ok(Checked {
                 passed,
-                actual: (!passed).then(|| shown_text(&response_text)),
+                actual: (!passed).then(|| shown_text(&String::from_utf8_lossy(&response.body))),
             })
         }
-        (Err(_), Err(_)) if paths.is_empty() => {
+        (Err(_), None) if paths.is_empty() => {
+            let response_text = String::from_utf8_lossy(&response.body);
             let passed = response_text == example.body;
             Ok(Checked {
                 passed,
@@ -394,8 +407,7 @@ fn conforms(schema: &str, response: &HttpResponse, json: Option<&Value>) -> Resu
     if response.status.is_none() {
         return Err(Problem::NoResponse);
     }
-    let schema: Value = serde_json::from_str(schema).map_err(|error| Problem::Schema(error.to_string()))?;
-    let validator = jsonschema::validator_for(&schema).map_err(|error| Problem::Schema(error.to_string()))?;
+    let validator = crate::schema_cache::validator(schema).map_err(Problem::Schema)?;
     let doc = json.ok_or(Problem::NotJson)?;
     let places: Vec<String> = validator
         .iter_errors(doc)
@@ -554,7 +566,7 @@ fn compare(op: Op, found: Option<&Found>, expected: &str) -> Result<bool, Proble
         Op::NotEquals => !equals(found, expected),
         Op::Contains => contains(found, expected),
         Op::NotContains => !contains(found, expected),
-        Op::Matches => regex::Regex::new(expected)
+        Op::Matches => crate::schema_cache::compile_regex(expected)
             .map_err(|error| Problem::Pattern(error.to_string().lines().last().unwrap_or_default().into()))?
             .is_match(&found.text()),
         Op::Less | Op::Greater => {

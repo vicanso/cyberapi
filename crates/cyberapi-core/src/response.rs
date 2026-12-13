@@ -633,6 +633,39 @@ impl HttpResponse {
         }
     }
 
+    /// Zero-body-clone summary builder for memory stores and tab parking.
+    pub fn summary_ref(&self) -> HttpResponse {
+        HttpResponse {
+            id: self.id.clone(),
+            api: self.api.clone(),
+            collection: self.collection.clone(),
+            request: self.request.clone(),
+            url: self.url.clone(),
+            status: self.status,
+            headers: self.headers.clone(),
+            body: Vec::new(),
+            error: self.error.clone(),
+            body_size: self.body_size,
+            latency: self.latency,
+            stats: self.stats.clone(),
+            created_at: self.created_at,
+            body_omitted: self
+                .body_omitted
+                .or((!self.body.is_empty()).then_some(self.body.len() as u64)),
+            truncated: self.truncated,
+            notice: self.notice.clone(),
+            stream: None,
+            sent: None,
+            script_logs: Vec::new(),
+            script_tests: Vec::new(),
+        }
+    }
+
+    /// Deserializes only summary fields from stored JSON without base64 body decoding.
+    pub fn summary_from_json(doc: &str) -> Result<HttpResponse, serde_json::Error> {
+        crate::response_summary::from_json(doc)
+    }
+
     pub fn for_history(&self) -> HttpResponse {
         if self.body.len() <= HISTORY_BODY_LIMIT {
             return self.clone();
@@ -722,8 +755,7 @@ fn sniffed_kind(bytes: &[u8]) -> BodyKind {
         return BodyKind::Binary;
     };
     let trimmed = text.trim();
-    let json = (trimmed.starts_with('{') || trimmed.starts_with('['))
-        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok();
+    let json = (trimmed.starts_with('{') || trimmed.starts_with('[')) && crate::json_pretty::is_valid_json_str(trimmed);
     if json { BodyKind::Json } else { BodyKind::Text }
 }
 
@@ -747,26 +779,28 @@ pub fn body_kind(content_type: &str) -> BodyKind {
 /// JSON indented as everywhere ([`crate::format::json`]). A body that is
 /// not one value but one per line (NDJSON) is each line indented (F15.5).
 pub fn pretty_json(bytes: &[u8]) -> Option<String> {
-    fn pretty(value: &serde_json::Value) -> Option<String> {
-        Some(crate::format::json(value)).filter(|text| !text.is_empty())
-    }
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) {
-        return pretty(&value);
+    if let Some(formatted) = crate::json_pretty::format_bytes(bytes) {
+        return (!formatted.is_empty()).then_some(formatted);
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    if lines.len() < 2 {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    let second = lines.next()?;
+    let mut out = Vec::with_capacity(bytes.len().saturating_add(bytes.len() / 2));
+    if !crate::json_pretty::format_str_into(first, &mut out) {
         return None;
     }
-    lines
-        .iter()
-        .map(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .and_then(|value| pretty(&value))
-        })
-        .collect::<Option<Vec<_>>>()
-        .map(|values| values.join("\n"))
+    out.push(b'\n');
+    if !crate::json_pretty::format_str_into(second, &mut out) {
+        return None;
+    }
+    for line in lines {
+        out.push(b'\n');
+        if !crate::json_pretty::format_str_into(line, &mut out) {
+            return None;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// At most `limit` bytes of `text`, cut at a character, and whether it was

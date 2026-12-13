@@ -5,7 +5,7 @@
 //! send is; how each went is told as it ends, to be shown.
 
 use crate::send::{SendFailure, Sender, send_detailed};
-use crate::send_scripts::{SendMeta, SendOptions, runtime_from_pairs};
+use crate::send_scripts::{SendMeta, SendOptions, load_raw_variables, runtime_from_pairs};
 use cyberapi_core::assertions::{self, Outcomes};
 use cyberapi_core::inherit::Inherited;
 use cyberapi_core::model::HttpRequest;
@@ -107,6 +107,11 @@ pub async fn run_with_options(
     let delay = options.delay();
     let max_attempts = 1 + options.retries;
     let passes = if rows.is_empty() { vec![Values::new()] } else { rows };
+    let preloaded_vars = if steps.is_empty() {
+        None
+    } else {
+        load_raw_variables(&sender.storage, &collection).await.ok()
+    };
     let mut runtime = runtime_from_pairs(&sender.runtime);
     let total_passes = u32::try_from(passes.len()).unwrap_or(u32::MAX);
     let mut first_send = true;
@@ -144,6 +149,7 @@ pub async fn run_with_options(
                             iteration: u32::try_from(pass).unwrap_or(u32::MAX),
                             iteration_count: total_passes,
                         },
+                        raw_variables: preloaded_vars.as_deref(),
                     },
                 )
                 .await;

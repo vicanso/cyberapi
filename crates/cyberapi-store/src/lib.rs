@@ -17,6 +17,10 @@
 //! names the project, and a backend refuses an item, variable or folder of
 //! another project as if it did not exist.
 
+//! The traits and tests keep the rule unchanged.
+
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "conformance")]
 pub mod conformance;
 mod error;

@@ -31,6 +31,29 @@ pub struct TreeData {
     pub settings: ProjectSettings,
 }
 
+impl TreeData {
+    /// Lightweight [`TreeData`] carrying folder structure, `top_order`, and
+    /// API ID stubs so tree-edit planning never clones full request documents.
+    pub fn from_skeleton(
+        folders: Vec<Folder>,
+        api_ids: impl IntoIterator<Item = ItemId>,
+        top_order: Vec<ItemId>,
+    ) -> Self {
+        Self {
+            folders,
+            apis: api_ids
+                .into_iter()
+                .map(|id| ApiSetting {
+                    id,
+                    ..Default::default()
+                })
+                .collect(),
+            top_order,
+            settings: ProjectSettings::default(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ItemKind {
     Folder,
@@ -47,6 +70,7 @@ pub struct Node {
     path: String,
     parent: Option<ItemId>,
     children: Vec<ItemId>,
+    api_count: usize,
 }
 
 impl Node {
@@ -138,7 +162,12 @@ impl Tree {
     /// those it does not list come first, APIs before folders, in store
     /// order — the old app's order.
     pub fn build(data: &TreeData) -> Self {
-        let mut tree = Tree::default();
+        let cap = data.apis.len() + data.folders.len();
+        let mut tree = Tree {
+            nodes: Vec::with_capacity(cap),
+            index: HashMap::with_capacity(cap),
+            roots: Vec::new(),
+        };
         for api in &data.apis {
             let (_, path) = split_env_prefix(&api.request.uri);
             tree.push(Node {
@@ -149,6 +178,7 @@ impl Tree {
                 path: path.to_string(),
                 parent: None,
                 children: Vec::new(),
+                api_count: 0,
             });
         }
         for folder in &data.folders {
@@ -160,6 +190,7 @@ impl Tree {
                 path: String::new(),
                 parent: None,
                 children: Vec::new(),
+                api_count: 0,
             });
         }
 
@@ -197,7 +228,31 @@ impl Tree {
         // sort keeps their store order.
         tree.roots
             .sort_by_key(|&at| order.get(&tree.nodes[at].id).map_or(-1, |&position| position as i64));
+        tree.compute_api_counts();
         tree
+    }
+
+    fn compute_api_counts(&mut self) {
+        let mut stack: Vec<(usize, bool)> = self.roots.iter().copied().map(|at| (at, false)).collect();
+        while let Some((at, expanded)) = stack.pop() {
+            if expanded {
+                let mut total = 0usize;
+                for child_id in &self.nodes[at].children {
+                    if let Some(&child_at) = self.index.get(child_id) {
+                        let child = &self.nodes[child_at];
+                        total += usize::from(child.kind == ItemKind::Api) + child.api_count;
+                    }
+                }
+                self.nodes[at].api_count = total;
+            } else {
+                stack.push((at, true));
+                for child_id in &self.nodes[at].children {
+                    if let Some(&child_at) = self.index.get(child_id) {
+                        stack.push((child_at, false));
+                    }
+                }
+            }
+        }
     }
 
     fn push(&mut self, node: Node) {
@@ -314,10 +369,7 @@ impl Tree {
     /// How many APIs are inside `id`, at any depth: what a folder's row
     /// counts.
     pub fn api_count(&self, id: &ItemId) -> usize {
-        self.descendants(id)
-            .iter()
-            .filter(|child| self.get(child).is_some_and(|node| node.kind == ItemKind::Api))
-            .count()
+        self.get(id).map_or(0, |node| node.api_count)
     }
 
     /// The item after `id` among its siblings: in its folder, or on the top
@@ -424,7 +476,7 @@ impl Tree {
 
     fn matches(&self, node: &Node, keyword: &str) -> bool {
         (node.kind == ItemKind::Api && node.method.as_str().eq_ignore_ascii_case(keyword))
-            || node.path.to_lowercase().contains(keyword)
+            || crate::search::contains_lower_needle(&node.path, keyword)
             || matches_text_or_pinyin(&node.name, keyword)
     }
 }

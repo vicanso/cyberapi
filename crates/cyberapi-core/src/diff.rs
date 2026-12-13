@@ -59,10 +59,12 @@ impl Compared {
 /// A response's body as it is compared: JSON indented as the panel shows
 /// it, any other text as it came.
 pub fn body_text(response: &HttpResponse) -> String {
-    match serde_json::from_slice::<serde_json::Value>(&response.body) {
-        Ok(json) if !response.body.is_empty() => crate::format::json(&json),
-        _ => String::from_utf8_lossy(&response.body).into_owned(),
+    if !response.body.is_empty()
+        && let Some(pretty) = crate::json_pretty::format_bytes_capped(&response.body, BYTE_LIMIT, LINE_LIMIT)
+    {
+        return pretty;
     }
+    String::from_utf8_lossy(&response.body).into_owned()
 }
 
 /// `text` within the limits, and whether it had to be cut.
@@ -77,16 +79,122 @@ fn within_limits(text: &str) -> (&str, bool) {
     (&text[..end], end < text.len())
 }
 
+/// Splits off identical `CONTEXT`-buffered prefix and suffix line ranges so
+/// Myers diff only examines the changed middle band.
+fn slice_unchanged_edges<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str, usize, usize) {
+    let ob = old.as_bytes();
+    let nb = new.as_bytes();
+    let common_prefix = ob
+        .iter()
+        .zip(nb.iter())
+        .position(|(a, b)| a != b)
+        .unwrap_or(ob.len().min(nb.len()));
+    let prefix_line_end = ob[..common_prefix]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |at| at + 1);
+
+    let mut prefix_lines = 0usize;
+    let mut prefix_folded = 0usize;
+    let mut strip_front = 0usize;
+    for (idx, &byte) in ob[..prefix_line_end].iter().enumerate() {
+        if byte == b'\n' {
+            prefix_lines += 1;
+        }
+        let _ = idx;
+    }
+    if prefix_lines > CONTEXT {
+        prefix_folded = prefix_lines - CONTEXT;
+        let mut seen = 0usize;
+        for (idx, &byte) in ob[..prefix_line_end].iter().enumerate() {
+            if byte == b'\n' {
+                seen += 1;
+                if seen == prefix_folded {
+                    strip_front = idx + 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    let rem_old = &old[strip_front..];
+    let rem_new = &new[strip_front..];
+    let rob = rem_old.as_bytes();
+    let rnb = rem_new.as_bytes();
+    let common_suffix = rob
+        .iter()
+        .rev()
+        .zip(rnb.iter().rev())
+        .position(|(a, b)| a != b)
+        .unwrap_or(rob.len().min(rnb.len()));
+
+    let mut strip_old_end = rem_old.len();
+    let mut strip_new_end = rem_new.len();
+    let mut suffix_folded = 0usize;
+    if common_suffix > 0 && rem_old.ends_with('\n') && rem_new.ends_with('\n') {
+        let old_tail = &rob[rob.len() - common_suffix..];
+        let start_in_tail = if (rob.len() == common_suffix || rob[rob.len() - common_suffix - 1] == b'\n')
+            && (rnb.len() == common_suffix || rnb[rnb.len() - common_suffix - 1] == b'\n')
+        {
+            Some(0)
+        } else {
+            old_tail.iter().position(|&b| b == b'\n').map(|pos| pos + 1)
+        };
+        if let Some(rel) = start_in_tail {
+            let line_tail = &old_tail[rel..];
+            let mut newlines = 0usize;
+            let mut cut_at_rel = None;
+            for (idx, &byte) in line_tail.iter().enumerate() {
+                if byte == b'\n' {
+                    newlines += 1;
+                    if newlines == CONTEXT && idx + 1 < line_tail.len() {
+                        cut_at_rel = Some(rel + idx + 1);
+                    }
+                }
+            }
+            if newlines > CONTEXT
+                && let Some(cut_rel) = cut_at_rel
+            {
+                let cut_bytes = line_tail.len() - (cut_rel - rel);
+                if cut_bytes > 0 {
+                    suffix_folded = rem_old[rem_old.len() - cut_bytes..].lines().count();
+                    strip_old_end = rem_old.len() - cut_bytes;
+                    strip_new_end = rem_new.len() - cut_bytes;
+                }
+            }
+        }
+    }
+
+    (
+        &rem_old[..strip_old_end],
+        &rem_new[..strip_new_end],
+        prefix_folded,
+        suffix_folded,
+    )
+}
+
 /// The lines of `new` against those of `old`.
 pub fn compare(old: &str, new: &str) -> Compared {
     let (old, old_cut) = within_limits(old);
     let (new, new_cut) = within_limits(new);
-    let diff = TextDiff::configure().algorithm(Algorithm::Myers).diff_lines(old, new);
+    if old == new {
+        return Compared {
+            cut: old_cut || new_cut,
+            ..Default::default()
+        };
+    }
+    let (mid_old, mid_new, prefix_folded, suffix_folded) = slice_unchanged_edges(old, new);
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Myers)
+        .diff_lines(mid_old, mid_new);
     let mut compared = Compared {
         cut: old_cut || new_cut,
         ..Default::default()
     };
-    // The older body's next line not yet shown.
+    if prefix_folded > 0 {
+        compared.rows.push(Row::Folded(prefix_folded));
+    }
+    // The older body's next line not yet shown (relative to `mid_old`).
     let mut next = 0;
     for group in diff.grouped_ops(CONTEXT) {
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
@@ -110,17 +218,17 @@ pub fn compare(old: &str, new: &str) -> Compared {
                 };
                 compared.rows.push(Row::Line {
                     change: change_of,
-                    old: change.old_index().map(|at| at + 1),
-                    new: change.new_index().map(|at| at + 1),
+                    old: change.old_index().map(|at| prefix_folded + at + 1),
+                    new: change.new_index().map(|at| prefix_folded + at + 1),
                     text: change.value().trim_end_matches(['\n', '\r']).to_string(),
                 });
             }
         }
         next = last.old_range().end;
     }
-    let lines = diff.old_len();
-    if !compared.rows.is_empty() && lines > next {
-        compared.rows.push(Row::Folded(lines - next));
+    let trailing = diff.old_len().saturating_sub(next) + suffix_folded;
+    if !compared.rows.is_empty() && trailing > 0 {
+        compared.rows.push(Row::Folded(trailing));
     }
     compared
 }
@@ -189,5 +297,47 @@ mod tests {
         let wide = "网".repeat(BYTE_LIMIT);
         let (kept, cut) = within_limits(&wide);
         assert!(cut && kept.len() <= BYTE_LIMIT);
+    }
+
+    #[test]
+    fn capped_json_diff_matches_full_formatting_and_validates_to_eof() {
+        let build = |changed_idx: usize| -> HttpResponse {
+            let mut raw = String::from("{\"rows\":[");
+            for i in 0..5_200 {
+                if i > 0 {
+                    raw.push(',');
+                }
+                let val = if i == changed_idx { 999 } else { i };
+                raw.push_str(&format!(r#"{{"id":{i},"v":{val},"tags":["a","b"]}}"#));
+            }
+            raw.push_str("]}");
+            HttpResponse {
+                body: raw.into_bytes(),
+                ..Default::default()
+            }
+        };
+        let huge_a = build(10);
+        let huge_b = build(20);
+        let full_a = crate::json_pretty::format_bytes(&huge_a.body).expect("valid full a");
+        let full_b = crate::json_pretty::format_bytes(&huge_b.body).expect("valid full b");
+        assert!(full_a.lines().count() > 25_000);
+
+        let got = compare(&body_text(&huge_a), &body_text(&huge_b));
+        let expected = compare(&full_a, &full_b);
+        assert!(got.cut);
+        assert_eq!(got, expected);
+
+        let mut broken_raw = String::from_utf8(huge_a.body).expect("utf8");
+        broken_raw.truncate(broken_raw.len() - 2);
+        broken_raw.push_str(",\"bad\":");
+        let broken = HttpResponse {
+            body: broken_raw.as_bytes().to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::json_pretty::format_bytes_capped(&broken.body, BYTE_LIMIT, LINE_LIMIT),
+            None
+        );
+        assert_eq!(body_text(&broken), broken_raw);
     }
 }

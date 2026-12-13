@@ -2352,7 +2352,13 @@ impl WorkspaceState {
         let current = self.api.as_ref().map(|api| api.read(cx).api().clone());
         let Some(api) = selected else {
             if let Some(left) = &self.api {
-                left.update(cx, |left, cx| left.save_now(cx));
+                let left_apart = current.as_ref().is_some_and(|id| self.is_apart(id));
+                left.update(cx, |left, cx| {
+                    left.save_now(cx);
+                    if !left_apart {
+                        left.park();
+                    }
+                });
             }
             if prefs_dirty {
                 self.save_prefs(cx);
@@ -2396,11 +2402,19 @@ impl WorkspaceState {
             return;
         }
         if current.as_ref() != Some(&api.id) {
-            // Leaving a tab saves what its editor still waits to.
+            // Leaving a tab saves pending edits and parks cached bodies when
+            // not open in an apart window.
             if let Some(left) = &self.api {
-                left.update(cx, |left, cx| left.save_now(cx));
+                let left_apart = current.as_ref().is_some_and(|id| self.is_apart(id));
+                left.update(cx, |left, cx| {
+                    left.save_now(cx);
+                    if !left_apart {
+                        left.park();
+                    }
+                });
             }
             let state = self.ensure_kept(&api, cx);
+            state.update(cx, |state, cx| state.unpark(cx));
             self.api = Some(state);
         }
     }
@@ -2593,6 +2607,9 @@ impl WorkspaceState {
             self.ensure_kept(&api, cx);
         }
         self.apart.insert(id.clone());
+        if let Some(kept) = self.kept.get(id).cloned() {
+            kept.update(cx, |state, cx| state.unpark(cx));
+        }
         cx.emit(WorkspaceEvent::Parted(id.clone()));
         cx.notify();
     }
@@ -2600,6 +2617,11 @@ impl WorkspaceState {
     /// F7: `id`'s window closed: its tab is edited here again.
     pub fn join(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         if self.apart.remove(id) {
+            if self.opened() != Some(id)
+                && let Some(kept) = self.kept.get(id).cloned()
+            {
+                kept.update(cx, |state, _| state.park());
+            }
             cx.notify();
         }
     }
@@ -3001,7 +3023,9 @@ impl WorkspaceState {
             }
             self.loaded.clear();
         }
-        let previous = self.data.clone();
+        let previous = std::mem::take(&mut self.data);
+        let mut previous_apis: HashMap<ItemId, ApiSetting> =
+            previous.apis.into_iter().map(|api| (api.id.clone(), api)).collect();
         let mut next = config.tree();
         let mut loaded = if forget { HashMap::new() } else { self.loaded.clone() };
         let mut refetch = Vec::new();
@@ -3012,15 +3036,15 @@ impl WorkspaceState {
             }
             if let Some(stamp) = loaded.get(&api.id).copied()
                 && stamp == api.updated_at
-                && let Some(old) = previous.apis.iter().find(|old| old.id == api.id)
+                && let Some(mut old) = previous_apis.remove(&api.id)
             {
-                let name = api.name.clone();
+                let name = std::mem::take(&mut api.name);
                 let method = api.request.method;
-                let uri = api.request.uri.clone();
-                *api = old.clone();
-                api.name = name;
-                api.request.method = method;
-                api.request.uri = uri;
+                let uri = std::mem::take(&mut api.request.uri);
+                old.name = name;
+                old.request.method = method;
+                old.request.uri = uri;
+                *api = old;
                 continue;
             }
             loaded.remove(&api.id);

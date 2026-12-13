@@ -783,7 +783,11 @@ pub(crate) async fn read_body(
     mut body: Incoming,
     limit: usize,
 ) -> Result<(Vec<u8>, bool, Vec<(String, String)>), hyper::Error> {
-    let mut raw = Vec::new();
+    let hint = usize::try_from(hyper::body::Body::size_hint(&body).lower())
+        .unwrap_or(0)
+        .min(limit)
+        .min(8 * 1024 * 1024);
+    let mut raw = Vec::with_capacity(hint);
     let mut trailers = Vec::new();
     while let Some(frame) = body.frame().await {
         let frame = match frame?.into_data() {
@@ -919,7 +923,12 @@ fn decode(coding: &str, raw: &[u8], cut: bool, limit: usize) -> Option<(Vec<u8>,
         let room = (limit + 1).saturating_sub(out.len()) as u64;
         reader.take(room).read_to_end(out)
     };
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(
+        raw.len()
+            .saturating_mul(2)
+            .min(limit.saturating_add(1))
+            .min(2 * 1024 * 1024),
+    );
     let read = match coding {
         "gzip" | "x-gzip" => inflate(&mut flate2::read::MultiGzDecoder::new(raw), &mut out),
         "deflate" => inflate(&mut flate2::read::ZlibDecoder::new(raw), &mut out).or_else(|_| {

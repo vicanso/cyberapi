@@ -8,6 +8,8 @@
 //! desktop and the bridge speak the same ones. [`SqlStore::directory`] is the
 //! account's view of the accounts and teams themselves (§9.4).
 
+#![forbid(unsafe_code)]
+
 mod directory;
 mod git_mirror;
 mod leader;

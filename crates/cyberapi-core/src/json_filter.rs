@@ -24,7 +24,7 @@ pub fn filter(doc: &Value, path: &str) -> Result<Value, String> {
 pub fn omit(doc: &mut Value, path: &str) -> Result<(), String> {
     use jsonpath_rust::query::queryable::Queryable;
     let path = rooted(path);
-    doc.query(&path).map_err(|error| reason(&error.to_string()))?;
+    Value::Null.query(&path).map_err(|error| reason(&error.to_string()))?;
     doc.delete_by_path(&path).map_err(|error| reason(&error.to_string()))?;
     Ok(())
 }

@@ -1146,6 +1146,75 @@ impl ApiState {
         self.parsing_json = Some((parsing_id, task));
     }
 
+    /// Returns cached parsed JSON `Arc<Value>` for `response_id`, if ready.
+    pub fn cached_response_json(&self, response_id: &str) -> Option<Arc<serde_json::Value>> {
+        self.checked_json
+            .borrow()
+            .as_ref()
+            .filter(|(id, _)| id == response_id)
+            .and_then(|(_, json)| json.clone())
+    }
+
+    /// Stores a parsed JSON `Arc<Value>` for `response_id` so the panel,
+    /// tree view, and assertion evaluator share one parsed document.
+    pub fn store_parsed_json(&self, response_id: String, json: Option<Arc<serde_json::Value>>) {
+        let already = self
+            .checked_json
+            .borrow()
+            .as_ref()
+            .is_some_and(|(id, _)| id == &response_id);
+        if !already {
+            *self.checked_json.borrow_mut() = Some((response_id, json));
+        }
+    }
+
+    /// Drops heavy response bodies and parsed caches when this tab moves into
+    /// the background, retaining summaries and unpersisted live responses.
+    pub fn park(&mut self) {
+        if self.sending.is_some() || self.live.is_some() || self.socket.is_some() || self.call.is_some() {
+            return;
+        }
+        *self.checked_json.borrow_mut() = None;
+        self.parsing_json = None;
+        *self.graphql_errors.borrow_mut() = None;
+        *self.own_grpc.borrow_mut() = None;
+        *self.grpc_body.borrow_mut() = None;
+        for response in &mut self.responses {
+            if !self.partial.contains(&response.id) && response.kept() {
+                self.partial.insert(response.id.clone());
+                *response = Arc::new(response.summary_ref());
+            }
+        }
+    }
+
+    /// Restores the currently shown response body if it was parked while
+    /// this tab sat in the background, preserving editor request edits.
+    pub fn unpark(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.shown_response().map(|response| response.id.clone()) else {
+            return;
+        };
+        if !self.partial.contains(&id) || self.reading.is_some() {
+            return;
+        }
+        self.reading = Some(id.clone());
+        let call = self.whole_response(&id);
+        run_store(cx, call, |this, result, cx| {
+            let Some(reading_id) = this.reading.take() else {
+                return;
+            };
+            if let Ok(whole) = result
+                && whole.id == reading_id
+            {
+                if let Some(slot) = this.responses.iter_mut().find(|r| r.id == reading_id) {
+                    *slot = Arc::new(whole);
+                }
+                this.partial.remove(&reading_id);
+                this.prewarm_shown_json(cx);
+                cx.notify();
+            }
+        });
+    }
+
     /// D5: the API's own variables.
     pub fn set_variables(&mut self, variables: Vec<KvParam>, cx: &mut Context<Self>) {
         let variables = kept(variables);
@@ -1322,6 +1391,7 @@ impl ApiState {
                     iteration: 0,
                     iteration_count: 1,
                 },
+                raw_variables: None,
             },
         );
         let task = cx.spawn(async move |this, cx| {

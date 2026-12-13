@@ -478,6 +478,36 @@ impl Scoped {
         })
     }
 
+    async fn tree_skeleton(&self, conn: &mut AnyConnection, collection: &CollectionId) -> Result<TreeData, StoreError> {
+        let id = collection.as_str().to_string();
+        let folders: Vec<Folder> = sqlx::query(self.dialect.sql(sql::FOLDERS_OF))
+            .bind(id.clone())
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(rows::folder)
+            .collect::<Result<_, _>>()?;
+        let api_ids: Vec<ItemId> = sqlx::query(self.dialect.sql(sql::API_IDS_OF))
+            .bind(id.clone())
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|row| Ok(ItemId::new(rows::text(row, 0)?)))
+            .collect::<Result<_, StoreError>>()?;
+        let top_order = match sqlx::query(self.dialect.sql(sql::TOP_ORDER_OF))
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+        {
+            Some(row) => serde_json::from_str(&rows::text(&row, 0)?).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Ok(TreeData::from_skeleton(folders, api_ids, top_order))
+    }
+
     async fn api_heads(&self, conn: &mut AnyConnection, collection: &CollectionId) -> Result<Vec<ApiHead>, StoreError> {
         sqlx::query(self.dialect.pick(&sql::API_HEADS))
             .bind(collection.as_str().to_string())
@@ -697,7 +727,7 @@ impl Scoped {
         self.lock(&mut tx, &collection).await?;
         let id = ItemId::new(new_id());
         let change = self
-            .tree_data(&mut tx, &collection)
+            .tree_skeleton(&mut tx, &collection)
             .await?
             .plan_insert(&id, parent.as_ref())?;
         let item = insert(&mut tx, id).await?;
@@ -1081,7 +1111,7 @@ impl TreeStore for Scoped {
             let mut tx = this.pool.begin().await.map_err(db)?;
             this.require(&mut tx, &collection, CollectionRole::Editor).await?;
             this.lock(&mut tx, &collection).await?;
-            let change = this.tree_data(&mut tx, &collection).await?.plan_move(&item, &to)?;
+            let change = this.tree_skeleton(&mut tx, &collection).await?.plan_move(&item, &to)?;
             this.write_change(&mut tx, &collection, &change).await?;
             this.touch(&mut tx, &collection).await?;
             tx.commit().await.map_err(db)?;
@@ -1101,7 +1131,7 @@ impl TreeStore for Scoped {
             this.lock(&mut tx, &collection).await?;
             let assigned = assign_ids(&items, &mut || ItemId::new(new_id()));
             let change = this
-                .tree_data(&mut tx, &collection)
+                .tree_skeleton(&mut tx, &collection)
                 .await?
                 .plan_import(&assigned.top, parent.as_ref())?;
             let at = now();
@@ -1165,7 +1195,7 @@ impl TreeStore for Scoped {
             let mut tx = this.pool.begin().await.map_err(db)?;
             this.require(&mut tx, &collection, CollectionRole::Editor).await?;
             this.lock(&mut tx, &collection).await?;
-            let removal = this.tree_data(&mut tx, &collection).await?.plan_remove(&item)?;
+            let removal = this.tree_skeleton(&mut tx, &collection).await?.plan_remove(&item)?;
             for (statement, ids) in [(sql::FOLDER_DELETE, &removal.folders), (sql::API_DELETE, &removal.apis)] {
                 for id in ids {
                     sqlx::query(this.dialect.sql(statement))
@@ -1831,6 +1861,16 @@ fn response(row: &AnyRow) -> Result<HttpResponse, StoreError> {
     serde_json::from_str(&rows::text(row, 0)?).map_err(db)
 }
 
+/// Reads a response summary without decoding base64 body bytes: prefers the
+/// precomputed `summary` column and falls back to [`HttpResponse::summary_from_json`]
+/// on `doc` for pre-migration rows.
+fn response_summary(row: &AnyRow) -> Result<HttpResponse, StoreError> {
+    if let Some(summary) = row.try_get::<Option<String>, _>(0).map_err(db)? {
+        return serde_json::from_str(&summary).map_err(db);
+    }
+    HttpResponse::summary_from_json(&rows::text(row, 1)?).map_err(db)
+}
+
 impl HistoryStore for Scoped {
     fn add(&self, response: HttpResponse, keep: usize) -> StoreFuture<HttpResponse> {
         self.run(move |this| async move {
@@ -1848,6 +1888,7 @@ impl HistoryStore for Scoped {
                 .bind(collection.clone())
                 .bind(api.clone())
                 .bind(serde_json::to_string(&kept).map_err(db)?)
+                .bind(serde_json::to_string(&kept.summary_ref()).map_err(db)?)
                 .bind(kept.created_at.to_rfc3339())
                 .execute(&mut *tx)
                 .await
@@ -1881,6 +1922,23 @@ impl HistoryStore for Scoped {
             let mut conn = this.pool.acquire().await.map_err(db)?;
             this.require_api(&mut conn, &collection, &api).await?;
             this.responses(&mut conn, sql::RESPONSES_OF, &collection, &api).await
+        })
+    }
+
+    fn summaries(&self, collection: CollectionId, api: ItemId) -> StoreFuture<Vec<HttpResponse>> {
+        self.run(|this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
+            this.require_api(&mut conn, &collection, &api).await?;
+            sqlx::query(this.dialect.sql(sql::RESPONSE_SUMMARIES_OF))
+                .bind(this.account())
+                .bind(collection.as_str().to_string())
+                .bind(api.as_str().to_string())
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db)?
+                .iter()
+                .map(response_summary)
+                .collect()
         })
     }
 
@@ -1919,7 +1977,7 @@ impl HistoryStore for Scoped {
                 .await
                 .map_err(db)?
                 .iter()
-                .map(|row| response(row).map(HttpResponse::summary))
+                .map(response_summary)
                 .collect()
         })
     }

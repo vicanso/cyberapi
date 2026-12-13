@@ -319,6 +319,30 @@ impl State {
         }
     }
 
+    fn tree_skeleton(&self, id: &CollectionId) -> TreeData {
+        let folders = self
+            .folders
+            .iter()
+            .filter(|folder| &folder.collection == id)
+            .map(|folder| Folder {
+                id: folder.id.clone(),
+                collection: folder.collection.clone(),
+                name: folder.name.clone(),
+                children: folder.children.clone(),
+                settings: Default::default(),
+                created_at: folder.created_at,
+                updated_at: folder.updated_at,
+            })
+            .collect();
+        let api_ids = self
+            .apis
+            .iter()
+            .filter(|api| &api.collection == id)
+            .map(|api| api.id.clone());
+        let top_order = self.top_orders.get(id).cloned().unwrap_or_default();
+        TreeData::from_skeleton(folders, api_ids, top_order)
+    }
+
     /// A project's named environments, in its order.
     fn environments_of(&self, collection: &CollectionId) -> Vec<Environment> {
         self.environments
@@ -359,7 +383,7 @@ impl State {
         item: &ItemId,
     ) -> Result<TreeChange, StoreError> {
         self.collection(collection)?;
-        Ok(self.tree_data(collection).plan_insert(item, parent)?)
+        Ok(self.tree_skeleton(collection).plan_insert(item, parent)?)
     }
 }
 
@@ -573,7 +597,7 @@ impl TreeStore for MemoryStore {
     fn move_item(&self, collection: CollectionId, item: ItemId, to: Placement) -> StoreFuture<TreeChange> {
         self.run(move |state, now| {
             state.collection(&collection)?;
-            let change = state.tree_data(&collection).plan_move(&item, &to)?;
+            let change = state.tree_skeleton(&collection).plan_move(&item, &to)?;
             state.apply(&collection, &change);
             state.touch(&collection, now)?;
             Ok(change)
@@ -590,7 +614,7 @@ impl TreeStore for MemoryStore {
             state.collection(&collection)?;
             let assigned = assign_ids(&items, &mut || ItemId::new(new_id()));
             let change = state
-                .tree_data(&collection)
+                .tree_skeleton(&collection)
                 .plan_import(&assigned.top, parent.as_ref())?;
             let folders: Vec<Folder> = assigned
                 .folders
@@ -629,7 +653,7 @@ impl TreeStore for MemoryStore {
     fn delete(&self, collection: CollectionId, item: ItemId) -> StoreFuture<Removal> {
         self.run(move |state, now| {
             state.collection(&collection)?;
-            let removal = state.tree_data(&collection).plan_remove(&item)?;
+            let removal = state.tree_skeleton(&collection).plan_remove(&item)?;
             state
                 .folders
                 .retain(|folder| folder.collection != collection || !removal.folders.contains(&folder.id));
@@ -965,6 +989,35 @@ impl HistoryStore for MemoryStore {
         })
     }
 
+    fn summaries(&self, collection: CollectionId, api: ItemId) -> StoreFuture<Vec<HttpResponse>> {
+        self.run(move |state, _| {
+            state.require_api(&collection, &api)?;
+            Ok(state
+                .responses
+                .iter()
+                .rev()
+                .filter(|response| response.collection == collection && response.api == api)
+                .map(HttpResponse::summary_ref)
+                .collect())
+        })
+    }
+
+    fn get(&self, collection: CollectionId, api: ItemId, id: String) -> StoreFuture<HttpResponse> {
+        self.run(move |state, _| {
+            state.require_api(&collection, &api)?;
+            state
+                .responses
+                .iter()
+                .rev()
+                .find(|response| response.collection == collection && response.api == api && response.id == id)
+                .cloned()
+                .ok_or(StoreError::NotFound {
+                    what: Entity::Response,
+                    id,
+                })
+        })
+    }
+
     fn recent(&self, collection: CollectionId, limit: usize) -> StoreFuture<Vec<HttpResponse>> {
         self.run(move |state, _| {
             state.collection(&collection)?;
@@ -974,8 +1027,7 @@ impl HistoryStore for MemoryStore {
                 .rev()
                 .filter(|response| response.collection == collection)
                 .take(limit)
-                .cloned()
-                .map(HttpResponse::summary)
+                .map(HttpResponse::summary_ref)
                 .collect())
         })
     }

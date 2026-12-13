@@ -3,6 +3,8 @@
 //! data in and plain data out, so it is the same on the desktop, in the
 //! browser and on the bridge, and it is tested without any of them.
 
+#![forbid(unsafe_code)]
+
 pub mod access;
 pub mod ai_actions;
 pub mod ai_stream;
@@ -34,6 +36,7 @@ mod id;
 pub mod import;
 pub mod inherit;
 pub mod json_filter;
+mod json_pretty;
 pub mod json_view;
 pub mod jwt_bearer;
 pub mod load;
@@ -50,8 +53,10 @@ pub mod prefs;
 pub mod proxy;
 pub mod redirect;
 pub mod response;
+mod response_summary;
 pub mod run;
 pub mod run_record;
+mod schema_cache;
 pub mod schema_docs;
 pub mod script;
 pub mod search;

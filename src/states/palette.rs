@@ -25,6 +25,8 @@ pub struct FoundApi {
     pub path: String,
     /// Its folders' names, `/` between.
     pub folders: String,
+    search_own: String,
+    search_with_project: String,
 }
 
 impl FoundApi {
@@ -37,20 +39,13 @@ impl FoundApi {
             return true;
         }
         let text = if with_project {
-            format!(
-                "{} {} {} {} {}",
-                self.collection.name,
-                self.folders,
-                self.name,
-                self.method.as_str(),
-                self.path
-            )
+            &self.search_with_project
         } else {
-            format!("{} {} {} {}", self.folders, self.name, self.method.as_str(), self.path)
+            &self.search_own
         };
-        matches_text_or_pinyin(&text, query)
+        matches_text_or_pinyin(text, query)
             || (query.contains(char::is_whitespace)
-                && query.split_whitespace().all(|part| matches_text_or_pinyin(&text, part)))
+                && query.split_whitespace().all(|part| matches_text_or_pinyin(text, part)))
     }
 }
 
@@ -93,13 +88,18 @@ pub fn found_in(collection: &Collection, data: &TreeData) -> Vec<FoundApi> {
             }
             folders.reverse();
             let (_, path) = split_env_prefix(&api.request.uri);
+            let folders_str = folders.join("/");
+            let search_own = format!("{folders_str} {} {} {path}", api.name, api.request.method.as_str());
+            let search_with_project = format!("{} {search_own}", collection.name);
             Some(FoundApi {
                 collection: collection.clone(),
                 api: id,
                 name: api.name.clone(),
                 method: api.request.method,
                 path: path.to_string(),
-                folders: folders.join("/"),
+                folders: folders_str,
+                search_own,
+                search_with_project,
             })
         })
         .collect()
