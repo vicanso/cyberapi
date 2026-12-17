@@ -3949,11 +3949,43 @@ impl WorkspaceState {
         }
     }
 
+    /// Whether this workspace edits a server project working copy (`cyberapi-bridge`).
+    pub fn is_server_project(&self) -> bool {
+        self.copy.is_some()
+    }
+
+    /// Queries bridge-recorded server source sync statuses for this project.
+    pub fn fetch_server_source_statuses(&self, cx: &App) -> Task<Vec<cyberapi_store_bridge::SourceSyncStatus>> {
+        if !self.is_server_project() {
+            return Task::ready(Vec::new());
+        }
+        let Some(transport) = cx.try_global::<AppStore>().and_then(|store| store.bridge_transport(cx)) else {
+            return Task::ready(Vec::new());
+        };
+        let collection = self.collection.id.clone();
+        cx.background_spawn(async move {
+            cyberapi_store_bridge::fetch_source_sync_status(&*transport, collection)
+                .await
+                .unwrap_or_default()
+        })
+    }
+
     /// B7 / B9: keeps `url` as the project's source address without importing
     /// yet, preserving the target folder when one is still in the project.
     pub fn set_source_url(&mut self, url: String, cx: &mut Context<Self>) {
         let folder = self.source_folder();
-        let next = Some(ImportSource { url, folder });
+        let auto_sync_minutes = self
+            .data
+            .settings
+            .source
+            .as_ref()
+            .filter(|kept| kept.url.trim() == url.trim())
+            .and_then(|kept| kept.auto_sync_minutes);
+        let next = Some(ImportSource {
+            url,
+            folder,
+            auto_sync_minutes,
+        });
         if self.data.settings.source != next {
             let settings = ProjectSettings {
                 source: next,
@@ -3976,6 +4008,7 @@ impl WorkspaceState {
         }
         let settings = FolderSettings {
             source,
+            source_auto_sync_minutes: None,
             ..found.settings.clone()
         };
         self.set_folder_settings(folder, settings, cx);
@@ -4078,6 +4111,94 @@ impl WorkspaceState {
         cx.notify();
     }
 
+    /// Effective periodic auto-sync state `(enabled, interval_minutes)` for
+    /// `folder` (`None` = project source) and `url`. Server projects read from
+    /// project/folder settings; pure-local projects read from `WorkspacePrefs`.
+    pub fn source_auto_sync(&self, folder: Option<&ItemId>, url: &str) -> (bool, u32) {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return (false, DEFAULT_SOURCE_SYNC_MINUTES);
+        }
+        if self.is_server_project() {
+            let mins = match folder {
+                Some(folder_id) => self
+                    .folder(folder_id)
+                    .filter(|f| f.settings.source.as_deref().map(str::trim) == Some(trimmed))
+                    .and_then(|f| f.settings.source_auto_sync_minutes),
+                None => self
+                    .source()
+                    .filter(|s| s.url.trim() == trimmed)
+                    .and_then(|s| s.auto_sync_minutes),
+            };
+            return (
+                mins.is_some(),
+                mins.map(clamp_source_sync_minutes)
+                    .unwrap_or(DEFAULT_SOURCE_SYNC_MINUTES),
+            );
+        }
+        (self.auto_syncs_source(trimmed), self.source_sync_interval(trimmed))
+    }
+
+    /// Configures periodic auto-sync for a project or folder source: server
+    /// projects persist `auto_sync_minutes` / `source_auto_sync_minutes` in
+    /// project/folder settings for `cyberapi-bridge`, while pure-local projects
+    /// continue using device `WorkspacePrefs`.
+    pub fn set_source_auto_sync(
+        &mut self,
+        folder: Option<ItemId>,
+        url: String,
+        enabled: bool,
+        interval_minutes: u32,
+        after_manual_sync: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self.is_server_project() {
+            if after_manual_sync {
+                self.set_auto_sync_source_after_sync(trimmed, enabled, interval_minutes, cx);
+            } else {
+                self.set_auto_sync_source(trimmed, enabled, interval_minutes, cx);
+            }
+            return;
+        }
+        if enabled && self.auto_fetches_source(&trimmed) {
+            self.set_auto_fetch_source(trimmed.clone(), false, cx);
+        }
+        let mins = enabled.then_some(clamp_source_sync_minutes(interval_minutes));
+        match folder {
+            Some(folder_id) => {
+                let Some(found) = self.folder(&folder_id).cloned() else {
+                    return;
+                };
+                if found.settings.source.as_deref().map(str::trim) == Some(trimmed.as_str())
+                    && found.settings.source_auto_sync_minutes != mins
+                {
+                    let settings = FolderSettings {
+                        source_auto_sync_minutes: mins,
+                        ..found.settings
+                    };
+                    self.set_folder_settings(folder_id, settings, cx);
+                }
+            }
+            None => {
+                if let Some(mut src) = self.source().cloned()
+                    && src.url.trim() == trimmed
+                    && src.auto_sync_minutes != mins
+                {
+                    src.auto_sync_minutes = mins;
+                    let settings = ProjectSettings {
+                        source: Some(src),
+                        ..self.data.settings.clone()
+                    };
+                    self.set_project_settings(settings, cx);
+                }
+            }
+        }
+    }
+
     /// B10: whether this reader opted in to periodically auto-sync `url` into
     /// the project or folder on this device.
     pub fn auto_syncs_source(&self, url: &str) -> bool {
@@ -4157,17 +4278,19 @@ impl WorkspaceState {
     }
 
     fn active_opted_in_sources(&self) -> Vec<String> {
+        let has_local_sync = !self.is_server_project() && !self.prefs.auto_sync_sources.is_empty();
         if self.load != Load::Loaded
             || !self.prefs_read
-            || (self.prefs.auto_fetch_sources.is_empty() && self.prefs.auto_sync_sources.is_empty())
+            || (self.prefs.auto_fetch_sources.is_empty() && !has_local_sync)
         {
             return Vec::new();
         }
         let mut urls = Vec::new();
         let mut consider = |url: &str| {
             let url = url.trim();
+            let wants_local_sync = !self.is_server_project() && self.auto_syncs_source(url);
             if !url.is_empty()
-                && (self.auto_fetches_source(url) || self.auto_syncs_source(url))
+                && (self.auto_fetches_source(url) || wants_local_sync)
                 && !urls.iter().any(|seen| seen == url)
             {
                 urls.push(url.to_string());
@@ -4185,7 +4308,8 @@ impl WorkspaceState {
     }
 
     fn ensure_source_poll(&mut self, cx: &mut Context<Self>) {
-        if self.prefs.auto_fetch_sources.is_empty() && self.prefs.auto_sync_sources.is_empty() {
+        let has_local_sync = !self.is_server_project() && !self.prefs.auto_sync_sources.is_empty();
+        if self.prefs.auto_fetch_sources.is_empty() && !has_local_sync {
             self._source_poll = None;
             self.source_poll_elapsed.clear();
             return;
@@ -4216,7 +4340,7 @@ impl WorkspaceState {
         }
         let mut due = Vec::new();
         for url in active {
-            let interval = if self.auto_syncs_source(&url) {
+            let interval = if !self.is_server_project() && self.auto_syncs_source(&url) {
                 self.source_sync_interval(&url)
             } else {
                 DEFAULT_SOURCE_SYNC_MINUTES
@@ -4265,7 +4389,10 @@ impl WorkspaceState {
                         cx.background_spawn(async move { cyberapi_core::import::parse(&text).ok() })
                             .await
                     }
-                    Err(_) => None,
+                    Err(why) => {
+                        tracing::warn!(%url, %why, "background source fetch failed");
+                        None
+                    }
                 };
                 let _ = this.update(cx, |this, cx| {
                     this.fetching_sources.remove(&url);
@@ -4274,7 +4401,7 @@ impl WorkspaceState {
                     }
                     if let Some(bundle) = parsed {
                         this.cache_source(url.clone(), bundle, cx);
-                        if this.editable() && this.auto_syncs_source(&url) {
+                        if !this.is_server_project() && this.editable() && this.auto_syncs_source(&url) {
                             run_serial(cx, &this.gate, Box::pin(async { Ok(()) }), move |this, _, cx| {
                                 this.auto_sync_cached_source(&url, cx);
                             });
@@ -4503,13 +4630,19 @@ impl WorkspaceState {
         if let Some(mut source) = source {
             // Q-3: the same address imported again from elsewhere — the
             // project menu's import is into the top level — keeps the
-            // folder it went into, while there is one.
+            // folder it went into, while there is one, and keeps any
+            // scheduled server auto-sync interval.
             if let Some(kept) = &settings.source
                 && kept.url == source.url
-                && let Some(folder) = &kept.folder
-                && self.data.folders.iter().any(|found| &found.id == folder)
             {
-                source.folder = Some(folder.clone());
+                if let Some(folder) = &kept.folder
+                    && self.data.folders.iter().any(|found| &found.id == folder)
+                {
+                    source.folder = Some(folder.clone());
+                }
+                if source.auto_sync_minutes.is_none() {
+                    source.auto_sync_minutes = kept.auto_sync_minutes;
+                }
             }
             settings.source = Some(source);
         }
@@ -5383,6 +5516,7 @@ fn source_of(url: Option<String>, parent: &Option<ItemId>) -> Option<ImportSourc
     url.map(|url| ImportSource {
         url,
         folder: parent.clone(),
+        auto_sync_minutes: None,
     })
 }
 
@@ -6042,6 +6176,7 @@ mod tests {
             Some(ImportSource {
                 url: url.clone(),
                 folder: Some(spec.clone()),
+                auto_sync_minutes: None,
             }),
             "kept, with the folder it went into"
         );
@@ -6099,6 +6234,7 @@ mod tests {
             Some(ImportSource {
                 url: "https://api.test/v2.json".into(),
                 folder: None,
+                auto_sync_minutes: None,
             })
         );
 
@@ -6401,6 +6537,7 @@ mod tests {
                     source: Some(ImportSource {
                         url: "https://api.test/openapi.json".into(),
                         folder: None,
+                        auto_sync_minutes: None,
                     }),
                     ..Default::default()
                 },
@@ -6639,6 +6776,7 @@ mod tests {
                     source: Some(ImportSource {
                         url: "https://api.test/openapi.json".into(),
                         folder: Some(sub_folder.clone()),
+                        auto_sync_minutes: None,
                     }),
                     ..state.project_settings().clone()
                 },

@@ -545,6 +545,33 @@ pub const MONITOR_FINISH_RUN: &str = "UPDATE monitors \
     WHERE id = $6";
 pub const MONITOR_RELEASE_CLAIM: &str = "UPDATE monitors SET running_until_unix = NULL WHERE id = $1";
 
+// ---- server-side scheduled source sync ------------------------------------------
+
+pub const PROJECT_SETTINGS_ALL: &str = "SELECT collection, settings FROM project_settings";
+pub const FOLDER_SETTINGS_ALL: &str = "SELECT folder, collection, settings FROM folder_settings";
+pub const SOURCE_SYNC_STATE_ALL: &str = "SELECT collection, scope, url, last_attempt_unix, last_success_unix, \
+    next_run_unix, last_status, last_error, added_count, updated_count FROM source_sync_state";
+pub const SOURCE_SYNC_STATE_OF: &str = "SELECT collection, scope, url, last_attempt_unix, last_success_unix, \
+    next_run_unix, last_status, last_error, added_count, updated_count FROM source_sync_state \
+    WHERE collection = $1 ORDER BY scope";
+pub const SOURCE_SYNC_STATE_UPSERT: Pair = Pair {
+    pg: "INSERT INTO source_sync_state (collection, scope, url, last_attempt_unix, last_success_unix, \
+         next_run_unix, last_status, last_error, added_count, updated_count) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         ON CONFLICT (collection, scope) DO UPDATE SET url = EXCLUDED.url, \
+         last_attempt_unix = EXCLUDED.last_attempt_unix, last_success_unix = EXCLUDED.last_success_unix, \
+         next_run_unix = EXCLUDED.next_run_unix, last_status = EXCLUDED.last_status, \
+         last_error = EXCLUDED.last_error, added_count = EXCLUDED.added_count, updated_count = EXCLUDED.updated_count",
+    my: "INSERT INTO source_sync_state (collection, scope, url, last_attempt_unix, last_success_unix, \
+         next_run_unix, last_status, last_error, added_count, updated_count) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new \
+         ON DUPLICATE KEY UPDATE url = new.url, last_attempt_unix = new.last_attempt_unix, \
+         last_success_unix = new.last_success_unix, next_run_unix = new.next_run_unix, \
+         last_status = new.last_status, last_error = new.last_error, \
+         added_count = new.added_count, updated_count = new.updated_count",
+};
+pub const SOURCE_SYNC_STATE_DELETE: &str = "DELETE FROM source_sync_state WHERE collection = $1 AND scope = $2";
+
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
@@ -734,6 +761,11 @@ mod tests {
         MONITOR_COLLECTION_META,
         MONITOR_FINISH_RUN,
         MONITOR_RELEASE_CLAIM,
+        PROJECT_SETTINGS_ALL,
+        FOLDER_SETTINGS_ALL,
+        SOURCE_SYNC_STATE_ALL,
+        SOURCE_SYNC_STATE_OF,
+        SOURCE_SYNC_STATE_DELETE,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {
@@ -773,6 +805,7 @@ mod tests {
             LEADER_TRY_LOCK,
             LEADER_UNLOCK,
             GIT_MIRROR_PROJECT_UPSERT,
+            SOURCE_SYNC_STATE_UPSERT,
         ] {
             assert_eq!(placeholders(pair.pg).len(), pair.my.matches('?').count(), "{}", pair.pg);
         }

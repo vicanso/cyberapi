@@ -482,6 +482,7 @@ fn convert_folder(
         description: text(node, "description").trim().to_string(),
         variables: Vec::new(),
         source: None,
+        source_auto_sync_minutes: None,
         pre_request_script: folder_pre,
         post_response_script: folder_post,
         shared_script: String::new(),

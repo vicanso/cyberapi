@@ -655,7 +655,14 @@ impl DashboardView {
                                     .when_some(
                                         self.state.read(cx).source_info(&collection.id),
                                         |this, (url, auto_sync)| {
+                                            let is_server = self.state.read(cx).serves_docs(Some(&collection.id));
                                             let tip = match auto_sync {
+                                                Some(minutes) if is_server => t!(
+                                                    "dashboard.source_server_auto_sync",
+                                                    url = url,
+                                                    minutes = minutes
+                                                )
+                                                .to_string(),
                                                 Some(minutes) => {
                                                     t!("dashboard.source_auto_sync", url = url, minutes = minutes)
                                                         .to_string()
@@ -1339,7 +1346,10 @@ pub(crate) struct ProjectEditorView {
     source_touched: bool,
     setting_default_source: bool,
     existing_source: Option<ImportSource>,
+    initial_dir_source: Option<ImportSource>,
     existing_prefs: WorkspacePrefs,
+    source_loaded: bool,
+    server_statuses: Vec<cyberapi_store_bridge::SourceSyncStatus>,
     pub(crate) want_auto_sync: Option<bool>,
     pub(crate) want_sync_interval: Option<u32>,
     /// The project's stored flag, once read. A new project starts private.
@@ -1381,6 +1391,10 @@ impl ProjectEditorView {
                 .placeholder(t!("common.optional").to_string())
                 .default_value(default_description)
         });
+        let initial_dir_source = import.as_ref().and_then(|source| match source {
+            ProjectImportSource::Dir(config) => config.settings.source.clone(),
+            ProjectImportSource::Bundle(_) => None,
+        });
         let initial_source = import
             .as_ref()
             .and_then(|source| match source {
@@ -1421,6 +1435,7 @@ impl ProjectEditorView {
 
         if let Some(collection) = &existing {
             let fut = state.read(cx).load_project_source(&collection.id);
+            let status_task = state.read(cx).fetch_server_source_status(&collection.id, cx);
             cx.spawn_in(window, async move |this, cx| {
                 if let Ok((loaded_source, prefs, public_docs)) = cx.background_spawn(fut).await {
                     let _ = this.update_in(cx, |this, window, cx| {
@@ -1428,6 +1443,7 @@ impl ProjectEditorView {
                         this.existing_prefs = prefs;
                         this.existing_public_docs = public_docs;
                         this.public_loaded = true;
+                        this.source_loaded = true;
                         if !this.source_touched
                             && let Some(url) = loaded_source.map(|s| s.url)
                         {
@@ -1440,8 +1456,19 @@ impl ProjectEditorView {
                 }
             })
             .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                let statuses = status_task.await;
+                if !statuses.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.server_statuses = statuses;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
         }
 
+        let source_loaded = existing.is_none();
         let public_loaded = existing.is_none();
         Self {
             state,
@@ -1456,7 +1483,10 @@ impl ProjectEditorView {
             source_touched: false,
             setting_default_source: false,
             existing_source: None,
+            initial_dir_source,
             existing_prefs: WorkspacePrefs::default(),
+            source_loaded,
+            server_statuses: Vec::new(),
             want_auto_sync: None,
             want_sync_interval: None,
             existing_public_docs,
@@ -1477,16 +1507,28 @@ impl ProjectEditorView {
         state.serves_docs(None) || self.team.borrow().is_some()
     }
 
-    pub(crate) fn effective_sync(&self, url: &str) -> (bool, u32) {
+    pub(crate) fn effective_sync(&self, url: &str, is_server: bool) -> (bool, u32) {
         let trimmed = url.trim();
-        let saved_sync = !trimmed.is_empty() && self.existing_prefs.auto_sync_sources.contains_key(trimmed);
-        let saved_interval = self
-            .existing_prefs
-            .auto_sync_sources
-            .get(trimmed)
-            .copied()
-            .map(cyberapi_core::prefs::clamp_source_sync_minutes)
-            .unwrap_or(DEFAULT_SOURCE_SYNC_MINUTES);
+        let (saved_sync, saved_interval) = if is_server {
+            let source = self.existing_source.as_ref().or(self.initial_dir_source.as_ref());
+            let matched = source.filter(|s| !trimmed.is_empty() && s.url.trim() == trimmed);
+            let mins = matched.and_then(|s| s.auto_sync_minutes);
+            (
+                mins.is_some(),
+                mins.map(cyberapi_core::prefs::clamp_source_sync_minutes)
+                    .unwrap_or(DEFAULT_SOURCE_SYNC_MINUTES),
+            )
+        } else {
+            let saved_sync = !trimmed.is_empty() && self.existing_prefs.auto_sync_sources.contains_key(trimmed);
+            let saved_interval = self
+                .existing_prefs
+                .auto_sync_sources
+                .get(trimmed)
+                .copied()
+                .map(cyberapi_core::prefs::clamp_source_sync_minutes)
+                .unwrap_or(DEFAULT_SOURCE_SYNC_MINUTES);
+            (saved_sync, saved_interval)
+        };
         (
             self.want_auto_sync.unwrap_or(saved_sync),
             self.want_sync_interval.unwrap_or(saved_interval),
@@ -1501,6 +1543,27 @@ impl ProjectEditorView {
             return false;
         }
         let description_value = self.description.read(cx).value().trim().to_string();
+        let is_server = self.offers_public_docs(cx);
+        let source_ready = self.source_loaded
+            || self.source_touched
+            || self.want_auto_sync.is_some()
+            || self.want_sync_interval.is_some();
+        if let Some(collection) = &self.existing
+            && !source_ready
+        {
+            let id = collection.id.clone();
+            self.state.update(cx, |state, cx| {
+                state.update(
+                    id,
+                    CollectionEdit {
+                        name: name_value,
+                        description: description_value,
+                    },
+                    cx,
+                );
+            });
+            return true;
+        }
         let typed_source = self.source.read(cx).value().trim().to_string();
         let source_url = if typed_source.is_empty() {
             None
@@ -1516,9 +1579,9 @@ impl ProjectEditorView {
         };
         let (auto_sync, interval_minutes) = source_url
             .as_deref()
-            .map(|url| self.effective_sync(url))
+            .map(|url| self.effective_sync(url, is_server))
             .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
-        let public_docs = if self.offers_public_docs(cx) && (self.public_loaded || self.want_public_docs.is_some()) {
+        let public_docs = if is_server && (self.public_loaded || self.want_public_docs.is_some()) {
             Some(self.want_public_docs.unwrap_or(self.existing_public_docs))
         } else {
             None
@@ -1562,12 +1625,127 @@ impl ProjectEditorView {
         });
         true
     }
+
+    fn render_source_section(&self, is_server: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (warning, muted) = (cx.theme().warning, cx.theme().muted_foreground);
+        let editing = self.existing.is_some();
+        let source_pending = editing && !self.source_loaded;
+        let typed = self.source.read(cx).value().trim().to_string();
+        let valid_url = super::workspace::address(&typed);
+        let local = valid_url.is_some_and(cyberapi_core::import::local_address);
+        let (auto_sync, sync_interval) = valid_url
+            .map(|url| self.effective_sync(url, is_server))
+            .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
+        let sync_label = if is_server {
+            t!("source.server_auto_sync").to_string()
+        } else {
+            t!("source.auto_sync").to_string()
+        };
+        let status_el = if is_server && auto_sync {
+            let now = Timestamp::from_zoned(&jiff::ZonedDateTime::now());
+            self.server_statuses
+                .iter()
+                .find(|s| s.folder.is_none() && s.url.trim() == typed)
+                .and_then(|s| {
+                    crate::views::source_status::render_server_sync_status(
+                        "project-editor-server-sync-status".into(),
+                        s,
+                        now,
+                        cx,
+                    )
+                })
+        } else {
+            None
+        };
+        v_flex()
+            .gap_2()
+            .child(field(
+                t!("folder_settings.source_title").to_string(),
+                Input::new(&self.source).disabled(source_pending),
+                self.source_error.clone(),
+                cx,
+            ))
+            .when(source_pending, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t!("source.loading").to_string()),
+                )
+            })
+            .when(local, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(warning)
+                        .child(t!("source.local").to_string()),
+                )
+            })
+            .when(valid_url.is_some() && !source_pending, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(
+                            Checkbox::new("project-source-auto-sync")
+                                .checked(auto_sync)
+                                .label(sync_label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.want_auto_sync = Some(!auto_sync);
+                                    if this.want_sync_interval.is_none() {
+                                        this.want_sync_interval = Some(sync_interval);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .when(auto_sync, |col| {
+                            col.child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .pl_6()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(t!("source.sync_interval").to_string()),
+                                    )
+                                    .children(SOURCE_SYNC_INTERVALS.into_iter().map(|mins| {
+                                        let chosen = sync_interval == mins;
+                                        let label = t!("source.interval_minutes", minutes = mins).to_string();
+                                        Button::new(("project-source-interval", mins as usize))
+                                            .xsmall()
+                                            .when(chosen, |b| b.primary())
+                                            .when(!chosen, |b| b.outline())
+                                            .label(label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.want_auto_sync = Some(true);
+                                                this.want_sync_interval = Some(mins);
+                                                cx.notify();
+                                            }))
+                                    })),
+                            )
+                            .when(is_server, |col| {
+                                col.child(
+                                    div()
+                                        .pl_6()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(t!("source.server_auto_sync_hint").to_string()),
+                                )
+                            })
+                            .when_some(status_el, |col, el| col.child(div().pl_6().child(el)))
+                        }),
+                )
+            })
+            .into_any_element()
+    }
 }
 
 impl Render for ProjectEditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (warning, muted) = (cx.theme().warning, cx.theme().muted_foreground);
+        let muted = cx.theme().muted_foreground;
         let creating = self.existing.is_none();
+        let is_server = self.offers_public_docs(cx);
         let holds = self.import.as_ref().map(|import| {
             let (apis, folders) = match import {
                 ProjectImportSource::Bundle(bundle) => bundle.counts(),
@@ -1580,12 +1758,6 @@ impl Render for ProjectEditorView {
             )
             .to_string()
         });
-        let typed = self.source.read(cx).value().trim().to_string();
-        let valid_url = super::workspace::address(&typed);
-        let local = valid_url.is_some_and(cyberapi_core::import::local_address);
-        let (auto_sync, sync_interval) = valid_url
-            .map(|url| self.effective_sync(url))
-            .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
 
         v_flex()
             .gap_4()
@@ -1605,70 +1777,7 @@ impl Render for ProjectEditorView {
                 creating.then(|| team_field(&self.team, cx)).flatten(),
                 |this, team_el| this.child(team_el),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field(
-                        t!("folder_settings.source_title").to_string(),
-                        Input::new(&self.source),
-                        self.source_error.clone(),
-                        cx,
-                    ))
-                    .when(local, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(warning)
-                                .child(t!("source.local").to_string()),
-                        )
-                    })
-                    .when(valid_url.is_some(), |this| {
-                        this.child(
-                            v_flex()
-                                .gap_1p5()
-                                .child(
-                                    Checkbox::new("project-source-auto-sync")
-                                        .checked(auto_sync)
-                                        .label(t!("source.auto_sync").to_string())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.want_auto_sync = Some(!auto_sync);
-                                            if this.want_sync_interval.is_none() {
-                                                this.want_sync_interval = Some(sync_interval);
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .when(auto_sync, |col| {
-                                    col.child(
-                                        h_flex()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .pl_6()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(t!("source.sync_interval").to_string()),
-                                            )
-                                            .children(SOURCE_SYNC_INTERVALS.into_iter().map(|mins| {
-                                                let chosen = sync_interval == mins;
-                                                let label = t!("source.interval_minutes", minutes = mins).to_string();
-                                                Button::new(("project-source-interval", mins as usize))
-                                                    .xsmall()
-                                                    .when(chosen, |b| b.primary())
-                                                    .when(!chosen, |b| b.outline())
-                                                    .label(label)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.want_auto_sync = Some(true);
-                                                        this.want_sync_interval = Some(mins);
-                                                        cx.notify();
-                                                    }))
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
-            )
+            .child(self.render_source_section(is_server, cx))
             .when(self.offers_public_docs(cx), |this| {
                 let public_docs = self.want_public_docs.unwrap_or(self.existing_public_docs);
                 let editing = self.existing.is_some();
@@ -1716,5 +1825,167 @@ impl Render for ProjectEditorView {
             .when_some(holds, |this, holds| {
                 this.child(div().text_sm().text_color(muted).child(holds))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyberapi_core::model::{ImportSource, ProjectSettings};
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::component::Root;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use std::sync::Arc;
+
+    struct StaticSpecEngine(&'static [u8]);
+
+    impl HttpEngine for StaticSpecEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            let body = self.0.to_vec();
+            Box::pin(async move {
+                Ok(cyberapi_core::response::Exchange {
+                    status: 200,
+                    body,
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    struct ShowingEditor(Entity<ProjectEditorView>);
+
+    impl Render for ShowingEditor {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn early_submit_before_source_loaded_keeps_existing_source(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "Original".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create");
+        let existing_source = ImportSource {
+            url: "https://example.com/openapi.json".into(),
+            folder: None,
+            auto_sync_minutes: Some(15),
+        };
+        storage
+            .tree()
+            .set_project_settings(
+                collection.id.clone(),
+                ProjectSettings {
+                    source: Some(existing_source.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("set settings");
+
+        let engine: Arc<dyn HttpEngine> = Arc::new(StaticSpecEngine(br#"{"openapi":"3.0.3","paths":{}}"#));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::for_test(storage.clone(), engine, cx);
+        });
+        let state = cx.new(|cx| DashboardState::new(storage.clone(), None, None, cx));
+        cx.run_until_parked();
+
+        let mut view = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(800.), px(600.)), |window, cx| {
+                let editor =
+                    cx.new(|cx| ProjectEditorView::new(state.clone(), Some(collection.clone()), None, window, cx));
+                view = Some(editor.clone());
+                let showing = cx.new(|_| ShowingEditor(editor));
+                Root::new(showing, window, cx)
+            })
+            .into();
+        let editor = view.expect("built");
+
+        // Submit before `load_project_source` background task finishes.
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(!editor.source_loaded);
+                editor.name.update(cx, |input, cx| {
+                    input.set_value("Renamed", window, cx);
+                });
+                assert!(editor.submit(cx));
+            });
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+
+        let outline = storage.tree().outline(collection.id.clone()).await.expect("outline");
+        assert_eq!(outline.outline.settings.source, Some(existing_source));
+        let updated = storage.collections().get(collection.id).await.expect("get");
+        assert_eq!(updated.name, "Renamed");
+    }
+
+    #[gpui_kit::test]
+    async fn server_project_editor_submit_stores_auto_sync_in_import_source_not_prefs(cx: &mut TestAppContext) {
+        let server = MemoryStore::new().storage();
+        let engine: Arc<dyn HttpEngine> = Arc::new(StaticSpecEngine(br#"{"openapi":"3.0.3","paths":{}}"#));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::for_test(server.clone(), engine, cx);
+        });
+        let state = cx.new(|cx| DashboardState::new(server.clone(), Some("alice".into()), None, cx));
+        cx.run_until_parked();
+
+        let mut view = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(800.), px(600.)), |window, cx| {
+                let editor = cx.new(|cx| ProjectEditorView::new(state.clone(), None, None, window, cx));
+                view = Some(editor.clone());
+                let showing = cx.new(|_| ShowingEditor(editor));
+                Root::new(showing, window, cx)
+            })
+            .into();
+        let editor = view.expect("built");
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.name.update(cx, |input, cx| {
+                    input.set_value("Server API", window, cx);
+                });
+                editor.source.update(cx, |input, cx| {
+                    input.set_value("https://example.com/openapi.json", window, cx);
+                });
+                editor.want_auto_sync = Some(true);
+                editor.want_sync_interval = Some(15);
+                assert!(editor.submit(cx));
+            });
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+
+        let cols = state.read_with(cx, |s, _| s.collections().to_vec());
+        assert_eq!(cols.len(), 1);
+        let settings = server
+            .tree()
+            .outline(cols[0].id.clone())
+            .await
+            .expect("outline")
+            .outline
+            .settings;
+        assert_eq!(
+            settings.source,
+            Some(ImportSource {
+                url: "https://example.com/openapi.json".into(),
+                folder: None,
+                auto_sync_minutes: Some(15),
+            })
+        );
+        let prefs = server.prefs().workspace(cols[0].id.clone()).await.unwrap_or_default();
+        assert!(prefs.auto_sync_sources.is_empty());
     }
 }

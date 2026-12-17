@@ -384,8 +384,8 @@ mod tests {
 
     #[test]
     fn the_old_apps_jar_reads() {
-        let text = r#"{"raw_cookie":"T=abc; HttpOnly; Path=/; Max-Age=31536000","path":["/",true],"domain":{"HostOnly":"me.gf.com.cn"},"expires":{"AtUtc":"2027-08-10T08:21:30Z"}}
-{"raw_cookie":"S=1; Secure","path":["/a",false],"domain":{"Suffix":".gf.com.cn"},"expires":"SessionEnd"}
+        let text = r#"{"raw_cookie":"T=abc; HttpOnly; Path=/; Max-Age=31536000","path":["/",true],"domain":{"HostOnly":"me.example.com"},"expires":{"AtUtc":"2027-08-10T08:21:30Z"}}
+{"raw_cookie":"S=1; Secure","path":["/a",false],"domain":{"Suffix":".example.com"},"expires":"SessionEnd"}
 not json
 "#;
         assert_eq!(
@@ -394,7 +394,7 @@ not json
                 Cookie {
                     name: "T".into(),
                     value: "abc".into(),
-                    domain: "me.gf.com.cn".into(),
+                    domain: "me.example.com".into(),
                     path: "/".into(),
                     expires: Some(Timestamp::parse_lenient("2027-08-10T08:21:30Z")),
                     secure: false,
@@ -404,7 +404,7 @@ not json
                 Cookie {
                     name: "S".into(),
                     value: "1".into(),
-                    domain: "gf.com.cn".into(),
+                    domain: "example.com".into(),
                     path: "/a".into(),
                     expires: None,
                     secure: true,

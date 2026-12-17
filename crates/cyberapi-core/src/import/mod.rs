@@ -891,7 +891,7 @@ mod tests {
         assert_eq!(request_from_curl("https://a.test/curl"), None);
         assert_eq!(request_from_curl("curly.test/a"), None);
         assert_eq!(request_from_curl("curl -v"), None);
-        assert_eq!(request_from_curl("网厅"), None);
+        assert_eq!(request_from_curl("示例"), None);
         let bundle = curl_command("curl 'https://a.test/v1/users/login' -d 'a=1'").expect("a command");
         assert!(matches!(&bundle.items[..], [ImportItem::Api { name, .. }] if name == "login"));
         assert!(bundle.environment.is_empty());

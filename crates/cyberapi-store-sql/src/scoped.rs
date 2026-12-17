@@ -128,7 +128,7 @@ pub(crate) async fn published_docs(
 
 /// A `settings` column (#66); one that cannot be read is none, as an
 /// unreadable request is an empty one.
-fn settings_of<T: DeserializeOwned + Default>(text: &str) -> T {
+pub(crate) fn settings_of<T: DeserializeOwned + Default>(text: &str) -> T {
     serde_json::from_str(text).unwrap_or_default()
 }
 
@@ -355,6 +355,7 @@ impl Scoped {
         &self,
         conn: &mut AnyConnection,
         current: &Collection,
+        fallback_actor: Option<&str>,
     ) -> Result<(ProjectConfig, Option<String>, String), StoreError> {
         let collection = &current.id;
         let config = self
@@ -376,7 +377,10 @@ impl Scoped {
                 };
                 (name, actor)
             }
-            None => (String::new(), String::new()),
+            None => {
+                let fallback = fallback_actor.unwrap_or_default();
+                (fallback.to_string(), fallback.to_string())
+            }
         };
         if config.is_empty() {
             return Ok((config, None, actor));
@@ -1092,6 +1096,11 @@ impl TreeStore for Scoped {
             let found = rows::folder(&row)?;
             this.touch(&mut tx, &collection).await?;
             tx.commit().await.map_err(db)?;
+            if settings.source.as_deref().is_some_and(|u| !u.trim().is_empty())
+                && settings.source_auto_sync_minutes.is_some()
+            {
+                this.store.wake_source_sync();
+            }
             Ok(Folder { settings, ..found })
         })
     }
@@ -1102,7 +1111,15 @@ impl TreeStore for Scoped {
             this.require(&mut tx, &collection, CollectionRole::Editor).await?;
             this.write_project_settings(&mut tx, &collection, &settings).await?;
             this.touch(&mut tx, &collection).await?;
-            tx.commit().await.map_err(db)
+            tx.commit().await.map_err(db)?;
+            if settings
+                .source
+                .as_ref()
+                .is_some_and(|s| !s.url.trim().is_empty() && s.auto_sync_minutes.is_some())
+            {
+                this.store.wake_source_sync();
+            }
+            Ok(())
         })
     }
 
@@ -1264,9 +1281,35 @@ impl TreeStore for Scoped {
     }
 
     fn replace(&self, collection: CollectionId, config: ProjectConfig, base: Option<u64>) -> StoreFuture<u64> {
+        self.replace_inner(collection, config, base, Some(CollectionRole::Editor), None)
+    }
+}
+
+impl Scoped {
+    pub(crate) fn replace_as_system(
+        &self,
+        collection: CollectionId,
+        config: ProjectConfig,
+        base: u64,
+        actor: &'static str,
+    ) -> StoreFuture<u64> {
+        self.replace_inner(collection, config, Some(base), None, Some(actor))
+    }
+
+    fn replace_inner(
+        &self,
+        collection: CollectionId,
+        config: ProjectConfig,
+        base: Option<u64>,
+        required_role: Option<CollectionRole>,
+        system_actor: Option<&'static str>,
+    ) -> StoreFuture<u64> {
         self.run(|this| async move {
             let mut tx = this.pool.begin().await.map_err(db)?;
-            let role = this.require(&mut tx, &collection, CollectionRole::Editor).await?;
+            let role = match required_role {
+                Some(needed) => this.require(&mut tx, &collection, needed).await?,
+                None => CollectionRole::Manager,
+            };
             this.lock(&mut tx, &collection).await?;
             let current = this.get_collection(&mut tx, &collection, role).await?;
             let mut config = project_config(&collection, config)?;
@@ -1285,7 +1328,7 @@ impl TreeStore for Scoped {
                 });
             }
             // G4: what it was, kept before it is replaced.
-            let (before, version_id, actor) = this.keep_version(&mut tx, &current).await?;
+            let (before, version_id, actor) = this.keep_version(&mut tx, &current, system_actor).await?;
             let id = collection.as_str().to_string();
             // PERF-7: only an id the project did not have may be another
             // project's; asked one at a time, a sync of a big project asked
@@ -1459,6 +1502,9 @@ impl TreeStore for Scoped {
             let summary = cyberapi_core::versions::changes(&before, &config).summary();
             crate::git_mirror::enqueue_with_config(&this, &mut tx, &collection, next_revision, &config).await?;
             tx.commit().await.map_err(db)?;
+            if system_actor.is_none() && has_scheduled_source(&config) {
+                this.store.wake_source_sync();
+            }
             if !summary.is_empty() {
                 this.store.notify_project_synced(crate::ProjectSyncEvent {
                     collection,
@@ -1473,6 +1519,18 @@ impl TreeStore for Scoped {
             Ok(next_revision)
         })
     }
+}
+
+fn has_scheduled_source(config: &ProjectConfig) -> bool {
+    config
+        .settings
+        .source
+        .as_ref()
+        .is_some_and(|s| !s.url.trim().is_empty() && s.auto_sync_minutes.is_some())
+        || config.folders.iter().any(|f| {
+            f.settings.source.as_deref().is_some_and(|u| !u.trim().is_empty())
+                && f.settings.source_auto_sync_minutes.is_some()
+        })
 }
 
 impl VariableStore for Scoped {

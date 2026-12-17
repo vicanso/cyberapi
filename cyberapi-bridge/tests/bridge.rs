@@ -1463,3 +1463,310 @@ async fn send_bearer(router: &Router, path: &str, token: &str) -> (StatusCode, O
     let bytes = response.into_body().collect().await.expect("a body").to_bytes();
     (status, None, String::from_utf8_lossy(&bytes).into_owned())
 }
+
+#[tokio::test]
+async fn scheduled_source_sync_end_to_end() {
+    use cyberapi_core::model::{ImportSource, ProjectSettings};
+    use cyberapi_core::{AccountId, Timestamp};
+    use cyberapi_store_bridge::{SOURCE_SYNC_STATUS_PATH, SourceSyncStatus};
+    use cyberapi_store_sql::SOURCE_SYNC_ACTOR;
+
+    let Some(bridge) = fresh_bridge_sending_to(vec!["127.0.0.1/32".parse().expect("cidr")]).await else {
+        return;
+    };
+    let router = bridge.router(None);
+
+    let spec_v1 = json!({
+        "openapi": "3.0.3",
+        "info": {"title": "Mock API", "version": "1.0.0"},
+        "paths": {
+            "/users": {
+                "get": {
+                    "summary": "List users",
+                    "parameters": [
+                        {"name": "page", "in": "query", "schema": {"type": "string", "default": "1"}}
+                    ],
+                    "responses": {"200": {"description": "ok"}}
+                }
+            }
+        }
+    })
+    .to_string();
+    let spec_v2 = json!({
+        "openapi": "3.0.3",
+        "info": {"title": "Mock API", "version": "1.1.0"},
+        "paths": {
+            "/users": {
+                "get": {
+                    "summary": "List users",
+                    "parameters": [
+                        {"name": "page", "in": "query", "schema": {"type": "string", "default": "1"}}
+                    ],
+                    "responses": {"200": {"description": "ok"}}
+                }
+            },
+            "/orders": {
+                "post": {
+                    "summary": "Create order",
+                    "responses": {"200": {"description": "ok"}}
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let mock_state = Arc::new(std::sync::Mutex::new((StatusCode::OK, spec_v1)));
+    let mock_router = axum::Router::new().route(
+        "/openapi.json",
+        axum::routing::get({
+            let mock_state = mock_state.clone();
+            move || {
+                let mock_state = mock_state.clone();
+                async move {
+                    let (status, body) = mock_state.lock().expect("mock lock").clone();
+                    (status, [(header::CONTENT_TYPE, "application/json")], body)
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let mock_url = format!("http://{}/openapi.json", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router.into_make_service()).await;
+    });
+
+    // 1. Setup admin account and create project with 15-minute server auto-sync.
+    let (status, set_cookie, body) = send(
+        &router,
+        "POST",
+        "/v1/setup",
+        None,
+        Some(json!({
+            "token": SETUP_TOKEN,
+            "name": "admin",
+            "displayName": "Admin",
+            "password": "long enough",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cookie = cookie_pair(&set_cookie.expect("cookie"));
+    let account: Value = serde_json::from_str(&body).expect("account json");
+    let admin_id = AccountId::new(account["id"].as_str().expect("account id"));
+
+    let scoped = bridge.store().scoped(admin_id.clone());
+    let project = scoped
+        .collections()
+        .create(NewCollection {
+            name: "Scheduled Bridge API".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("create project");
+    scoped
+        .tree()
+        .set_project_settings(
+            project.id.clone(),
+            ProjectSettings {
+                source: Some(ImportSource {
+                    url: mock_url,
+                    folder: None,
+                    auto_sync_minutes: Some(15),
+                }),
+                public_docs: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("set settings");
+    let initial_rev = scoped
+        .collections()
+        .get(project.id.clone())
+        .await
+        .expect("get initial")
+        .revision;
+
+    // 2. First tick at t0 imports endpoints and records `"ok"`.
+    let base = 1_700_000_000_i64;
+    let processed = bridge
+        .tick_source_sync(Timestamp::from_unix(base))
+        .await
+        .expect("tick t0");
+    assert_eq!(processed, 1);
+
+    let after_t0 = scoped
+        .collections()
+        .get(project.id.clone())
+        .await
+        .expect("get after t0");
+    assert!(after_t0.revision > initial_rev, "revision must bump on first import");
+    let outline_t0 = scoped.tree().outline(project.id.clone()).await.expect("outline t0");
+    assert_eq!(outline_t0.outline.apis.len(), 1);
+
+    // Unauthenticated status call must return 401.
+    let (unauth_status, _, _) = send(
+        &router,
+        "POST",
+        SOURCE_SYNC_STATUS_PATH,
+        None,
+        Some(json!({"collection": project.id})),
+    )
+    .await;
+    assert_eq!(unauth_status, StatusCode::UNAUTHORIZED);
+
+    let (ok_status, _, status_body) = send(
+        &router,
+        "POST",
+        SOURCE_SYNC_STATUS_PATH,
+        Some(&cookie),
+        Some(json!({"collection": project.id})),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "{status_body}");
+    let statuses: Vec<SourceSyncStatus> = serde_json::from_str(&status_body).expect("statuses json");
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].last_status, "ok");
+    assert!(statuses[0].added_count >= 1);
+    assert_eq!(statuses[0].last_error, None);
+
+    // 3. Tick +5m before interval elapses does nothing.
+    let skipped = bridge
+        .tick_source_sync(Timestamp::from_unix(base + 5 * 60))
+        .await
+        .expect("tick +5m");
+    assert_eq!(skipped, 0);
+
+    // 4. Tick +16m with unchanged OpenAPI records `"unchanged"` without bumping revision.
+    let unchanged = bridge
+        .tick_source_sync(Timestamp::from_unix(base + 16 * 60))
+        .await
+        .expect("tick +16m");
+    assert_eq!(unchanged, 1);
+    let rev_unchanged = scoped
+        .collections()
+        .get(project.id.clone())
+        .await
+        .expect("get after unchanged")
+        .revision;
+    assert_eq!(rev_unchanged, after_t0.revision);
+
+    let (_, _, unchanged_body) = send(
+        &router,
+        "POST",
+        SOURCE_SYNC_STATUS_PATH,
+        Some(&cookie),
+        Some(json!({"collection": project.id})),
+    )
+    .await;
+    let unchanged_statuses: Vec<SourceSyncStatus> =
+        serde_json::from_str(&unchanged_body).expect("unchanged status json");
+    assert_eq!(unchanged_statuses[0].last_status, "unchanged");
+
+    // 5. Modify user query param value, update mock OpenAPI with `/orders`, and tick +32m.
+    let users_api_id = outline_t0.outline.apis[0].id.clone();
+    let users_api = scoped
+        .tree()
+        .api(project.id.clone(), users_api_id.clone())
+        .await
+        .expect("get users api");
+    let mut edited_req = users_api.request;
+    assert!(!edited_req.query.is_empty(), "expected query param from OpenAPI");
+    edited_req.query[0].value = "42".into();
+    scoped
+        .tree()
+        .save_request(project.id.clone(), users_api_id.clone(), edited_req)
+        .await
+        .expect("save user query param");
+    let rev_before_v2 = scoped
+        .collections()
+        .get(project.id.clone())
+        .await
+        .expect("get before v2")
+        .revision;
+    {
+        let mut guard = mock_state.lock().expect("mock lock");
+        *guard = (StatusCode::OK, spec_v2);
+    }
+
+    let synced_v2 = bridge
+        .tick_source_sync(Timestamp::from_unix(base + 32 * 60))
+        .await
+        .expect("tick +32m");
+    assert_eq!(synced_v2, 1);
+
+    let rev_after_v2 = scoped
+        .collections()
+        .get(project.id.clone())
+        .await
+        .expect("get after v2")
+        .revision;
+    assert!(rev_after_v2 > rev_before_v2);
+
+    let outline_v2 = scoped.tree().outline(project.id.clone()).await.expect("outline v2");
+    assert_eq!(outline_v2.outline.apis.len(), 2);
+    let kept_users = scoped
+        .tree()
+        .api(project.id.clone(), users_api_id)
+        .await
+        .expect("users api kept");
+    assert_eq!(kept_users.request.query[0].value, "42");
+    assert!(
+        outline_v2.outline.apis.iter().any(|a| a.uri.contains("/orders")),
+        "expected /orders added: {:?}",
+        outline_v2.outline.apis
+    );
+
+    let versions = bridge
+        .store()
+        .versions(admin_id)
+        .versions(project.id.clone())
+        .await
+        .expect("versions");
+    assert!(
+        versions.iter().any(|v| v.by == SOURCE_SYNC_ACTOR),
+        "expected version attributed to {SOURCE_SYNC_ACTOR}: {versions:?}"
+    );
+
+    let (docs_status, _, docs_body) = send(&router, "GET", &format!("/v1/docs/{}", project.id), None, None).await;
+    assert_eq!(docs_status, StatusCode::OK);
+    assert!(
+        docs_body.contains("/orders") && docs_body.contains("Create order"),
+        "expected updated docs to include /orders"
+    );
+
+    // 6. Upstream HTTP 500 records `"error"` without advancing revision.
+    {
+        let mut guard = mock_state.lock().expect("mock lock");
+        *guard = (StatusCode::INTERNAL_SERVER_ERROR, "upstream failed".into());
+    }
+    let failed_tick = bridge
+        .tick_source_sync(Timestamp::from_unix(base + 48 * 60))
+        .await
+        .expect("tick +48m");
+    assert_eq!(failed_tick, 0);
+
+    let rev_after_err = scoped
+        .collections()
+        .get(project.id.clone())
+        .await
+        .expect("get after err")
+        .revision;
+    assert_eq!(rev_after_err, rev_after_v2);
+
+    let (err_status, _, err_body) = send(
+        &router,
+        "POST",
+        SOURCE_SYNC_STATUS_PATH,
+        Some(&cookie),
+        Some(json!({"collection": project.id})),
+    )
+    .await;
+    assert_eq!(err_status, StatusCode::OK);
+    let err_statuses: Vec<SourceSyncStatus> = serde_json::from_str(&err_body).expect("err status json");
+    assert_eq!(err_statuses[0].last_status, "error");
+    assert!(
+        err_statuses[0].last_error.as_deref().is_some_and(|e| !e.is_empty()),
+        "expected recorded error message: {:?}",
+        err_statuses[0]
+    );
+}

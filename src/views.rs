@@ -27,6 +27,7 @@ mod server_section;
 mod settings;
 mod shortcuts_dialog;
 mod side_drawer;
+mod source_status;
 mod startup;
 mod sync_dialog;
 mod teams_dialog;

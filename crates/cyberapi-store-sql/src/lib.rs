@@ -18,6 +18,7 @@ mod monitors;
 mod rows;
 mod run_records;
 mod scoped;
+mod source_sync;
 mod sql;
 
 pub use directory::Passwords;
@@ -25,6 +26,7 @@ pub use git_mirror::{CompletedMirrorJob, GitMirrorJob, MirrorProjectPaths};
 pub use leader::{LeaderGuard, LeaderKey};
 pub use monitor_crypto::parse_monitor_key;
 pub use monitors::{ClaimedMonitor, MonitorRow, MonitorRunner, ProjectSyncEvent};
+pub use source_sync::{PROJECT_SCOPE, SOURCE_SYNC_ACTOR, ScheduledSource, SourceSyncRecord, scope_for};
 pub use sql::Dialect;
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
@@ -169,6 +171,7 @@ pub struct SqlStore {
     passwords: Arc<dyn Passwords>,
     git_mirror: Option<Arc<git_mirror::GitMirrorState>>,
     monitors: monitors::MonitorConfigState,
+    source_sync_wakeup: Arc<tokio::sync::Notify>,
 }
 
 impl SqlStore {
@@ -198,6 +201,7 @@ impl SqlStore {
             passwords: Arc::new(NoPasswords),
             git_mirror: None,
             monitors: monitors::MonitorConfigState::default(),
+            source_sync_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
         store.migrate().await?;
         Ok(store)

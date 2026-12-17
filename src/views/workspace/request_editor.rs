@@ -3523,14 +3523,14 @@ mod tests {
         let variables = vec![
             (String::new(), String::new()),
             ("  ".into(), "http://unused".into()),
-            ("financeoperations".into(), "http://me.gf.com.cn:7001".into()),
+            ("api_host".into(), "http://api.example.com:7001".into()),
             ("host".into(), String::new()),
         ];
         let listed: Vec<&str> = prefix_choices(&variables)
             .into_iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        assert_eq!(listed, ["financeoperations", "host"]);
+        assert_eq!(listed, ["api_host", "host"]);
     }
 
     #[test]

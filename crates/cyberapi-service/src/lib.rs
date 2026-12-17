@@ -15,6 +15,7 @@ mod run;
 mod send;
 mod send_scripts;
 pub mod socket;
+pub mod source_sync;
 
 pub use load::load;
 pub use oauth::{CodeGrant, Tokens, exchange_code, keep_token, prepare_code};

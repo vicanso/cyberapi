@@ -114,6 +114,35 @@ pub const GIT_MIRROR_STATUS_PATH: &str = "/v1/git-mirror";
 /// G9b: fetches the latest mirrored YAML directory snapshot for one project from the Git remote.
 pub const GIT_MIRROR_IMPORT_PATH: &str = "/v1/git-mirror/import";
 
+/// Queries persisted server-side scheduled source auto-sync statuses for a project.
+pub const SOURCE_SYNC_STATUS_PATH: &str = "/v1/source-sync/status";
+
+/// Request payload for [`SOURCE_SYNC_STATUS_PATH`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSyncStatusRequest {
+    pub collection: CollectionId,
+}
+
+/// Persisted execution status for one server-side scheduled OpenAPI / import source.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SourceSyncStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<ItemId>,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_attempt_unix: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success_unix: Option<i64>,
+    pub next_run_unix: i64,
+    pub last_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub added_count: u32,
+    pub updated_count: u32,
+}
+
 /// One line of a watched send's answer: what the engine told as the event
 /// stream came, then how the send ended — the exchange's body left out
 /// when it came in pieces.
@@ -1335,6 +1364,24 @@ pub async fn fetch_git_mirror_project(
                 Err(text)
             }
         }
+    }
+}
+
+/// Queries persisted server-side scheduled source sync statuses for `collection`.
+/// Older bridges without this endpoint (`404`/`405`) return an empty list.
+pub async fn fetch_source_sync_status(
+    transport: &dyn Transport,
+    collection: CollectionId,
+) -> Result<Vec<SourceSyncStatus>, String> {
+    let body = serde_json::to_vec(&SourceSyncStatusRequest { collection }).map_err(|e| e.to_string())?;
+    let response = transport.post(SOURCE_SYNC_STATUS_PATH, body).await?;
+    match response.status {
+        200 => serde_json::from_slice::<Vec<SourceSyncStatus>>(&response.body).map_err(|e| e.to_string()),
+        404 | 405 => Ok(Vec::new()),
+        status => Err(format!(
+            "the bridge answered {status}: {}",
+            String::from_utf8_lossy(&response.body)
+        )),
     }
 }
 

@@ -430,6 +430,7 @@ impl FolderDocRef {
             headers: doc.headers.clone(),
             variables: doc.variables.clone(),
             source: doc.source.clone(),
+            source_auto_sync_minutes: doc.source_auto_sync_minutes,
             pre_request_script: doc.pre_request_script.clone(),
             post_response_script: doc.post_response_script.clone(),
             shared_script: doc.shared_script.clone(),
@@ -567,6 +568,7 @@ pub fn remap_ids(config: &ProjectConfig, mut next_id: impl FnMut() -> String) ->
             .map(|source| crate::model::ImportSource {
                 url: source.url.clone(),
                 folder: source.folder.as_ref().map(map_item),
+                auto_sync_minutes: source.auto_sync_minutes,
             }),
         protected_environments: config
             .settings

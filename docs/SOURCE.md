@@ -53,9 +53,12 @@ Nothing is written when the result is unchanged, and the project's revision does
 
 ## On a schedule
 
-Tick **Periodically auto-sync on this device** for a source you trust. The interval is 5, 15, 30 or 60 minutes. The fetch runs in the background and merges new and updated APIs with the rules above, on its own. Nothing is written when the document has not changed.
+You can enable scheduled auto-sync for a trusted source at a 5, 15, 30, or 60 minute interval. Nothing is written when the document has not changed; when new or updated APIs appear, they are merged with the rules above on their own:
 
-If someone changes the address, that schedule stops.
+- **Server projects** (web builds and server projects opened on a signed-in desktop): tick **Periodically auto-sync on server**. The schedule is stored on the project or folder and synced to the server. Even with every browser tab and client closed, `cyberapi-bridge` fetches the source on that schedule in the background (coordinated under a single-leader database advisory lock across replicas), merges updates directly into the database, records a version entry attributed to `source-sync`, and refreshes published online docs. If the source URL is on a private network or intranet, pass `--allow-target` to the bridge to allow that host or CIDR. The project, folder, and source dialogs display the latest server sync time, change counts, or failure reason.
+- **Local-only desktop projects**: tick **Periodically auto-sync on this device** to run the background fetch on your machine while the desktop app is open.
+
+Changing the source address clears and stops that schedule. If someone else changes the address on a local schedule, that schedule stops.
 
 Auto-sync and the read-only field fetch below are one or the other.
 

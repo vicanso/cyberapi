@@ -77,6 +77,10 @@ pub struct FolderSettings {
     /// B9: the http(s) address this folder syncs its APIs from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Server-side periodic auto-sync interval in minutes (`5`, `15`, `30`, or
+    /// `60`) for this folder's `source`, executed on `cyberapi-bridge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_auto_sync_minutes: Option<u32>,
     /// A5: pre-request JavaScript run before APIs in this folder.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pre_request_script: String,
@@ -170,6 +174,10 @@ pub struct ImportSource {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<ItemId>,
+    /// Server-side periodic auto-sync interval in minutes (`5`, `15`, `30`, or
+    /// `60`) executed on `cyberapi-bridge` for server projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_minutes: Option<u32>,
 }
 
 /// What kind of request an API holds. Only HTTP exists; the column was left
@@ -976,6 +984,31 @@ mod tests {
                 .expect("empty")
                 .contains("publicDocs")
         );
+    }
+
+    #[test]
+    fn import_source_and_folder_settings_stay_compatible_with_old_json() {
+        let old_source: ImportSource =
+            serde_json::from_str(r#"{"url":"https://api.example.com/openapi.json"}"#).expect("old import source");
+        assert_eq!(old_source.auto_sync_minutes, None);
+        let serialized_old = serde_json::to_string(&old_source).expect("serialize");
+        assert!(!serialized_old.contains("autoSyncMinutes"), "{serialized_old}");
+
+        let scheduled_source = ImportSource {
+            url: "https://api.example.com/openapi.json".into(),
+            folder: None,
+            auto_sync_minutes: Some(15),
+        };
+        let json = serde_json::to_string(&scheduled_source).expect("serialize scheduled");
+        assert!(json.contains("autoSyncMinutes"), "{json}");
+        let back: ImportSource = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, scheduled_source);
+
+        let old_folder: FolderSettings =
+            serde_json::from_str(r#"{"source":"https://api.example.com/orders.json"}"#).expect("old folder settings");
+        assert_eq!(old_folder.source_auto_sync_minutes, None);
+        let folder_json = serde_json::to_string(&old_folder).expect("serialize old folder");
+        assert!(!folder_json.contains("sourceAutoSyncMinutes"), "{folder_json}");
     }
 
     #[test]

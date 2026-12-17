@@ -12,11 +12,12 @@ use crate::states::WorkspaceState;
 use crate::views::kv_editor::{KvEditor, KvOptions};
 use crate::views::name_dialog::ok_button;
 use crate::views::template_hints::HintSource;
-use cyberapi_core::ItemId;
 use cyberapi_core::model::{FolderSettings, ProjectSettings};
-use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS};
+use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS, clamp_source_sync_minutes};
 use cyberapi_core::script::ScriptScope;
 use cyberapi_core::shared_script::{ExportedFunction, parse_exports};
+use cyberapi_core::{ItemId, Timestamp};
+use cyberapi_store_bridge::SourceSyncStatus;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -70,6 +71,8 @@ fn footer(
 struct FolderSettingsView {
     workspace: gpui_kit::WeakEntity<WorkspaceState>,
     id: ItemId,
+    server_project: bool,
+    server_statuses: Vec<SourceSyncStatus>,
     description: Entity<EditorState>,
     /// B9: the folder's OpenAPI / import source URL.
     source: Entity<InputState>,
@@ -98,6 +101,19 @@ impl FolderSettingsView {
         let (auto_sync, sync_interval) = valid_url
             .map(|url| self.effective_sync(url, cx))
             .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
+        let sync_label = if self.server_project {
+            t!("source.server_auto_sync").to_string()
+        } else {
+            t!("source.auto_sync").to_string()
+        };
+        let status_rec = if self.server_project && auto_sync {
+            self.server_statuses
+                .iter()
+                .find(|s| s.folder.as_ref() == Some(&self.id) && s.url.trim() == typed)
+        } else {
+            None
+        };
+        let now = Timestamp::from_zoned(&jiff::ZonedDateTime::now());
         section(
             t!("folder_settings.source_title").to_string(),
             t!("folder_settings.source_hint").to_string(),
@@ -122,7 +138,7 @@ impl FolderSettingsView {
                             .child(
                                 Checkbox::new("folder-source-auto-sync")
                                     .checked(auto_sync)
-                                    .label(t!("source.auto_sync").to_string())
+                                    .label(sync_label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.want_auto_sync = Some(!auto_sync);
                                         if this.want_sync_interval.is_none() {
@@ -158,7 +174,40 @@ impl FolderSettingsView {
                                                 }))
                                         })),
                                 )
+                                .when(self.server_project, |col| {
+                                    col.child(
+                                        div()
+                                            .pl_6()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(t!("source.server_auto_sync_hint").to_string()),
+                                    )
+                                })
+                                .when_some(
+                                    status_rec.and_then(|s| {
+                                        crate::views::source_status::render_server_sync_status(
+                                            "folder-settings-server-sync-status".into(),
+                                            s,
+                                            now,
+                                            cx,
+                                        )
+                                    }),
+                                    |col, el| col.child(div().pl_6().child(el)),
+                                )
                             }),
+                    )
+                })
+                .when(!self.editable, |this| {
+                    this.when_some(
+                        status_rec.and_then(|s| {
+                            crate::views::source_status::render_server_sync_status(
+                                "folder-settings-server-sync-status".into(),
+                                s,
+                                now,
+                                cx,
+                            )
+                        }),
+                        |el, s| el.child(s),
                     )
                 }),
             cx,
@@ -168,10 +217,7 @@ impl FolderSettingsView {
         let (ws_sync, ws_interval) = self
             .workspace
             .upgrade()
-            .map(|ws| {
-                let ws = ws.read(cx);
-                (ws.auto_syncs_source(url), ws.source_sync_interval(url))
-            })
+            .map(|ws| ws.read(cx).source_auto_sync(Some(&self.id), url))
             .unwrap_or((false, DEFAULT_SOURCE_SYNC_MINUTES));
         (
             self.want_auto_sync.unwrap_or(ws_sync),
@@ -197,6 +243,13 @@ impl FolderSettingsView {
             let (auto_sync, interval) = self.effective_sync(url, cx);
             (url.to_string(), auto_sync, interval)
         });
+        let source_auto_sync_minutes = if self.server_project {
+            sync_choice
+                .as_ref()
+                .and_then(|(_, auto_sync, interval)| auto_sync.then_some(clamp_source_sync_minutes(*interval)))
+        } else {
+            None
+        };
         let (pre_request_script, post_response_script) = self.scripts.read(cx).values(cx);
         let shared_script = self.shared_script.read(cx).value(cx);
         let settings = FolderSettings {
@@ -205,6 +258,7 @@ impl FolderSettingsView {
             description: self.description.read(cx).value().trim_end().to_string(),
             variables: self.variables.read(cx).list(cx),
             source,
+            source_auto_sync_minutes,
             pre_request_script,
             post_response_script,
             shared_script,
@@ -213,10 +267,17 @@ impl FolderSettingsView {
         self.want_auto_sync = None;
         self.want_sync_interval = None;
         if let Some(workspace) = self.workspace.upgrade() {
+            let server_project = self.server_project;
             workspace.update(cx, |state, cx| {
                 state.set_folder_settings(id, settings, cx);
                 if let Some((url, want_auto_sync, want_interval)) = sync_choice {
-                    state.set_auto_sync_source(url, want_auto_sync, want_interval, cx);
+                    if server_project {
+                        if want_auto_sync && state.auto_fetches_source(&url) {
+                            state.set_auto_fetch_source(url, false, cx);
+                        }
+                    } else {
+                        state.set_auto_sync_source(url, want_auto_sync, want_interval, cx);
+                    }
                 }
             });
         }
@@ -280,11 +341,13 @@ fn new_folder_settings_view(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(String, bool, Entity<FolderSettingsView>)> {
-    let (folder, editable, inherited_outer) = {
+    let (folder, editable, inherited_outer, server_project, status_task) = {
         let state = workspace.read(cx);
         let folder = state.folder(&id).cloned()?;
         let inherited_outer = state.inherited(&id).shared_exports();
-        (folder, state.editable(), inherited_outer)
+        let server_project = state.is_server_project();
+        let status_task = server_project.then(|| state.fetch_server_source_statuses(cx));
+        (folder, state.editable(), inherited_outer, server_project, status_task)
     };
     let auth = cx.new(|cx| AuthEditor::new(AuthFor::Folder(id.clone()), workspace.clone(), window, cx));
     let hints = HintSource::for_folder(workspace, id.clone());
@@ -358,9 +421,23 @@ fn new_folder_settings_view(
         if let Some(ws) = ws_weak.upgrade() {
             subscriptions.push(cx.observe(&ws, |_, _, cx| cx.notify()));
         }
+        if let Some(task) = status_task {
+            cx.spawn_in(window, async move |this, cx| {
+                let statuses = task.await;
+                if !statuses.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.server_statuses = statuses;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         FolderSettingsView {
             workspace: ws_weak,
             id,
+            server_project,
+            server_statuses: Vec::new(),
             description,
             source,
             source_error: None,

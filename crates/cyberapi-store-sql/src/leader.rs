@@ -29,6 +29,12 @@ impl LeaderKey {
         pg_key: 0x4359_4245_525f_4737,
         mysql_name: "cyberapi:scheduler",
     };
+
+    /// Singleton leader for bridge-side scheduled OpenAPI / source auto-sync.
+    pub const SOURCE_SYNC: Self = Self {
+        pg_key: 0x4359_4245_525f_5353,
+        mysql_name: "cyberapi:source_sync",
+    };
 }
 
 /// Active session-scoped database advisory lock.

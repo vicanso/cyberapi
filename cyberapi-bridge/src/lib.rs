@@ -51,6 +51,7 @@ mod notify;
 mod oidc;
 pub mod script_worker;
 mod self_check;
+mod source_sync;
 pub mod static_files;
 mod throttle;
 
@@ -72,8 +73,8 @@ use cyberapi_service::ScriptEngine;
 use cyberapi_store::{Refusal, StoreError};
 use cyberapi_store_bridge::{
     AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, Call, GIT_MIRROR_IMPORT_PATH, GIT_MIRROR_STATUS_PATH, LoginForm,
-    MODEL_HEADER, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, STORE_PATH, SendReply, StreamReply, dispatch,
-    refused_as_too_old,
+    MODEL_HEADER, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, SOURCE_SYNC_STATUS_PATH, STORE_PATH, SendReply,
+    StreamReply, dispatch, refused_as_too_old,
 };
 use cyberapi_store_sql::{Acceptance, Account, NewAccount, SqlStore};
 use futures::StreamExt as _;
@@ -138,6 +139,8 @@ struct Inner {
     public_url: Option<String>,
     /// G7: scheduled monitor runner & scheduler service.
     monitors: monitor::MonitorService,
+    /// Server-side scheduled OpenAPI / import source auto-sync worker.
+    source_sync: source_sync::SourceSyncService,
     /// A5b: isolated subprocess script sandbox (`--script-worker`).
     scripts: ScriptEngine,
     /// H3: server-side OpenAI-compatible AI forwarding proxy, when configured.
@@ -164,6 +167,7 @@ impl Bridge {
         let scripts = ScriptEngine::new(Arc::new(script_worker::SubprocessScriptRunner::new(max_sends)));
         let monitors =
             monitor::MonitorService::new(store.clone(), engine.clone(), in_flight.clone(), scripts.clone(), None);
+        let source_sync = source_sync::SourceSyncService::new(store.clone(), engine.clone(), in_flight.clone());
         store.set_monitor_runner(Arc::new(monitors.clone()));
         Self {
             inner: Arc::new(Inner {
@@ -181,6 +185,7 @@ impl Bridge {
                 git_mirror: None,
                 public_url: None,
                 monitors,
+                source_sync,
                 scripts,
                 ai: None,
                 allow_targets: Vec::new(),
@@ -263,10 +268,13 @@ impl Bridge {
             inner.scripts.clone(),
             public_url.clone(),
         );
+        let source_sync =
+            source_sync::SourceSyncService::new(store.clone(), inner.engine.clone(), inner.in_flight.clone());
         store.set_monitor_runner(Arc::new(service.clone()));
         inner.store = store;
         inner.public_url = public_url;
         inner.monitors = service;
+        inner.source_sync = source_sync;
         tracing::info!(
             credentials = has_key,
             min_interval_secs,
@@ -289,6 +297,14 @@ impl Bridge {
     #[doc(hidden)]
     pub async fn flush_notifications(&self) {
         self.inner.monitors.flush_notifications().await;
+    }
+
+    /// Runs any server-side scheduled source syncs due at or before `at` (for tests).
+    #[doc(hidden)]
+    pub async fn tick_source_sync(&self, at: cyberapi_core::Timestamp) -> Result<usize, String> {
+        source_sync::tick_due(&self.inner.source_sync, at)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// H3: configures server-side OpenAI-compatible AI forwarding using `ai_engine`
@@ -355,6 +371,13 @@ impl Bridge {
                 monitor::run_worker(service, wakeup).await;
             });
         }
+        {
+            let service = self.inner.source_sync.clone();
+            let wakeup = self.inner.store.source_sync_wakeup();
+            tokio::spawn(async move {
+                source_sync::run_worker(service, wakeup).await;
+            });
+        }
         let bridge = self.clone();
         tokio::spawn(async move {
             let mut every = tokio::time::interval(HOUSEKEEPING);
@@ -406,6 +429,7 @@ impl Bridge {
                 get(git_mirror::status).post(git_mirror::status),
             )
             .route(&at(GIT_MIRROR_IMPORT_PATH), post(git_mirror::import_dir))
+            .route(&at(SOURCE_SYNC_STATUS_PATH), post(source_sync::status))
             .route(
                 &at("/v1/mcp"),
                 post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed),

@@ -473,6 +473,7 @@ mod tests {
                     source: Some(crate::model::ImportSource {
                         url: "https://api.test/openapi.json".into(),
                         folder: Some("f".into()),
+                        auto_sync_minutes: None,
                     }),
                     // D6: and which environments are production.
                     protected_environments: vec!["e".into()],

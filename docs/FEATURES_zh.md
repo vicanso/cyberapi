@@ -115,7 +115,7 @@
 
 可导入 Postman、Insomnia、Hoppscotch、Thunder Client、Yaak、Apidog、Bruno、Swagger 2 / OpenAPI 3、HAR、`.http` 文件和 cURL。Postman、Bruno、Insomnia、Hoppscotch 和 Apidog 里的前置脚本直接导入**脚本**标签页（支持项目 → 目录 → 接口三级继承），常见的测试与后置脚本按模式转为原生断言与提取，剩余 JS 语句自动保留在**后置脚本**中；导入报告仅在检测到沙箱不支持的调用（如 `pm.sendRequest`、`setNextRequest`）、不认识的模板或不支持的认证与请求体时才列出。重新导入时默认更新已有的接口并保留你填写的值。项目或目录可导出为 CyberAPI JSON、Postman 集合 v2.1（含前置与测试脚本）、OpenAPI 3（YAML）、HAR 1.2、`.http` 文件或独立 HTML / Markdown 文档，整个项目还支持导出为适合 Git 管理的确定性 CyberAPI YAML 目录（网页版为 `.cyberapi.zip`），并在预览差异后按 ID 导回；CyberAPI JSON 与 YAML 目录完整保留共享脚本，Postman 等外部格式不带入共享脚本。“复制为代码”按当前会话级运行时变量和模板（含共享脚本模板函数）直接求值，不触发前置脚本。
 
-[导入与导出](./IMPORT_zh.md)：格式、更新时保留什么、导出。[从来源同步](./SOURCE_zh.md)：绑定的文档，包括定时同步——跟文档走，参数值和密钥留下。
+[导入与导出](./IMPORT_zh.md)：格式、更新时保留什么、导出。[从来源同步](./SOURCE_zh.md)：绑定的文档，包括服务端后台定时同步与本机定时同步——跟文档走，参数值和密钥留下。
 
 ## Mock 服务
 

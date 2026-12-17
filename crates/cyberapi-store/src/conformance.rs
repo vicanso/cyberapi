@@ -661,6 +661,7 @@ async fn settings_are_kept(storage: &Storage) {
         }],
         // B9: where it syncs its APIs from.
         source: Some("https://api.test/users/openapi.json".into()),
+        source_auto_sync_minutes: Some(30),
         pre_request_script: "console.log('folder pre');".into(),
         post_response_script: "console.log('folder post');".into(),
         shared_script: "export function fSign(x) { return x; }".into(),
@@ -683,6 +684,7 @@ async fn settings_are_kept(storage: &Storage) {
         source: Some(cyberapi_core::model::ImportSource {
             url: "https://api.test/openapi.json".into(),
             folder: Some(users.item.id.clone()),
+            auto_sync_minutes: Some(15),
         }),
         // D6: and which environments are production.
         protected_environments: vec![cyberapi_core::EnvironmentId::from("e1")],

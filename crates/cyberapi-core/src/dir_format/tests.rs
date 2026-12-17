@@ -65,6 +65,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
                         ..Default::default()
                     }],
                     source: Some("https://example.com/users.yaml".into()),
+                    source_auto_sync_minutes: Some(30),
                     pre_request_script: "pm.variables.set('folder', '1');\r\nconsole.log('folder');".into(),
                     post_response_script: "pm.test('folder ok', () => pm.response.to.be.ok);".into(),
                     shared_script: "export function fSign(v) {\r\n  return 'f:' + v;\r\n}".into(),
@@ -274,6 +275,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
             source: Some(ImportSource {
                 url: "https://example.com/openapi.yaml".into(),
                 folder: Some(folder_users),
+                auto_sync_minutes: Some(15),
             }),
             protected_environments: vec![env_prod.clone()],
             environment_colors: env_colors,

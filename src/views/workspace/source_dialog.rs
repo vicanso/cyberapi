@@ -12,11 +12,12 @@ use super::import_dialog::address;
 use crate::i18n;
 use crate::states::{AppStore, WorkspaceState};
 use crate::views::name_dialog::ok_button;
-use cyberapi_core::ItemId;
 use cyberapi_core::import::merge::{self, Preview};
 use cyberapi_core::import::{self, ImportBundle};
 use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS};
 use cyberapi_core::schema_docs::SchemaBreakingChange;
+use cyberapi_core::{ItemId, Timestamp};
+use cyberapi_store_bridge::SourceSyncStatus;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
@@ -86,6 +87,8 @@ struct SourceView {
     workspace: WeakEntity<WorkspaceState>,
     /// B9: `Some` when syncing a folder's own source; `None` for the project's.
     folder: Option<ItemId>,
+    server_project: bool,
+    server_statuses: Vec<SourceSyncStatus>,
     url: Entity<InputState>,
     /// The source address currently stored on the project or folder.
     kept_url: Option<String>,
@@ -108,13 +111,31 @@ impl SourceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let kept = workspace.upgrade().and_then(|workspace| {
-            let workspace = workspace.read(cx);
-            match &folder {
-                Some(id) => workspace.folder_source(id).map(str::to_string),
-                None => workspace.source().map(|source| source.url.clone()),
-            }
-        });
+        let (kept, server_project, status_task) = workspace
+            .upgrade()
+            .map(|workspace| {
+                let ws = workspace.read(cx);
+                let kept = match &folder {
+                    Some(id) => ws.folder_source(id).map(str::to_string),
+                    None => ws.source().map(|source| source.url.clone()),
+                };
+                let server = ws.is_server_project();
+                let task = server.then(|| ws.fetch_server_source_statuses(cx));
+                (kept, server, task)
+            })
+            .unwrap_or((None, false, None));
+        if let Some(task) = status_task {
+            cx.spawn_in(window, async move |this, cx| {
+                let statuses = task.await;
+                if !statuses.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.server_statuses = statuses;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         let url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("https://api.example.com/openapi.json")
@@ -149,6 +170,8 @@ impl SourceView {
         Self {
             workspace,
             folder,
+            server_project,
+            server_statuses: Vec::new(),
             url,
             kept_url: kept,
             want_auto_fetch: None,
@@ -258,17 +281,18 @@ impl SourceView {
         if let Some(workspace) = self.workspace.upgrade() {
             let folder = self.folder.clone();
             let synced_url = fetched.url.clone();
-            let sync_interval = want_interval.unwrap_or_else(|| workspace.read(cx).source_sync_interval(&synced_url));
+            let sync_interval =
+                want_interval.unwrap_or_else(|| workspace.read(cx).source_auto_sync(folder.as_ref(), &synced_url).1);
             workspace.update(cx, |workspace, cx| {
-                match folder {
-                    Some(folder) => workspace.sync_folder_source(folder, fetched.url, fetched.bundle, cx),
+                match &folder {
+                    Some(folder) => workspace.sync_folder_source(folder.clone(), fetched.url, fetched.bundle, cx),
                     None => workspace.sync_from_source(fetched.url, fetched.bundle, cx),
                 }
                 if let Some(enabled) = auto_fetch {
                     workspace.set_auto_fetch_source(synced_url.clone(), enabled, cx);
                 }
                 if let Some(enabled) = auto_sync {
-                    workspace.set_auto_sync_source_after_sync(synced_url, enabled, sync_interval, cx);
+                    workspace.set_source_auto_sync(folder, synced_url, enabled, sync_interval, true, cx);
                 }
             });
         }
@@ -288,17 +312,18 @@ impl SourceView {
         let want_interval = self.want_sync_interval.take();
         if let Some(workspace) = self.workspace.upgrade() {
             let folder = self.folder.clone();
-            let sync_interval = want_interval.unwrap_or_else(|| workspace.read(cx).source_sync_interval(&url));
+            let sync_interval =
+                want_interval.unwrap_or_else(|| workspace.read(cx).source_auto_sync(folder.as_ref(), &url).1);
             workspace.update(cx, |workspace, cx| {
-                match folder {
-                    Some(folder) => workspace.set_folder_source(folder, Some(url.clone()), cx),
+                match &folder {
+                    Some(folder) => workspace.set_folder_source(folder.clone(), Some(url.clone()), cx),
                     None => workspace.set_source_url(url.clone(), cx),
                 }
                 if let Some(enabled) = auto_fetch {
                     workspace.set_auto_fetch_source(url.clone(), enabled, cx);
                 }
                 if let Some(enabled) = auto_sync {
-                    workspace.set_auto_sync_source(url, enabled, sync_interval, cx);
+                    workspace.set_source_auto_sync(folder, url, enabled, sync_interval, false, cx);
                 }
             });
         }
@@ -421,18 +446,23 @@ impl Render for SourceView {
                 let workspace = workspace.read(cx);
                 let editable = workspace.editable();
                 let (sync_on, interval, fetch_on) = match valid_url {
-                    Some(url) if Some(url) == self.kept_url.as_deref() => (
-                        workspace.auto_syncs_source(url),
-                        workspace.source_sync_interval(url),
-                        workspace.auto_fetches_source(url),
-                    ),
-                    Some(url) => (
-                        self.want_auto_sync.unwrap_or_else(|| workspace.auto_syncs_source(url)),
-                        self.want_sync_interval
-                            .unwrap_or_else(|| workspace.source_sync_interval(url)),
-                        self.want_auto_fetch
-                            .unwrap_or_else(|| workspace.auto_fetches_source(url)),
-                    ),
+                    Some(url) if Some(url) == self.kept_url.as_deref() => {
+                        let (sync_on, interval) = workspace.source_auto_sync(self.folder.as_ref(), url);
+                        (sync_on, interval, workspace.auto_fetches_source(url))
+                    }
+                    Some(url) => {
+                        let (default_sync, default_interval) = if self.server_project {
+                            (false, DEFAULT_SOURCE_SYNC_MINUTES)
+                        } else {
+                            workspace.source_auto_sync(self.folder.as_ref(), url)
+                        };
+                        (
+                            self.want_auto_sync.unwrap_or(default_sync),
+                            self.want_sync_interval.unwrap_or(default_interval),
+                            self.want_auto_fetch
+                                .unwrap_or_else(|| workspace.auto_fetches_source(url)),
+                        )
+                    }
                     None => (false, DEFAULT_SOURCE_SYNC_MINUTES, false),
                 };
                 let updates = (Some(typed.as_str()) == self.kept_url.as_deref())
@@ -466,6 +496,28 @@ impl Render for SourceView {
             .when_some(valid_url.map(str::to_string), |this, url| {
                 let url_for_sync = url.clone();
                 let url_for_fetch = url.clone();
+                let server_project = self.server_project;
+                let sync_label = if server_project {
+                    t!("source.server_auto_sync").to_string()
+                } else {
+                    t!("source.auto_sync").to_string()
+                };
+                let status_el = if server_project && auto_sync_on {
+                    let now = Timestamp::from_zoned(&jiff::ZonedDateTime::now());
+                    self.server_statuses
+                        .iter()
+                        .find(|s| s.folder == self.folder && s.url.trim() == url)
+                        .and_then(|s| {
+                            crate::views::source_status::render_server_sync_status(
+                                "source-dialog-server-sync-status".into(),
+                                s,
+                                now,
+                                cx,
+                            )
+                        })
+                } else {
+                    None
+                };
                 this.child(
                     v_flex()
                         .gap_1p5()
@@ -473,28 +525,22 @@ impl Render for SourceView {
                             col.child(
                                 Checkbox::new("source-auto-sync")
                                     .checked(auto_sync_on)
-                                    .label(t!("source.auto_sync").to_string())
+                                    .label(sync_label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let next = !auto_sync_on;
                                         let preview_open = this.fetched.is_some();
                                         if Some(url_for_sync.as_str()) == this.kept_url.as_deref() {
+                                            let folder = this.folder.clone();
                                             if let Some(workspace) = this.workspace.upgrade() {
                                                 workspace.update(cx, |workspace, cx| {
-                                                    if preview_open {
-                                                        workspace.set_auto_sync_source_after_sync(
-                                                            url_for_sync.clone(),
-                                                            next,
-                                                            sync_interval,
-                                                            cx,
-                                                        );
-                                                    } else {
-                                                        workspace.set_auto_sync_source(
-                                                            url_for_sync.clone(),
-                                                            next,
-                                                            sync_interval,
-                                                            cx,
-                                                        );
-                                                    }
+                                                    workspace.set_source_auto_sync(
+                                                        folder,
+                                                        url_for_sync.clone(),
+                                                        next,
+                                                        sync_interval,
+                                                        preview_open,
+                                                        cx,
+                                                    );
                                                 });
                                             }
                                         } else {
@@ -533,23 +579,17 @@ impl Render for SourceView {
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let preview_open = this.fetched.is_some();
                                                     if Some(url.as_str()) == this.kept_url.as_deref() {
+                                                        let folder = this.folder.clone();
                                                         if let Some(workspace) = this.workspace.upgrade() {
                                                             workspace.update(cx, |workspace, cx| {
-                                                                if preview_open {
-                                                                    workspace.set_auto_sync_source_after_sync(
-                                                                        url.clone(),
-                                                                        true,
-                                                                        mins,
-                                                                        cx,
-                                                                    );
-                                                                } else {
-                                                                    workspace.set_auto_sync_source(
-                                                                        url.clone(),
-                                                                        true,
-                                                                        mins,
-                                                                        cx,
-                                                                    );
-                                                                }
+                                                                workspace.set_source_auto_sync(
+                                                                    folder,
+                                                                    url.clone(),
+                                                                    true,
+                                                                    mins,
+                                                                    preview_open,
+                                                                    cx,
+                                                                );
                                                             });
                                                         }
                                                     } else {
@@ -561,6 +601,16 @@ impl Render for SourceView {
                                                 }))
                                         })),
                                 )
+                                .when(server_project, |col| {
+                                    col.child(
+                                        div()
+                                            .pl_6()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(t!("source.server_auto_sync_hint").to_string()),
+                                    )
+                                })
+                                .when_some(status_el, |col, el| col.child(div().pl_6().child(el)))
                             })
                         })
                         .when(!auto_sync_on, |col| {
@@ -721,6 +771,7 @@ mod tests {
         let source = ImportSource {
             url: "http://10.0.0.5/openapi.json".into(),
             folder: None,
+            auto_sync_minutes: None,
         };
         pollster::block_on(storage.tree().set_project_settings(
             collection.id.clone(),

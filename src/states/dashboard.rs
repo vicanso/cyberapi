@@ -38,9 +38,9 @@ mod dir;
 /// A project just made, and what to import into it.
 type Made = (Collection, Option<Arc<ImportBundle>>);
 
-/// UI-6: each project's stored OpenAPI / source URL and its workspace
+/// UI-6: each project's stored OpenAPI / source metadata and its workspace
 /// `auto_sync_sources` map.
-type ProjectSources = BTreeMap<CollectionId, (Option<String>, BTreeMap<String, u32>)>;
+type ProjectSources = BTreeMap<CollectionId, (Option<ImportSource>, BTreeMap<String, u32>)>;
 
 /// B7 / B10: the OpenAPI / source address and periodic auto-sync choice
 /// configured in the project dialog on the home page.
@@ -405,26 +405,52 @@ impl DashboardState {
     /// UI-6: `id`'s bound OpenAPI / source URL and its periodic auto-sync
     /// interval in minutes (`Some(minutes)` when enabled), for the project card.
     pub fn source_info(&self, id: &CollectionId) -> Option<(String, Option<u32>)> {
-        let draft_url = self
+        let draft_source_opt = self
             .listed
             .iter()
             .find(|collection| &collection.id == id)
             .and_then(|collection| self.draft(collection))
             .and_then(draft_source);
-        let url = match draft_url {
-            Some(source) => source.map(|s| s.url)?,
-            None => self.sources.get(id).and_then(|(url, _)| url.clone())?,
+        let source = match draft_source_opt {
+            Some(source) => source?,
+            None => self.sources.get(id).and_then(|(s, _)| s.clone())?,
         };
-        let trimmed = url.trim();
+        let trimmed = source.url.trim();
         if trimmed.is_empty() {
             return None;
         }
-        let interval = self
-            .sources
-            .get(id)
-            .and_then(|(_, auto_sync)| auto_sync.get(trimmed).copied())
-            .map(clamp_source_sync_minutes);
+        let interval = if self.serves_docs(Some(id)) {
+            source.auto_sync_minutes.map(clamp_source_sync_minutes)
+        } else {
+            self.sources
+                .get(id)
+                .and_then(|(_, auto_sync)| auto_sync.get(trimmed).copied())
+                .map(clamp_source_sync_minutes)
+        };
         Some((trimmed.to_string(), interval))
+    }
+
+    /// Queries bridge-recorded server source auto-sync statuses for `id`.
+    pub fn fetch_server_source_status(
+        &self,
+        id: &CollectionId,
+        cx: &gpui_kit::App,
+    ) -> Task<Vec<cyberapi_store_bridge::SourceSyncStatus>> {
+        if !self.serves_docs(Some(id)) {
+            return Task::ready(Vec::new());
+        }
+        let Some(transport) = cx
+            .try_global::<super::AppStore>()
+            .and_then(|store| store.bridge_transport(cx))
+        else {
+            return Task::ready(Vec::new());
+        };
+        let collection = id.clone();
+        cx.background_spawn(async move {
+            cyberapi_store_bridge::fetch_source_sync_status(&*transport, collection)
+                .await
+                .unwrap_or_default()
+        })
     }
 
     fn reload_sources(&mut self, cx: &mut Context<Self>) {
@@ -433,19 +459,19 @@ impl DashboardState {
         let call: StoreFuture<ProjectSources> = Box::pin(async move {
             let mut map = BTreeMap::new();
             for id in ids {
-                let url = storage
+                let source = storage
                     .tree()
                     .outline(id.clone())
                     .await
                     .ok()
-                    .and_then(|at| at.outline.settings.source.map(|s| s.url));
+                    .and_then(|at| at.outline.settings.source);
                 let auto_sync = storage
                     .prefs()
                     .workspace(id.clone())
                     .await
                     .unwrap_or_default()
                     .auto_sync_sources;
-                map.insert(id, (url, auto_sync));
+                map.insert(id, (source, auto_sync));
             }
             Ok(map)
         });
@@ -633,23 +659,22 @@ impl DashboardState {
         if let Some(desktop) = self.desktop.clone()
             && input.owner.is_some()
         {
-            let local = self.storage.clone();
             let srv_for_create = desktop.server.clone();
             let src_for_create = source_edit.clone();
             let call: StoreFuture<Collection> = Box::pin(async move {
                 let made = srv_for_create.collections().create(input).await?;
                 if let Some(src) = &src_for_create {
-                    let next_source = src.url.clone().map(|url| ImportSource { url, folder: None });
+                    let auto_sync_minutes = src.auto_sync.then_some(clamp_source_sync_minutes(src.interval_minutes));
+                    let next_source = src.url.clone().map(|url| ImportSource {
+                        url,
+                        folder: None,
+                        auto_sync_minutes,
+                    });
                     if let Some(settings) = settings_from_source_edit(&ProjectSettings::default(), src, next_source) {
                         let _ = srv_for_create
                             .tree()
                             .set_project_settings(made.id.clone(), settings)
                             .await;
-                    }
-                    if let Some(url) = &src.url {
-                        let mut prefs = local.prefs().workspace(made.id.clone()).await.unwrap_or_default();
-                        apply_source_prefs(&mut prefs, None, Some(url), src.auto_sync, src.interval_minutes, &[]);
-                        let _ = local.prefs().set_workspace(made.id.clone(), prefs).await;
                     }
                 }
                 srv_for_create.collections().get(made.id).await
@@ -716,17 +741,24 @@ impl DashboardState {
         }
         let storage = self.storage.clone();
         let src_for_create = source_edit.clone();
+        let is_server = self.scope.is_some();
         let call: StoreFuture<Collection> = Box::pin(async move {
             let collection = storage.collections().create(input).await?;
             if let Some(src) = &src_for_create {
-                let next_source = src.url.clone().map(|url| ImportSource { url, folder: None });
+                let auto_sync_minutes =
+                    (is_server && src.auto_sync).then_some(clamp_source_sync_minutes(src.interval_minutes));
+                let next_source = src.url.clone().map(|url| ImportSource {
+                    url,
+                    folder: None,
+                    auto_sync_minutes,
+                });
                 if let Some(settings) = settings_from_source_edit(&ProjectSettings::default(), src, next_source) {
                     storage
                         .tree()
                         .set_project_settings(collection.id.clone(), settings)
                         .await?;
                 }
-                if let Some(url) = &src.url {
+                if !is_server && let Some(url) = &src.url {
                     let mut prefs = storage
                         .prefs()
                         .workspace(collection.id.clone())
@@ -846,34 +878,49 @@ impl DashboardState {
         let storage = self.storage.clone();
         let target_id = id.clone();
         let edit_clone = source_edit.clone();
+        let is_server = copy.is_some();
         let call: StoreFuture<(Collection, Option<String>, bool)> = Box::pin(async move {
             let updated = storage.collections().update(target_id.clone(), edit).await?;
             let data = storage.tree().load(target_id.clone()).await?;
-            let mut prefs = storage.prefs().workspace(target_id.clone()).await.unwrap_or_default();
             let had_url = data.settings.source.as_ref().map(|s| s.url.clone());
             let next_url = edit_clone
                 .url
                 .as_ref()
                 .map(|u| u.trim().to_string())
                 .filter(|u| !u.is_empty());
-            let was_auto_sync = next_url
-                .as_deref()
-                .is_some_and(|url| prefs.auto_sync_sources.contains_key(url));
-            apply_source_prefs(
-                &mut prefs,
-                had_url.as_deref(),
-                next_url.as_deref(),
-                edit_clone.auto_sync,
-                edit_clone.interval_minutes,
-                &data.folders,
-            );
-            storage.prefs().set_workspace(target_id.clone(), prefs).await?;
+            let was_auto_sync = if is_server {
+                data.settings
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| next_url.as_deref() == Some(s.url.as_str()) && s.auto_sync_minutes.is_some())
+            } else {
+                let mut prefs = storage.prefs().workspace(target_id.clone()).await.unwrap_or_default();
+                let had_sync = next_url
+                    .as_deref()
+                    .is_some_and(|url| prefs.auto_sync_sources.contains_key(url));
+                apply_source_prefs(
+                    &mut prefs,
+                    had_url.as_deref(),
+                    next_url.as_deref(),
+                    edit_clone.auto_sync,
+                    edit_clone.interval_minutes,
+                    &data.folders,
+                );
+                storage.prefs().set_workspace(target_id.clone(), prefs).await?;
+                had_sync
+            };
+            let auto_sync_minutes =
+                (is_server && edit_clone.auto_sync).then_some(clamp_source_sync_minutes(edit_clone.interval_minutes));
             let next_source = next_url.clone().map(|url| {
                 let folder = (had_url.as_deref() == Some(url.as_str()))
                     .then(|| data.settings.source.as_ref().and_then(|s| s.folder.clone()))
                     .flatten()
                     .filter(|f| data.folders.iter().any(|k| &k.id == f));
-                ImportSource { url, folder }
+                ImportSource {
+                    url,
+                    folder,
+                    auto_sync_minutes,
+                }
             });
             if let Some(settings) = settings_from_source_edit(&data.settings, &edit_clone, next_source) {
                 storage.tree().set_project_settings(target_id, settings).await?;
@@ -1077,6 +1124,9 @@ impl DashboardState {
             .map(|u| u.trim().to_string())
             .filter(|u| !u.is_empty());
         let folders = draft_folders(&draft);
+        let auto_sync_minutes = source_edit
+            .auto_sync
+            .then_some(clamp_source_sync_minutes(source_edit.interval_minutes));
         let next_source = next_url.clone().map(|url| {
             let folder = (had_url.as_deref() == Some(url.as_str()))
                 .then(|| {
@@ -1087,46 +1137,28 @@ impl DashboardState {
                 })
                 .flatten()
                 .filter(|folder| folders.iter().any(|known| &known.id == folder));
-            ImportSource { url, folder }
+            ImportSource {
+                url,
+                folder,
+                auto_sync_minutes,
+            }
         });
         set_draft_source(&mut draft, next_source, source_edit.public_docs);
         let empty_apis = draft_has_no_apis(&draft);
         self.keep_draft(id.clone(), draft.clone(), cx);
+        self.reload_sources(cx);
 
-        let storage = self.storage.clone();
-        let target_id = id.clone();
-        let edit_clone = source_edit.clone();
-        let had_for_prefs = had_url.clone();
-        let next_for_prefs = next_url.clone();
-        let prefs_call: StoreFuture<bool> = Box::pin(async move {
-            let mut prefs = storage.prefs().workspace(target_id.clone()).await.unwrap_or_default();
-            let was_auto_sync = next_for_prefs
-                .as_deref()
-                .is_some_and(|url| prefs.auto_sync_sources.contains_key(url));
-            apply_source_prefs(
-                &mut prefs,
-                had_for_prefs.as_deref(),
-                next_for_prefs.as_deref(),
-                edit_clone.auto_sync,
-                edit_clone.interval_minutes,
-                &folders,
-            );
-            storage.prefs().set_workspace(target_id, prefs).await?;
-            Ok(was_auto_sync)
-        });
-        run_store(cx, prefs_call, move |this, result, cx| {
-            this.reload_sources(cx);
-            let was_auto_sync = result.unwrap_or(false);
-            let url_changed = next_url != had_url;
-            let should_fetch = next_url.as_deref().is_some_and(|url| {
-                url_changed
-                    || (!was_auto_sync && source_edit.auto_sync)
-                    || (empty_apis && (!import::local_address(url) || source_edit.auto_sync))
-            });
-            if should_fetch && let Some(url) = next_url {
-                this.fetch_and_merge_draft_source(id, url, cx);
+        // When server auto-sync is enabled, skip fetching and stuffing a whole-project
+        // snapshot into browser `localStorage`; syncing the draft hands off to the bridge.
+        if !source_edit.auto_sync
+            && let Some(url) = next_url
+        {
+            let url_changed = Some(&url) != had_url.as_ref();
+            let should_fetch = url_changed || (empty_apis && !import::local_address(&url));
+            if should_fetch {
+                self.fetch_and_merge_draft_source(id, url, cx);
             }
-        });
+        }
     }
 
     fn fetch_and_merge_draft_source(&mut self, id: CollectionId, url: String, cx: &mut Context<Self>) {
@@ -2184,6 +2216,7 @@ mod tests {
             Some(ImportSource {
                 url: "https://api.example.com/openapi.json".into(),
                 folder: None,
+                auto_sync_minutes: None,
             })
         );
         assert_eq!(
@@ -2261,7 +2294,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn web_draft_update_with_source_keeps_source_and_merges_into_draft(cx: &mut TestAppContext) {
+    async fn web_draft_update_with_source_keeps_server_schedule_without_prefs_or_whole_draft(cx: &mut TestAppContext) {
         let server = MemoryStore::new().storage();
         let engine: Arc<dyn cyberapi_http::HttpEngine> = Arc::new(SpecEngine(SAMPLE_OPENAPI.into()));
         cx.update(|cx| super::super::AppStore::for_test(server.clone(), engine, cx));
@@ -2270,6 +2303,9 @@ mod tests {
         let state = cx.new(|cx| DashboardState::new(server.clone(), Some(READER.into()), None, cx));
         cx.run_until_parked();
 
+        // When server auto-sync is enabled, web stores `auto_sync_minutes` in
+        // `ImportSource` inside the lightweight changes draft and avoids touching
+        // `WorkspacePrefs.auto_sync_sources` or stuffing `Draft::whole` with fetched APIs.
         state.update(cx, |state, cx| {
             state.update_with_source(
                 shop.id.clone(),
@@ -2286,18 +2322,52 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(state.read_with(cx, |state, _| state.unsynced(&shop.id)), Some(false));
-        assert_eq!(state.read_with(cx, |state, _| state.api_count(&shop.id)), Some(2));
+        assert_eq!(state.read_with(cx, |state, _| state.api_count(&shop.id)), Some(0));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.source_info(&shop.id)),
+            Some(("https://api.example.com/openapi.json".into(), Some(60)))
+        );
         let (source, prefs, _) = state
             .read_with(cx, |state, _| state.load_project_source(&shop.id))
             .await
             .expect("load_project_source");
         assert_eq!(
-            source.as_ref().map(|s| s.url.as_str()),
-            Some("https://api.example.com/openapi.json")
+            source,
+            Some(ImportSource {
+                url: "https://api.example.com/openapi.json".into(),
+                folder: None,
+                auto_sync_minutes: Some(60),
+            })
         );
+        assert!(prefs.auto_sync_sources.is_empty());
+
+        // When auto-sync is off, updating to a public source still fetches and merges into the draft.
+        state.update(cx, |state, cx| {
+            state.update_with_source(
+                shop.id.clone(),
+                edit("shop-draft-manual"),
+                Some(ProjectSourceEdit {
+                    url: Some("https://api.example.com/v2/openapi.json".into()),
+                    auto_sync: false,
+                    interval_minutes: 15,
+                    public_docs: None,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| state.api_count(&shop.id)), Some(2));
+        let (source2, _, _) = state
+            .read_with(cx, |state, _| state.load_project_source(&shop.id))
+            .await
+            .expect("load_project_source");
         assert_eq!(
-            prefs.auto_sync_sources.get("https://api.example.com/openapi.json"),
-            Some(&60)
+            source2,
+            Some(ImportSource {
+                url: "https://api.example.com/v2/openapi.json".into(),
+                folder: None,
+                auto_sync_minutes: None,
+            })
         );
     }
 

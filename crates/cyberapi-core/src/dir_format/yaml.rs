@@ -115,6 +115,8 @@ pub(crate) struct FolderDoc {
     pub variables: Vec<KvParam>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_auto_sync_minutes: Option<u32>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pre_request_script: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -323,6 +325,7 @@ pub(crate) fn doc_to_folder(collection: &CollectionId, doc: FolderDoc, children:
             description: doc.description,
             variables: doc.variables,
             source: doc.source,
+            source_auto_sync_minutes: doc.source_auto_sync_minutes,
             pre_request_script: doc.pre_request_script,
             post_response_script: doc.post_response_script,
             shared_script: doc.shared_script,
@@ -341,6 +344,7 @@ pub(crate) fn folder_to_doc(folder: &Folder) -> FolderDoc {
         headers: normalize_kv_list(&folder.settings.headers),
         variables: normalize_kv_list(&folder.settings.variables),
         source: folder.settings.source.clone(),
+        source_auto_sync_minutes: folder.settings.source_auto_sync_minutes,
         pre_request_script: normalize_newlines(&folder.settings.pre_request_script),
         post_response_script: normalize_newlines(&folder.settings.post_response_script),
         shared_script: normalize_newlines(&folder.settings.shared_script),

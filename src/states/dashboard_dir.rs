@@ -4,6 +4,7 @@
 use super::{DashboardEvent, DashboardState, Desktop, ProjectSourceEdit, apply_source_prefs};
 use crate::states::run_store;
 use cyberapi_core::model::ImportSource;
+use cyberapi_core::prefs::clamp_source_sync_minutes;
 use cyberapi_core::sync::ProjectConfig;
 use cyberapi_store::{NewCollection, StoreFuture};
 use gpui_kit::Context;
@@ -20,13 +21,14 @@ impl DashboardState {
         cx: &mut Context<Self>,
     ) {
         let source_edit = normalize_source_edit(source);
-        apply_dir_metadata(&mut config, &input, source_edit.as_ref());
+        let is_server = self.scope.is_some() || (self.desktop.is_some() && input.owner.is_some());
+        apply_dir_metadata(&mut config, &input, source_edit.as_ref(), is_server);
         let api_count = config.apis.len();
 
         if let Some(desktop) = self.desktop.clone()
             && input.owner.is_some()
         {
-            return self.create_team_project_from_dir(desktop, input, config, source_edit, cx);
+            return self.create_team_project_from_dir(desktop, input, config, cx);
         }
 
         let storage = self.storage.clone();
@@ -34,7 +36,8 @@ impl DashboardState {
         let call: StoreFuture<cyberapi_core::model::Collection> = Box::pin(async move {
             let collection = storage.collections().create(input).await?;
             storage.tree().replace(collection.id.clone(), config, None).await?;
-            if let Some(src) = &src_for_create
+            if !is_server
+                && let Some(src) = &src_for_create
                 && let Some(url) = &src.url
             {
                 let mut prefs = storage
@@ -68,21 +71,12 @@ impl DashboardState {
         desktop: Desktop,
         input: NewCollection,
         config: ProjectConfig,
-        source_edit: Option<ProjectSourceEdit>,
         cx: &mut Context<Self>,
     ) {
-        let local = self.storage.clone();
         let srv = desktop.server.clone();
         let call: StoreFuture<cyberapi_core::model::Collection> = Box::pin(async move {
             let made = srv.collections().create(input).await?;
             srv.tree().replace(made.id.clone(), config, None).await?;
-            if let Some(src) = &source_edit
-                && let Some(url) = &src.url
-            {
-                let mut prefs = local.prefs().workspace(made.id.clone()).await.unwrap_or_default();
-                apply_source_prefs(&mut prefs, None, Some(url), src.auto_sync, src.interval_minutes, &[]);
-                let _ = local.prefs().set_workspace(made.id.clone(), prefs).await;
-            }
             srv.collections().get(made.id).await
         });
 
@@ -105,7 +99,12 @@ fn normalize_source_edit(source: Option<ProjectSourceEdit>) -> Option<ProjectSou
     })
 }
 
-fn apply_dir_metadata(config: &mut ProjectConfig, input: &NewCollection, source_edit: Option<&ProjectSourceEdit>) {
+fn apply_dir_metadata(
+    config: &mut ProjectConfig,
+    input: &NewCollection,
+    source_edit: Option<&ProjectSourceEdit>,
+    is_server: bool,
+) {
     config.name = input.name.clone();
     config.description = input.description.clone();
     let Some(src) = source_edit else {
@@ -121,9 +120,11 @@ fn apply_dir_metadata(config: &mut ProjectConfig, input: &NewCollection, source_
             .as_ref()
             .filter(|existing| &existing.url == url)
             .and_then(|existing| existing.folder.clone());
+        let auto_sync_minutes = (is_server && src.auto_sync).then_some(clamp_source_sync_minutes(src.interval_minutes));
         config.settings.source = Some(ImportSource {
             url: url.clone(),
             folder: keep_folder,
+            auto_sync_minutes,
         });
     }
 }

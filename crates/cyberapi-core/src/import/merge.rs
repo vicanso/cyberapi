@@ -1858,6 +1858,7 @@ mod tests {
                 source: Some(crate::model::ImportSource {
                     url: "https://project.test/openapi.json".into(),
                     folder: None,
+                    auto_sync_minutes: None,
                 }),
                 ..Default::default()
             },
