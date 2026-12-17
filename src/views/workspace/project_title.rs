@@ -49,7 +49,10 @@ impl Render for ProjectTitle {
             .items_center()
             .gap_2()
             .child(self.title(cx))
-            .child(self.environment_switch(cx))
+            .child(crate::views::stop_titlebar_drag(
+                "project-env-container",
+                self.environment_switch(cx),
+            ))
     }
 }
 
@@ -180,7 +183,8 @@ impl ProjectTitle {
                 .flex_none()
                 .items_center()
                 .child(name.mr_2())
-                .child(
+                .child(crate::views::stop_titlebar_drag(
+                    "viewer-status-container",
                     div()
                         .id("viewer-status")
                         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
@@ -190,8 +194,10 @@ impl ProjectTitle {
                                 .rounded_full()
                                 .child(t!("roles.viewer").to_string()),
                         ),
-                )
-                .children(unreachable.map(|note| div().ml_2().child(note)))
+                ))
+                .children(unreachable.map(|note| {
+                    crate::views::stop_titlebar_drag("sync-unreachable-container", div().ml_2().child(note))
+                }))
                 .into_any_element();
         }
         // A long name gives way to the pins beside it.
@@ -202,7 +208,7 @@ impl ProjectTitle {
                     .items_center()
                     .gap_2()
                     .child(name)
-                    .child(note)
+                    .child(crate::views::stop_titlebar_drag("sync-unreachable-container", note))
                     .into_any_element(),
                 None => name.into_any_element(),
             };
@@ -220,24 +226,142 @@ impl ProjectTitle {
             .items_center()
             .gap_1()
             .child(name.mr_1())
-            .child(
+            .child(crate::views::stop_titlebar_drag(
+                "sync-status-container",
                 div()
                     .id("sync-status")
                     .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     .child(crate::views::unsynced_tag().child(label.to_string())),
-            )
+            ))
             // Out of reach, there is nothing to sync with.
             .child(match unreachable {
-                Some(note) => div().ml_1().child(note).into_any_element(),
-                None => Button::new("sync-push")
-                    .ghost()
-                    .xsmall()
-                    .icon(gpui_kit::assets::IconName::CloudUpload)
-                    .label(t!("sync.sync").to_string())
-                    .loading(syncing)
-                    .on_click(move |_, _, cx| state.update(cx, |state, cx| state.sync(false, cx)))
-                    .into_any_element(),
+                Some(note) => crate::views::stop_titlebar_drag("sync-unreachable-container", div().ml_1().child(note)),
+                None => crate::views::stop_titlebar_drag(
+                    "sync-push-container",
+                    Button::new("sync-push")
+                        .ghost()
+                        .xsmall()
+                        .icon(gpui_kit::assets::IconName::CloudUpload)
+                        .label(t!("sync.sync").to_string())
+                        .loading(syncing)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| state.flush_editors(cx));
+                            state.update(cx, |state, cx| state.sync(false, cx));
+                        }),
+                ),
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::states::{AppStore, ServerCopy, WorkspaceEvent};
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::component::{Root, TitleBar};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    struct NoEngine;
+
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    struct Host {
+        title: Entity<ProjectTitle>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(TitleBar::new().w_full().child(self.title.clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn sync_button_in_titlebar_occludes_drag_and_triggers_sync(cx: &mut TestAppContext) {
+        let server = MemoryStore::new().storage();
+        let collection = server
+            .collections()
+            .create(NewCollection {
+                name: "demo".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create");
+        let engine: Arc<dyn HttpEngine> = Arc::new(NoEngine);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::for_test(server.clone(), engine, cx);
+        });
+
+        let workspace = cx.new(|cx| {
+            let mut sender = AppStore::global(cx).sender(cx);
+            let copy = ServerCopy::page(&collection, "alice".into());
+            sender.storage = copy.0.storage(&server);
+            WorkspaceState::server_copy(sender, collection, server.clone(), copy, cx)
+        });
+        cx.run_until_parked();
+
+        let events: Rc<RefCell<Vec<String>>> = Rc::default();
+        let seen = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+                seen.borrow_mut().push(format!("{event:?}"));
+            })
+            .detach();
+        });
+
+        workspace.update(cx, |state, cx| {
+            state.create_api(None, "article".into(), cx);
+        });
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |state, _| state.unsynced()));
+
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                let title = cx.new(|cx| ProjectTitle::new(workspace.clone(), cx));
+                let host = cx.new(|_| Host { title });
+                Root::new(host, window, cx)
+            })
+            .into();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let env_path = format!("{:?}", window.find("environment-switch").path());
+            assert!(
+                env_path.contains("project-env-container"),
+                "environment switch must be wrapped by stop_titlebar_drag: {env_path}"
+            );
+            let sync_path = format!("{:?}", window.find("sync-push").path());
+            assert!(
+                sync_path.contains("sync-push-container"),
+                "sync button must be wrapped by stop_titlebar_drag: {sync_path}"
+            );
+            window.click("sync-push", cx);
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+
+        let heard = events.borrow();
+        assert!(
+            heard.iter().any(|e| e == "FlushEditors"),
+            "expected FlushEditors before sync: {heard:?}"
+        );
+        assert!(
+            heard.iter().any(|e| e == "Synced"),
+            "expected Synced when clicking sync-push in TitleBar: {heard:?}"
+        );
+        drop(heard);
+        assert!(!workspace.read_with(cx, |state, _| state.unsynced()));
     }
 }
