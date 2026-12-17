@@ -56,6 +56,8 @@ enum Command {
     Import,
     ImportFromGitMirror,
     SyncSource,
+    CopyApiMarkdown,
+    CopyProjectMarkdown,
     Run,
     RunRecords,
     Monitors,
@@ -78,6 +80,8 @@ impl Command {
             Self::Import => t!("import.title"),
             Self::ImportFromGitMirror => t!("import.from_mirror"),
             Self::SyncSource => t!("source.open"),
+            Self::CopyApiMarkdown => t!("docs.copy_markdown"),
+            Self::CopyProjectMarkdown => t!("docs.copy_project_markdown"),
             Self::Run => t!("run.project"),
             Self::RunRecords => t!("run_records.open"),
             Self::Monitors => t!("monitors.open"),
@@ -101,6 +105,7 @@ impl Command {
             Self::Import => Icons::Import,
             Self::ImportFromGitMirror => Icons::Import,
             Self::SyncSource => Icons::RefreshCw,
+            Self::CopyApiMarkdown | Self::CopyProjectMarkdown => Icons::BookOpen,
             Self::Run => Icons::Play,
             Self::RunRecords => Icons::ListTree,
             Self::Monitors => Icons::Monitor,
@@ -222,6 +227,10 @@ impl PaletteView {
             if crate::this_build::load_tests() && workspace.read(cx).opened().is_some() {
                 commands.push(Command::LoadTest);
             }
+            if workspace.read(cx).opened().is_some() {
+                commands.push(Command::CopyApiMarkdown);
+            }
+            commands.push(Command::CopyProjectMarkdown);
             commands.extend([Command::Run, Command::RunRecords]);
             if workspace.read(cx).keeps_monitors(cx) {
                 commands.extend([Command::Monitors, Command::NotificationChannels]);
@@ -339,6 +348,15 @@ impl PaletteView {
                     super::mirror_import_dialog::open_mirror_import_dialog(weak, window, cx)
                 }
                 (Command::SyncSource, _, Some(state)) => super::source_dialog::open_source_dialog(state, window, cx),
+                (Command::CopyApiMarkdown, _, Some(state)) => {
+                    let opened = state.read(cx).opened().cloned();
+                    if let Some(id) = opened {
+                        state.update(cx, |state, cx| state.copy_api_markdown(id, cx));
+                    }
+                }
+                (Command::CopyProjectMarkdown, _, Some(state)) => {
+                    state.update(cx, |state, cx| state.copy_project_markdown(cx));
+                }
                 (Command::Run, _, Some(state)) => open_run_dialog(state, None, window, cx),
                 (Command::RunRecords, _, Some(state)) => {
                     super::run_records_dialog::open_run_records_dialog(state, None, None, window, cx)

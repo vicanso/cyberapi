@@ -975,6 +975,24 @@ impl ResponsePanel {
                                 .on_click(cx.listener(|this, _, window, cx| this.toggle_filter(window, cx))),
                         )
                     })
+                    .child(
+                        Button::new("response-copy-markdown")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::BookOpen)
+                            .tooltip(t!("docs.copy_markdown").to_string())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let md = {
+                                    let api = this.api.read(cx);
+                                    this.workspace.read(cx).export_api_markdown(api.api(), api.request())
+                                };
+                                cx.write_to_clipboard(ClipboardItem::new_string(md));
+                                window.push_notification(
+                                    Notification::success(t!("docs.markdown_copied").to_string()),
+                                    cx,
+                                );
+                            })),
+                    )
                     .child({
                         let button = Button::new("response-curl")
                             .ghost()

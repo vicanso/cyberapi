@@ -670,6 +670,15 @@ impl WorkspaceView {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.clone()));
                     window.push_notification(Notification::success(crate::views::copied_code(*target, code)), cx);
                 }
+                WorkspaceEvent::Markdown(scope, markdown) => {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(markdown.clone()));
+                    let message = match scope {
+                        crate::states::MarkdownScope::Api => t!("docs.markdown_copied"),
+                        crate::states::MarkdownScope::Folder => t!("docs.folder_markdown_copied"),
+                        crate::states::MarkdownScope::Project => t!("docs.project_markdown_copied"),
+                    };
+                    window.push_notification(Notification::success(message.to_string()), cx);
+                }
                 WorkspaceEvent::CurlFailed(message) => {
                     window.push_notification(Notification::error(message.clone()), cx);
                 }

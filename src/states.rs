@@ -43,7 +43,7 @@ pub use self_check::SelfCheckState;
 pub use server::{ServerEvent, ServerState, ServerStatus, SignInFailure};
 pub use update::{Delivery, Installer, UpdateEvent, UpdateInfo, UpdatePhase, UpdateState};
 pub use variables::{VariablesEvent, VariablesState};
-pub use workspace::{HintTarget, ProducerSendResult, WorkspaceEvent, WorkspaceState};
+pub use workspace::{HintTarget, MarkdownScope, ProducerSendResult, WorkspaceEvent, WorkspaceState};
 pub use workspace_runtime::RuntimeVarRow;
 
 use async_lock::Mutex;

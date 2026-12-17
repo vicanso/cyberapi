@@ -484,13 +484,14 @@ impl Render for TabsBar {
                         }),
                     )
                     .context_menu(move |menu, _, _| {
-                        let (close, others, right, all) = (
+                        let (close, others, right, all, md) = (
+                            menu_state.clone(),
                             menu_state.clone(),
                             menu_state.clone(),
                             menu_state.clone(),
                             menu_state.clone(),
                         );
-                        let (close_id, others_id, right_id) = (id.clone(), id.clone(), id.clone());
+                        let (close_id, others_id, right_id, md_id) = (id.clone(), id.clone(), id.clone(), id.clone());
                         let menu = if scratch && editable {
                             let (save, save_id, save_name) = (menu_state.clone(), id.clone(), name.clone());
                             menu.item(PopupMenuItem::new(t!("workspace.save_scratch").to_string()).on_click(
@@ -538,12 +539,15 @@ impl Render for TabsBar {
                         } else {
                             menu
                         };
-                        let menu = if crate::this_build::opens_windows() || crate::this_build::load_tests() {
-                            menu.separator()
-                        } else {
-                            menu
-                        };
                         let menu = menu
+                            .item(
+                                PopupMenuItem::new(t!("docs.copy_markdown").to_string())
+                                    .icon(Icons::BookOpen)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = md.update(cx, |state, cx| state.copy_api_markdown(md_id.clone(), cx));
+                                    }),
+                            )
+                            .separator()
                             .item(PopupMenuItem::new(t!("workspace.close_tab").to_string()).on_click(
                                 move |_, _, cx| {
                                     let _ = close.update(cx, |state, cx| state.close_tab(&close_id, cx));

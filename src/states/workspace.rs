@@ -94,6 +94,14 @@ fn scratch_id() -> ItemId {
     ItemId::new(format!("scratch-{millis}-{n}"))
 }
 
+/// Scope of rendered Markdown documentation emitted for the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkdownScope {
+    Api,
+    Folder,
+    Project,
+}
+
 /// What the view should tell the reader about.
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
@@ -172,6 +180,8 @@ pub enum WorkspaceEvent {
     },
     /// One API's record, for the clipboard, once its request was read.
     ApiConfig(String),
+    /// R3: rendered API, folder or project Markdown documentation for the clipboard.
+    Markdown(MarkdownScope, String),
 }
 
 /// A13 / M6: which scope's template hints (`variables` and `shared_script`
@@ -5007,8 +5017,8 @@ impl WorkspaceState {
             .collect()
     }
 
-    /// R3: renders one API (using the editor's live request) as standalone Markdown
-    /// with inherited headers/auth and secrets masked.
+    /// R3: renders one API (using the editor's live request) as standalone LLM-friendly
+    /// Markdown with Base URL environments, inherited headers/auth, and secrets masked.
     pub fn export_api_markdown(&self, id: &ItemId, request: &HttpRequest) -> String {
         let name = self
             .tree
@@ -5023,7 +5033,71 @@ impl WorkspaceState {
             ..Default::default()
         };
         let variables = self.doc_variables();
-        cyberapi_core::markdown_docs::render_api(&self.data, &api, &variables)
+        cyberapi_core::markdown_docs::render_api_with_envs(&self.data, &api, &self.named, &variables)
+    }
+
+    fn tree_data_with_live_requests(&self, cx: &App) -> cyberapi_core::tree::TreeData {
+        let mut data = self.data.clone();
+        for api in &mut data.apis {
+            if let Some(open) = self.kept.get(&api.id) {
+                api.request = open.read(cx).request().clone();
+            }
+        }
+        data
+    }
+
+    /// Copies standalone LLM-friendly Markdown for a single API (loading its body if needed).
+    pub fn copy_api_markdown(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        if let Some(open) = self.kept.get(&id) {
+            let md = self.export_api_markdown(&id, open.read(cx).request());
+            cx.emit(WorkspaceEvent::Markdown(MarkdownScope::Api, md));
+            return;
+        }
+        if !self.is_scratch(&id) && !self.loaded.contains_key(&id) {
+            self.with_bodies(
+                vec![id.clone()],
+                Box::new(move |this, cx| this.copy_api_markdown(id, cx)),
+                cx,
+            );
+            return;
+        }
+        let Some(request) = self
+            .data
+            .apis
+            .iter()
+            .find(|api| api.id == id)
+            .map(|api| api.request.clone())
+        else {
+            return;
+        };
+        let md = self.export_api_markdown(&id, &request);
+        cx.emit(WorkspaceEvent::Markdown(MarkdownScope::Api, md));
+    }
+
+    /// Copies standalone GitHub-Flavored Markdown documentation for a folder subtree.
+    pub fn copy_folder_markdown(&mut self, folder: ItemId, cx: &mut Context<Self>) {
+        let ids = self.apis_in(Some(&folder));
+        if !self.bodies_present(&ids) {
+            self.with_bodies(ids, Box::new(move |this, cx| this.copy_folder_markdown(folder, cx)), cx);
+            return;
+        }
+        let data = self.tree_data_with_live_requests(cx);
+        let variables = self.doc_variables();
+        let md = cyberapi_core::markdown_docs::render_folder(&self.collection, &data, &folder, &self.named, &variables);
+        cx.emit(WorkspaceEvent::Markdown(MarkdownScope::Folder, md));
+    }
+
+    /// Copies standalone GitHub-Flavored Markdown documentation for the full project.
+    pub fn copy_project_markdown(&mut self, cx: &mut Context<Self>) {
+        let ids = self.apis_in(None);
+        if !self.bodies_present(&ids) {
+            self.with_bodies(ids, Box::new(move |this, cx| this.copy_project_markdown(cx)), cx);
+            return;
+        }
+        let data = self.tree_data_with_live_requests(cx);
+        let variables = self.doc_variables();
+        let md = cyberapi_core::markdown_docs::render(&self.collection, &data, &self.named, &variables);
+        cx.emit(WorkspaceEvent::Markdown(MarkdownScope::Project, md));
     }
 
     /// F3.6. The view asks first. What was removed leaves the reader's state
@@ -9951,5 +10025,158 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[gpui_kit::test]
+    async fn copy_markdown_covers_api_folder_and_project_with_envs_live_edits_and_masked_secrets(
+        cx: &mut TestAppContext,
+    ) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let folder = storage
+            .tree()
+            .create_folder(collection.id.clone(), None, "Orders".into())
+            .await
+            .expect("folder")
+            .item;
+        let api_open = storage
+            .tree()
+            .create_api(collection.id.clone(), Some(folder.id.clone()), "Create Order".into())
+            .await
+            .expect("api_open")
+            .item;
+        storage
+            .tree()
+            .save_request(
+                collection.id.clone(),
+                api_open.id.clone(),
+                HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "{{HOST}}/orders".into(),
+                    description: "Original description".into(),
+                    auth: Auth::Bearer {
+                        token: "top-secret-bearer".into(),
+                    },
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("save api_open");
+        let api_lazy = storage
+            .tree()
+            .create_api(collection.id.clone(), Some(folder.id.clone()), "List Orders".into())
+            .await
+            .expect("api_lazy")
+            .item;
+        storage
+            .tree()
+            .save_request(
+                collection.id.clone(),
+                api_lazy.id.clone(),
+                HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "{{HOST}}/orders".into(),
+                    description: "Lazy fetched body".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("save api_lazy");
+
+        let prod = storage
+            .variables()
+            .create_environment(collection.id.clone(), "Prod".into())
+            .await
+            .expect("env");
+        storage
+            .variables()
+            .create(NewVariable {
+                collection: collection.id.clone(),
+                category: VariableCategory::Environment,
+                name: "HOST".into(),
+                value: "https://api.example.com".into(),
+                enabled: true,
+                environment: Some(prod.id.clone()),
+            })
+            .await
+            .expect("public host");
+        let secret_host = storage
+            .variables()
+            .create(NewVariable {
+                collection: collection.id.clone(),
+                category: VariableCategory::Environment,
+                name: "HOST".into(),
+                value: "https://secret-host.internal".into(),
+                enabled: true,
+                environment: None,
+            })
+            .await
+            .expect("secret host");
+        storage
+            .tree()
+            .set_project_settings(
+                collection.id.clone(),
+                ProjectSettings {
+                    secret_variables: vec![secret_host.id],
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("set secrets");
+
+        let state = open(&storage, collection.clone(), cx);
+        let events: Rc<RefCell<Vec<(MarkdownScope, String)>>> = Rc::default();
+        let heard = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&state, move |_, event, _| {
+                if let WorkspaceEvent::Markdown(scope, md) = event {
+                    heard.borrow_mut().push((*scope, md.clone()));
+                }
+            })
+            .detach();
+        });
+
+        // 1. Copy an unloaded API lazily loads its body and includes `### Base URL` with secrets masked.
+        state.update(cx, |state, cx| state.copy_api_markdown(api_lazy.id.clone(), cx));
+        cx.run_until_parked();
+        {
+            let recorded = events.borrow();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, MarkdownScope::Api);
+            assert!(recorded[0].1.starts_with("## List Orders\n"));
+            assert!(recorded[0].1.contains("Lazy fetched body"));
+            assert!(recorded[0].1.contains("### Base URL\n"));
+            assert!(recorded[0].1.contains("| Prod | `https://api.example.com` |"));
+            assert!(recorded[0].1.contains("| Shared | `***` |"));
+            assert!(!recorded[0].1.contains("secret-host.internal"));
+        }
+
+        // 2. Open `api_open`, make a live unsaved edit, and copy folder & project Markdown.
+        state.update(cx, |state, cx| state.select(&api_open.id, cx));
+        cx.run_until_parked();
+        let open_entity = state.read_with(cx, |state, _| state.api().cloned().expect("open api"));
+        open_entity.update(cx, |api, cx| {
+            api.set_description("Unsaved live description".into(), cx);
+        });
+
+        state.update(cx, |state, cx| state.copy_folder_markdown(folder.id.clone(), cx));
+        state.update(cx, |state, cx| state.copy_project_markdown(cx));
+        cx.run_until_parked();
+
+        let recorded = events.borrow();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[1].0, MarkdownScope::Folder);
+        assert!(recorded[1].1.starts_with("# Orders\n"));
+        assert!(recorded[1].1.contains("Unsaved live description"));
+        assert!(recorded[1].1.contains("Lazy fetched body"));
+        assert!(!recorded[1].1.contains("top-secret-bearer"));
+        assert!(!recorded[1].1.contains("secret-host.internal"));
+
+        assert_eq!(recorded[2].0, MarkdownScope::Project);
+        assert!(recorded[2].1.starts_with(&format!("# {}\n", collection.name)));
+        assert!(recorded[2].1.contains("Unsaved live description"));
+        assert!(recorded[2].1.contains("## Base URL\n"));
+        assert!(!recorded[2].1.contains("top-secret-bearer"));
+        assert!(!recorded[2].1.contains("secret-host.internal"));
     }
 }

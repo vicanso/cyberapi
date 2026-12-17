@@ -1395,6 +1395,72 @@ async fn a_published_project_can_be_read_without_signing_in() {
         .expect("an answer");
     assert_eq!(fresh.status(), StatusCode::NOT_MODIFIED);
 
+    // Direct Markdown endpoint (`?format=md` and `Accept: text/markdown`) for LLMs.
+    let md_query_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{path}?format=md"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(md_query_res.status(), StatusCode::OK);
+    assert_eq!(
+        md_query_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+    let md_etag = md_query_res
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .expect("md etag")
+        .to_string();
+    assert_ne!(md_etag, etag);
+    let md_bytes = md_query_res.into_body().collect().await.expect("md body").to_bytes();
+    let md_body = String::from_utf8_lossy(&md_bytes);
+    assert!(md_body.starts_with("# Harbor\n"), "{md_body}");
+    assert!(md_body.contains("`/ping`"), "{md_body}");
+    assert!(!md_body.contains("<!DOCTYPE html>"), "{md_body}");
+    assert!(!md_body.contains("hunter2") && !md_body.contains("s3cret"), "{md_body}");
+
+    let md_accept_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header(header::ACCEPT, "text/markdown")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(md_accept_res.status(), StatusCode::OK);
+    assert_eq!(
+        md_accept_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+
+    let md_fresh = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{path}?format=md"))
+                .header(header::IF_NONE_MATCH, &md_etag)
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(md_fresh.status(), StatusCode::NOT_MODIFIED);
+
     storage
         .tree()
         .set_project_settings(project.id.clone(), ProjectSettings::default())

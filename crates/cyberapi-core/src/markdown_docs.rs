@@ -42,14 +42,50 @@ pub fn render_folder(
     render_scope(collection, data, Some(folder), environments, variables)
 }
 
-/// Renders a single API as standalone Markdown (used by "Copy Markdown" in Docs).
+/// Renders a single API as standalone Markdown.
 pub fn render_api(data: &TreeData, api: &ApiSetting, variables: &[Variable]) -> String {
+    render_api_with_envs(data, api, &[], variables)
+}
+
+/// Renders a single API as standalone LLM-friendly Markdown, including a
+/// compact Base URL table when its leading environment variable is defined.
+pub fn render_api_with_envs(
+    data: &TreeData,
+    api: &ApiSetting,
+    environments: &[Environment],
+    variables: &[Variable],
+) -> String {
     let prefixes: Vec<String> = split_env_prefix(&api.request.uri)
         .0
         .map(|name| vec![name.to_string()])
         .unwrap_or_default();
     let mut out = String::new();
-    render_api_section(data, api, variables, &prefixes, 2, &mut out);
+    render_api_section(data, api, Some(environments), variables, &prefixes, 2, &mut out);
+    out.trim_end().to_string() + "\n"
+}
+
+/// Renders the project's or folder's Base URL table in Markdown (`## Base URL`),
+/// or an empty string when no leading environment variable applies.
+pub(crate) fn render_env_section_md(
+    data: &TreeData,
+    environments: &[Environment],
+    variables: &[Variable],
+    prefixes: &[String],
+) -> String {
+    let mut out = String::new();
+    render_env_section_at(data, environments, variables, prefixes, 2, &mut out);
+    out
+}
+
+/// Renders one API card section for HTML-embedded Markdown copying (`### Title`).
+pub(crate) fn render_api_card_md(
+    data: &TreeData,
+    api: &ApiSetting,
+    variables: &[Variable],
+    prefixes: &[String],
+) -> String {
+    let mut out = String::new();
+    render_api_section(data, api, None, variables, prefixes, 3, &mut out);
     out.trim_end().to_string() + "\n"
 }
 
@@ -86,7 +122,7 @@ fn render_scope(
         let _ = writeln!(out, "{}\n", desc.trim());
     }
 
-    render_env_section(data, environments, variables, &prefixes, &mut out);
+    render_env_section_at(data, environments, variables, &prefixes, 2, &mut out);
 
     let mut slugs = HashMap::new();
     let mut toc = Vec::new();
@@ -165,11 +201,12 @@ fn md_anchor(heading: &str) -> String {
     if out.is_empty() { "section".into() } else { out }
 }
 
-fn render_env_section(
+fn render_env_section_at(
     data: &TreeData,
     environments: &[Environment],
     variables: &[Variable],
     prefixes: &[String],
+    heading_level: usize,
     out: &mut String,
 ) {
     if prefixes.is_empty() {
@@ -183,7 +220,8 @@ fn render_env_section(
     {
         return;
     }
-    let _ = writeln!(out, "## Base URL\n");
+    let hashes = "#".repeat(heading_level);
+    let _ = writeln!(out, "{hashes} Base URL\n");
     for name in prefixes {
         let mut rows: Vec<&Variable> = variables
             .iter()
@@ -241,7 +279,7 @@ fn walk_items(
             let children = tree.get(id).map(|node| node.children().to_vec()).unwrap_or_default();
             walk_items(data, tree, &children, &next_path, variables, prefixes, out);
         } else if let Some(api) = data.apis.iter().find(|a| &a.id == id) {
-            render_api_section(data, api, variables, prefixes, 3, out);
+            render_api_section(data, api, None, variables, prefixes, 3, out);
         }
     }
 }
@@ -249,6 +287,7 @@ fn walk_items(
 fn render_api_section(
     data: &TreeData,
     api: &ApiSetting,
+    environments: Option<&[Environment]>,
     variables: &[Variable],
     prefixes: &[String],
     heading_level: usize,
@@ -277,6 +316,10 @@ fn render_api_section(
     let description = joined_description(&extra, &req.description);
     if !description.trim().is_empty() {
         let _ = writeln!(out, "{}\n", description.trim());
+    }
+
+    if let Some(envs) = environments {
+        render_env_section_at(data, envs, variables, prefixes, heading_level + 1, out);
     }
 
     let params = collect_doc_params(data, api);
@@ -710,5 +753,78 @@ mod tests {
         let grpc_md = render_api(&data, &grpc_api, &[]);
         assert!(grpc_md.contains("````json"));
         assert!(grpc_md.contains("grpcurl"));
+    }
+
+    #[test]
+    fn render_api_with_envs_includes_masked_base_urls_only_when_defined() {
+        let secret_id: crate::VariableId = "01SEC".into();
+        let data = TreeData {
+            apis: vec![
+                ApiSetting {
+                    id: "01API_ENV".into(),
+                    name: "Get Order".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "{{API_HOST}}/orders/:id".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ApiSetting {
+                    id: "01API_ABS".into(),
+                    name: "Absolute".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "https://api.example.com/ping".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            settings: ProjectSettings {
+                secret_variables: vec![secret_id.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let envs = vec![Environment {
+            id: "01PROD".into(),
+            name: "Prod".into(),
+            ..Default::default()
+        }];
+        let vars = vec![
+            Variable {
+                id: "01PUB".into(),
+                collection: "01PROJ".into(),
+                name: "API_HOST".into(),
+                value: "https://prod.example.com".into(),
+                enabled: true,
+                category: VariableCategory::Environment,
+                environment: Some("01PROD".into()),
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+            Variable {
+                id: secret_id,
+                collection: "01PROJ".into(),
+                name: "API_HOST".into(),
+                value: "https://secret.example.com".into(),
+                enabled: true,
+                category: VariableCategory::Environment,
+                environment: None,
+                created_at: Default::default(),
+                updated_at: Default::default(),
+            },
+        ];
+
+        let with_env = render_api_with_envs(&data, &data.apis[0], &envs, &vars);
+        assert!(with_env.starts_with("## Get Order\n"));
+        assert!(with_env.contains("### Base URL\n"));
+        assert!(with_env.contains("| Prod | `https://prod.example.com` |"));
+        assert!(with_env.contains("| Shared | `***` |"));
+        assert!(!with_env.contains("secret.example.com"));
+
+        let without_env = render_api_with_envs(&data, &data.apis[1], &envs, &vars);
+        assert!(!without_env.contains("Base URL"));
     }
 }

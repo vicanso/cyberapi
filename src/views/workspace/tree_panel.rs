@@ -1290,6 +1290,14 @@ fn project_more_menu(
         )
     });
     // F11.1: a viewer may export too.
+    let for_md = state.clone();
+    let menu = menu.item(
+        PopupMenuItem::new(t!("docs.copy_project_markdown").to_string())
+            .icon(Icons::BookOpen)
+            .on_click(move |_, _, cx| {
+                let _ = for_md.update(cx, |state, cx| state.copy_project_markdown(cx));
+            }),
+    );
     export_menu(menu, t!("export.project").to_string(), &for_export, None, window, cx)
 }
 
@@ -1406,6 +1414,14 @@ fn item_menu(
             } else {
                 menu
             };
+            let (for_md, md_folder) = (state.clone(), id.clone());
+            let menu = menu.item(
+                PopupMenuItem::new(t!("docs.copy_folder_markdown").to_string())
+                    .icon(Icons::BookOpen)
+                    .on_click(move |_, _, cx| {
+                        let _ = for_md.update(cx, |state, cx| state.copy_folder_markdown(md_folder.clone(), cx));
+                    }),
+            );
             export_menu(
                 menu,
                 t!("export.folder").to_string(),
@@ -1419,6 +1435,7 @@ fn item_menu(
             let (state, id) = (state.clone(), id.clone());
             let (config_state, config_id) = (state.clone(), id.clone());
             let (curl_state, curl_id) = (state.clone(), id.clone());
+            let (md_state, md_id) = (state.clone(), id.clone());
             let (label, pin_icon) = if pinned {
                 (t!("workspace.unpin"), Icons::PinOff)
             } else {
@@ -1468,6 +1485,13 @@ fn item_menu(
                     },
                 )
             })
+            .item(
+                PopupMenuItem::new(t!("docs.copy_markdown").to_string())
+                    .icon(Icons::BookOpen)
+                    .on_click(move |_, _, cx| {
+                        let _ = md_state.update(cx, |state, cx| state.copy_api_markdown(md_id.clone(), cx));
+                    }),
+            )
             .item(
                 PopupMenuItem::new(label.to_string())
                     .icon(pin_icon)

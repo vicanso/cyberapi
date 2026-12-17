@@ -1471,7 +1471,11 @@ public_hint = "When this is on, anyone with the address can read the online docu
 public_after_sync = "Saved with the project's other changes. The page follows this switch after the next sync."
 public_loading = "Reading whether this page is public."
 copy_markdown = "Copy Markdown"
+copy_folder_markdown = "Copy folder Markdown"
+copy_project_markdown = "Copy project Markdown"
 markdown_copied = "API Markdown copied to clipboard."
+folder_markdown_copied = "Folder Markdown copied to clipboard."
+project_markdown_copied = "Project Markdown copied to clipboard."
 
 [versions]
 open = "Versions…"

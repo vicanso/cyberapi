@@ -14,42 +14,60 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use cyberapi_core::CollectionId;
-use cyberapi_core::html_docs;
 use cyberapi_core::model::VariableCategory;
+use cyberapi_core::{html_docs, markdown_docs};
 use cyberapi_store::StoreError;
 use cyberapi_store_sql::{PublishedDocs, PublishedFetch};
 use std::sync::{Arc, Mutex};
 
 const MAX_CACHED_PAGES: usize = 64;
 
-/// Rendered documentation for one `(project, revision, html_docs::RENDER)`.
-/// A new process starts empty, so a renderer change cannot serve the old HTML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocsFormat {
+    Html,
+    Markdown,
+}
+
+struct CachedDoc {
+    project: CollectionId,
+    revision: u64,
+    format: DocsFormat,
+    body: Arc<str>,
+}
+
+/// Rendered documentation for one `(project, revision, format, html_docs::RENDER)`.
+/// A new process starts empty, so a renderer change cannot serve the old page.
 #[derive(Default)]
 pub struct HtmlCache {
-    entries: Mutex<Vec<(CollectionId, u64, Arc<str>)>>,
+    entries: Mutex<Vec<CachedDoc>>,
 }
 
 impl HtmlCache {
-    pub fn get(&self, project: &CollectionId, revision: u64) -> Option<Arc<str>> {
+    pub fn get(&self, project: &CollectionId, revision: u64, format: DocsFormat) -> Option<Arc<str>> {
         let mut guard = self.entries.lock().ok()?;
         let pos = guard
             .iter()
-            .position(|(id, rev, _)| id == project && *rev == revision)?;
+            .position(|entry| &entry.project == project && entry.revision == revision && entry.format == format)?;
         let entry = guard.remove(pos);
-        let html = Arc::clone(&entry.2);
+        let body = Arc::clone(&entry.body);
         guard.push(entry);
-        Some(html)
+        Some(body)
     }
 
-    pub fn put(&self, project: CollectionId, revision: u64, html: Arc<str>) {
+    pub fn put(&self, project: CollectionId, revision: u64, format: DocsFormat, body: Arc<str>) {
         let Ok(mut guard) = self.entries.lock() else {
             return;
         };
-        guard.retain(|(id, _, _)| id != &project);
+        guard.retain(|entry| !(entry.project == project && entry.format == format));
         if guard.len() >= MAX_CACHED_PAGES {
             guard.remove(0);
         }
-        guard.push((project, revision, html));
+        guard.push(CachedDoc {
+            project,
+            revision,
+            format,
+            body,
+        });
     }
 }
 
@@ -60,6 +78,11 @@ const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'un
 pub async fn get(State(bridge): State<Bridge>, Path(project): Path<String>, request: Request) -> Response {
     let id = CollectionId::from(project);
     let headers = request.headers().clone();
+    let format = if wants_markdown(request.uri().query(), &headers) {
+        DocsFormat::Markdown
+    } else {
+        DocsFormat::Html
+    };
     let cache = Arc::clone(&bridge.inner.docs_html);
     // Published first, so a stale `?token=` does not turn a public page
     // into a 401, and a private id is not distinguished from a missing one.
@@ -69,17 +92,17 @@ pub async fn get(State(bridge): State<Bridge>, Path(project): Path<String>, requ
         .inner
         .store
         .published_docs(&id, |collection| {
-            page_missing(&cache, &id, collection.revision, &headers)
+            page_missing(&cache, &id, collection.revision, format, &headers)
         })
         .await;
     match fetched {
-        Ok(PublishedFetch::Ready(published)) => return serve_loaded(&cache, &id, &published),
+        Ok(PublishedFetch::Ready(published)) => return serve_loaded(&cache, &id, format, &published),
         Ok(PublishedFetch::Revision(revision)) => {
-            if let Some(response) = kept_answer(&cache, &id, revision, &headers) {
+            if let Some(response) = kept_answer(&cache, &id, revision, format, &headers) {
                 return response;
             }
             match bridge.inner.store.published_docs(&id, |_| true).await {
-                Ok(PublishedFetch::Ready(published)) => return serve_loaded(&cache, &id, &published),
+                Ok(PublishedFetch::Ready(published)) => return serve_loaded(&cache, &id, format, &published),
                 Ok(PublishedFetch::NotPublished) => {}
                 Ok(PublishedFetch::Revision(_)) => {
                     return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -103,7 +126,8 @@ pub async fn get(State(bridge): State<Bridge>, Path(project): Path<String>, requ
         Err(status) => {
             // The path only: a `?token=` that did not sign in must not be
             // copied onto the sign-in address.
-            if status == StatusCode::UNAUTHORIZED && browser_navigation(request.headers()) {
+            if status == StatusCode::UNAUTHORIZED && format == DocsFormat::Html && browser_navigation(request.headers())
+            {
                 return sign_in_redirect(&bridge.inner.base_path, request.uri().path());
             }
             return (
@@ -129,7 +153,7 @@ pub async fn get(State(bridge): State<Bridge>, Path(project): Path<String>, requ
     // Signed in, and allowed to see it: the validator can answer before
     // the tree is read. A page that was public and is not any more never
     // reaches here without a session, so its old validator is not a 304.
-    if let Some(response) = kept_answer(&cache, &id, collection.revision, &headers) {
+    if let Some(response) = kept_answer(&cache, &id, collection.revision, format, &headers) {
         return response;
     }
     let tree = match storage.tree().load(id.clone()).await {
@@ -149,6 +173,7 @@ pub async fn get(State(bridge): State<Bridge>, Path(project): Path<String>, requ
     serve_loaded(
         &cache,
         &id,
+        format,
         &PublishedDocs {
             collection,
             tree,
@@ -161,39 +186,63 @@ pub async fn get(State(bridge): State<Bridge>, Path(project): Path<String>, requ
 /// The tree is needed when neither the validator nor a rendered copy of
 /// this revision can answer. Checked again after the project is known to
 /// be public, or after the caller has signed in and may see it.
-fn page_missing(cache: &HtmlCache, id: &CollectionId, revision: u64, headers: &HeaderMap) -> bool {
-    kept_answer(cache, id, revision, headers).is_none()
+fn page_missing(cache: &HtmlCache, id: &CollectionId, revision: u64, format: DocsFormat, headers: &HeaderMap) -> bool {
+    kept_answer(cache, id, revision, format, headers).is_none()
 }
 
 /// `304` when the validator matches, or the rendered page when this
 /// process still has it. `None` when the tree has to be read.
-fn kept_answer(cache: &HtmlCache, id: &CollectionId, revision: u64, headers: &HeaderMap) -> Option<Response> {
-    let etag = docs_etag(revision);
+fn kept_answer(
+    cache: &HtmlCache,
+    id: &CollectionId,
+    revision: u64,
+    format: DocsFormat,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    let etag = docs_etag(revision, format);
     let if_none_match = headers.get(header::IF_NONE_MATCH).and_then(|value| value.to_str().ok());
     if if_none_match.is_some_and(|header| etag_matches(header, &etag)) {
         return Some(not_modified(&etag));
     }
-    cache.get(id, revision).map(|html| page(&etag, html.to_string()))
+    cache
+        .get(id, revision, format)
+        .map(|body| page(&etag, format, body.to_string()))
 }
 
-fn serve_loaded(cache: &HtmlCache, id: &CollectionId, published: &PublishedDocs) -> Response {
-    let etag = docs_etag(published.collection.revision);
-    let html = render_page(published);
-    cache.put(id.clone(), published.collection.revision, Arc::from(html.as_str()));
-    page(&etag, html)
+fn serve_loaded(cache: &HtmlCache, id: &CollectionId, format: DocsFormat, published: &PublishedDocs) -> Response {
+    let etag = docs_etag(published.collection.revision, format);
+    let body = render_page(format, published);
+    cache.put(
+        id.clone(),
+        published.collection.revision,
+        format,
+        Arc::from(body.as_str()),
+    );
+    page(&etag, format, body)
 }
 
-fn render_page(published: &PublishedDocs) -> String {
-    html_docs::render(
-        &published.collection,
-        &published.tree,
-        &published.environments,
-        &published.variables,
-    )
+fn render_page(format: DocsFormat, published: &PublishedDocs) -> String {
+    match format {
+        DocsFormat::Html => html_docs::render(
+            &published.collection,
+            &published.tree,
+            &published.environments,
+            &published.variables,
+        ),
+        DocsFormat::Markdown => markdown_docs::render(
+            &published.collection,
+            &published.tree,
+            &published.environments,
+            &published.variables,
+        ),
+    }
 }
 
-fn docs_etag(revision: u64) -> String {
-    format!("W/\"docs-{revision}-{}\"", html_docs::RENDER)
+fn docs_etag(revision: u64, format: DocsFormat) -> String {
+    match format {
+        DocsFormat::Html => format!("W/\"docs-{revision}-{}\"", html_docs::RENDER),
+        DocsFormat::Markdown => format!("W/\"docs-md-{revision}-{}\"", html_docs::RENDER),
+    }
 }
 
 /// `If-None-Match` lists validators. A weak tag matches the same opaque tag.
@@ -204,21 +253,52 @@ fn etag_matches(header: &str, etag: &str) -> bool {
         .any(|part| part.trim().trim_start_matches("W/").trim() == want)
 }
 
-fn page(etag: &str, body: String) -> Response {
-    let mut response = (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "private, no-cache"),
-            (header::CONTENT_SECURITY_POLICY, CSP),
-        ],
-        body,
-    )
-        .into_response();
+fn page(etag: &str, format: DocsFormat, body: String) -> Response {
+    let mut response = match format {
+        DocsFormat::Html => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "private, no-cache"),
+                (header::VARY, "Accept"),
+                (header::CONTENT_SECURITY_POLICY, CSP),
+            ],
+            body,
+        )
+            .into_response(),
+        DocsFormat::Markdown => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+                (header::CACHE_CONTROL, "private, no-cache"),
+                (header::VARY, "Accept"),
+            ],
+            body,
+        )
+            .into_response(),
+    };
     if let Ok(value) = HeaderValue::from_str(etag) {
         response.headers_mut().insert(header::ETAG, value);
     }
     response
+}
+
+fn wants_markdown(query: Option<&str>, headers: &HeaderMap) -> bool {
+    if let Some(format_param) = query.into_iter().flat_map(|q| q.split('&')).find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "format").then_some(v.trim())
+    }) {
+        return format_param.eq_ignore_ascii_case("md") || format_param.eq_ignore_ascii_case("markdown");
+    }
+    header_text(headers, header::ACCEPT.as_str())
+        .is_some_and(|accept| accepts_markdown(accept) && !accepts_html(accept))
+}
+
+fn accepts_markdown(accept: &str) -> bool {
+    accept.split(',').any(|part| {
+        let media = part.split(';').next().unwrap_or("").trim();
+        media.eq_ignore_ascii_case("text/markdown") || media.eq_ignore_ascii_case("text/x-markdown")
+    })
 }
 
 /// A top-level document navigation, as opposed to `fetch` from the page.
@@ -276,7 +356,11 @@ fn query_encode(value: &str) -> String {
 }
 
 fn not_modified(etag: &str) -> Response {
-    let mut response = (StatusCode::NOT_MODIFIED, [(header::CACHE_CONTROL, "private, no-cache")]).into_response();
+    let mut response = (
+        StatusCode::NOT_MODIFIED,
+        [(header::CACHE_CONTROL, "private, no-cache"), (header::VARY, "Accept")],
+    )
+        .into_response();
     if let Ok(value) = HeaderValue::from_str(etag) {
         response.headers_mut().insert(header::ETAG, value);
     }
@@ -285,7 +369,7 @@ fn not_modified(etag: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{HtmlCache, browser_navigation, etag_matches, sign_in_location};
+    use super::{DocsFormat, HtmlCache, browser_navigation, etag_matches, sign_in_location, wants_markdown};
     use axum::http::{HeaderMap, HeaderValue, header};
     use cyberapi_core::CollectionId;
     use std::sync::Arc;
@@ -320,13 +404,39 @@ mod tests {
     fn a_rendered_page_is_kept_for_its_revision_only() {
         let cache = HtmlCache::default();
         let project = CollectionId::from("proj");
-        assert!(cache.get(&project, 3).is_none());
-        cache.put(project.clone(), 3, Arc::from("page"));
-        assert_eq!(cache.get(&project, 3).as_deref(), Some("page"));
-        assert!(cache.get(&project, 4).is_none());
-        cache.put(project.clone(), 4, Arc::from("next"));
-        assert!(cache.get(&project, 3).is_none(), "one revision of a project is kept");
-        assert_eq!(cache.get(&project, 4).as_deref(), Some("next"));
+        assert!(cache.get(&project, 3, DocsFormat::Html).is_none());
+        cache.put(project.clone(), 3, DocsFormat::Html, Arc::from("page"));
+        cache.put(project.clone(), 3, DocsFormat::Markdown, Arc::from("# page"));
+        assert_eq!(cache.get(&project, 3, DocsFormat::Html).as_deref(), Some("page"));
+        assert_eq!(cache.get(&project, 3, DocsFormat::Markdown).as_deref(), Some("# page"));
+        assert!(cache.get(&project, 4, DocsFormat::Html).is_none());
+        cache.put(project.clone(), 4, DocsFormat::Html, Arc::from("next"));
+        assert!(
+            cache.get(&project, 3, DocsFormat::Html).is_none(),
+            "one revision of a project is kept"
+        );
+        assert_eq!(cache.get(&project, 4, DocsFormat::Html).as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn markdown_format_is_selected_by_query_or_accept_header() {
+        let empty = HeaderMap::new();
+        assert!(!wants_markdown(None, &empty));
+        assert!(wants_markdown(Some("format=md"), &empty));
+        assert!(wants_markdown(Some("token=cat_1&format=Markdown"), &empty));
+        assert!(!wants_markdown(Some("format=html"), &empty));
+
+        let mut md_accept = HeaderMap::new();
+        md_accept.insert(header::ACCEPT, HeaderValue::from_static("text/markdown, */*;q=0.5"));
+        assert!(wants_markdown(None, &md_accept));
+        assert!(!wants_markdown(Some("format=html"), &md_accept));
+
+        let mut browser_accept = HeaderMap::new();
+        browser_accept.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html,text/markdown;q=0.9,*/*;q=0.8"),
+        );
+        assert!(!wants_markdown(None, &browser_accept));
     }
 
     #[test]

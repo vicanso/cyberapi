@@ -25,7 +25,7 @@ const CODE_TARGETS: [CodeTarget; 5] = [
 
 /// Half of the docs `ETag`. Bump it when the page markup changes so a
 /// conditional GET does not keep the previous HTML after a deploy.
-pub const RENDER: &str = "3";
+pub const RENDER: &str = "4";
 
 /// A schema table longer than this starts folded to the first rows.
 const SCHEMA_FOLD_AT: usize = 25;
@@ -96,9 +96,95 @@ const PAGE_SCRIPT: &str = r##"(function () {
     button.textContent = 'Copied';
     window.setTimeout(function () { button.textContent = button.getAttribute('data-label') || previous; }, 1200);
   }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '-9999px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
   function writeText(button, text) {
-    if (!navigator.clipboard || !navigator.clipboard.writeText) return;
-    navigator.clipboard.writeText(text).then(function () { flash(button); }, function () { flash(button); });
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        flash(button);
+      }, function () {
+        if (fallbackCopy(text)) flash(button);
+      });
+      return;
+    }
+    if (fallbackCopy(text)) flash(button);
+  }
+  function readJson(node, fallback) {
+    try { return JSON.parse((node && node.textContent) || 'null') || fallback; } catch (err) { return fallback; }
+  }
+  function applyBase(text) {
+    var base = selectedBase();
+    return base ? String(text || '').split('BASE_URL').join(base) : String(text || '');
+  }
+  function promoteHeadings(md) {
+    var lines = String(md || '').split('\n');
+    var fence = '';
+    return lines.map(function (line) {
+      var t = line.trimStart();
+      var m = t.match(/^(`{3,})/);
+      if (m) {
+        if (!fence) {
+          fence = m[1];
+        } else if (t.indexOf(fence) === 0 && t.slice(fence.length).trim() === '') {
+          fence = '';
+        }
+        return line;
+      }
+      if (fence) return line;
+      if (line.indexOf('#### ') === 0) return '### ' + line.slice(5);
+      if (line.indexOf('### ') === 0) return '## ' + line.slice(4);
+      return line;
+    }).join('\n');
+  }
+  function attachEnvTable(apiMd, meta) {
+    if (selectedBase() || !meta.envMarkdown) return apiMd;
+    if (apiMd.indexOf('BASE_URL') === -1 && apiMd.indexOf('{{') === -1) return apiMd;
+    var envMd = String(meta.envMarkdown || '').trim();
+    if (envMd.indexOf('## ') === 0) envMd = '### ' + envMd.slice(3);
+    return apiMd.trimEnd() + '\n\n' + envMd + '\n';
+  }
+  function collectSectionMarkdown(root, includeHeader, meta) {
+    var parts = [];
+    if (includeHeader) {
+      var head = root.querySelector(':scope > .folder-heading h3');
+      if (head) parts.push('# ' + head.textContent.trim());
+      var desc = root.querySelector(':scope > .folder-heading .folder-desc');
+      if (desc && desc.textContent.trim()) parts.push(desc.textContent.trim());
+      if (!selectedBase() && meta.envMarkdown) parts.push(meta.envMarkdown.trim());
+    }
+    function walk(container) {
+      Array.prototype.forEach.call(container.children, function (el) {
+        if (el.matches && el.matches('.folder-section') && !el.classList.contains('hidden')) {
+          var h = el.querySelector(':scope > .folder-heading h3');
+          var d = el.querySelector(':scope > .folder-heading .folder-desc');
+          if (h) parts.push('## ' + h.textContent.trim());
+          if (d && d.textContent.trim()) parts.push(d.textContent.trim());
+          walk(el);
+        } else if (el.matches && el.matches('article.api-card') && !el.classList.contains('hidden')) {
+          var md = readJson(el.querySelector(':scope > .md-json'), '');
+          if (md) parts.push(applyBase(md).trim());
+        }
+      });
+    }
+    walk(root);
+    return parts.join('\n\n') + '\n';
   }
   var foldAll = document.getElementById('nav-fold');
   var unfoldAll = document.getElementById('nav-unfold');
@@ -166,6 +252,26 @@ const PAGE_SCRIPT: &str = r##"(function () {
         var pathText = pathNode ? pathNode.textContent : '';
         var head = prefix ? prefix.textContent : '';
         writeText(copy, head ? (trimBase(head) + pathText) : pathText);
+      } else if (card && kind === 'markdown') {
+        var meta = readJson(document.getElementById('doc-md-meta'), {});
+        var md = applyBase(promoteHeadings(readJson(card.querySelector(':scope > .md-json'), '')));
+        writeText(copy, attachEnvTable(md, meta));
+      } else if (kind === 'folder-markdown') {
+        var folderSection = copy.closest('.folder-section');
+        if (folderSection) {
+          var meta = readJson(document.getElementById('doc-md-meta'), {});
+          writeText(copy, collectSectionMarkdown(folderSection, true, meta));
+        }
+      } else if (kind === 'page-markdown') {
+        var meta = readJson(document.getElementById('doc-md-meta'), {});
+        var parts = [];
+        if (meta.title) parts.push('# ' + meta.title);
+        if (meta.description) parts.push(meta.description);
+        if (!selectedBase() && meta.envMarkdown) parts.push(meta.envMarkdown.trim());
+        var main = document.querySelector('main.content');
+        var bodyMd = main ? collectSectionMarkdown(main, false, meta).trim() : '';
+        if (bodyMd) parts.push(bodyMd);
+        writeText(copy, parts.join('\n\n') + '\n');
       }
       return;
     }
@@ -307,6 +413,23 @@ fn render_scope(
     } else {
         format!("<p class=\"project-desc\">{}</p>", escape(desc))
     };
+    let desc_for_meta = match folder {
+        Some(id) => data
+            .folders
+            .iter()
+            .find(|f| &f.id == id)
+            .map(|f| f.settings.description.trim())
+            .unwrap_or(""),
+        None => desc,
+    };
+    let md_meta = serde_json::json!({
+        "title": title_text.trim(),
+        "description": desc_for_meta,
+        "envMarkdown": crate::markdown_docs::render_env_section_md(data, environments, variables, &prefixes),
+    });
+    let md_meta_json = serde_json::to_string(&md_meta)
+        .unwrap_or_else(|_| "{}".into())
+        .replace('<', "\\u003c");
 
     // The same neutral surfaces, type, and method colors as the app. The
     // renderer does not know the reader's theme, so the page follows the OS.
@@ -479,6 +602,13 @@ body {{
   margin-bottom: 20px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line);
+}}
+.project-header-row, .folder-heading-row {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }}
 .project-header h2 {{ margin: 0 0 4px 0; font-size: 20px; font-weight: 600; line-height: 1.25; letter-spacing: -0.02em; }}
 .project-desc {{ margin: 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }}
@@ -843,13 +973,17 @@ tr.folded {{ display: none; }}
   </aside>
   <main class="content">
     <header class="project-header">
-      <h2>{title}</h2>
+      <div class="project-header-row">
+        <h2>{title}</h2>
+        <button type="button" class="copy" data-copy="page-markdown">Copy Markdown</button>
+      </div>
       {desc_html}
     </header>
     <p id="doc-empty" class="empty hidden">No matching APIs found</p>
     {main_html}
   </main>
 </div>
+<script type="application/json" id="doc-md-meta">{md_meta_json}</script>
 <script>
 {script}
 </script>
@@ -1080,7 +1214,7 @@ fn walk_items(
             );
             let _ = writeln!(
                 main,
-                "<section class=\"folder-section\" id=\"{anchor}\"><div class=\"folder-heading\"><h3>{}</h3>{desc_html}</div>",
+                "<section class=\"folder-section\" id=\"{anchor}\"><div class=\"folder-heading\"><div class=\"folder-heading-row\"><h3>{}</h3><button type=\"button\" class=\"copy\" data-copy=\"folder-markdown\">Copy Markdown</button></div>{desc_html}</div>",
                 escape(&joined)
             );
             let children = tree.get(id).map(|node| node.children().to_vec()).unwrap_or_default();
@@ -1163,7 +1297,7 @@ fn render_api(
         .unwrap_or_default();
     let _ = writeln!(
         main,
-        "<div class=\"api-head\"><h4 class=\"api-title\"><a class=\"permalink\" href=\"#{anchor}\">#</a>{}</h4><div class=\"address\"><span class=\"method {badge_cls}\">{method_str}</span><code class=\"uri\">{prefix_html}<span class=\"uri-path\">{}</span></code>{auth_badge}<button type=\"button\" class=\"copy\" data-copy=\"path\">Copy path</button><button type=\"button\" class=\"copy\" data-copy=\"url\">Copy URL</button></div></div>",
+        "<div class=\"api-head\"><h4 class=\"api-title\"><a class=\"permalink\" href=\"#{anchor}\">#</a>{}</h4><div class=\"address\"><span class=\"method {badge_cls}\">{method_str}</span><code class=\"uri\">{prefix_html}<span class=\"uri-path\">{}</span></code>{auth_badge}<button type=\"button\" class=\"copy\" data-copy=\"path\">Copy path</button><button type=\"button\" class=\"copy\" data-copy=\"url\">Copy URL</button><button type=\"button\" class=\"copy\" data-copy=\"markdown\">Copy Markdown</button></div></div>",
         escape(&title),
         escape(&path)
     );
@@ -1261,6 +1395,16 @@ fn render_api(
 
     // B6: multi-language code snippets.
     render_code_snippets(data, api, variables, prefixes, main);
+
+    // LLM-friendly per-card Markdown embedded once without duplicate DOM nodes.
+    let card_md = crate::markdown_docs::render_api_card_md(data, api, variables, prefixes);
+    let card_md_json = serde_json::to_string(&card_md)
+        .unwrap_or_else(|_| "\"\"".into())
+        .replace('<', "\\u003c");
+    let _ = writeln!(
+        main,
+        "<script type=\"application/json\" class=\"md-json\">{card_md_json}</script>"
+    );
 
     let _ = writeln!(main, "</article>");
 }
@@ -2459,5 +2603,85 @@ mod tests {
         assert!(html.contains("List Orders"));
         assert!(!html.contains("Health Check"));
         assert!(html.contains("id=\"doc-count\">1 APIs<"));
+    }
+
+    #[test]
+    fn embeds_llm_markdown_copy_controls_and_plain_http_clipboard_fallback() {
+        let collection = Collection {
+            id: "01JPROJECT".into(),
+            name: "Orders".into(),
+            description: "Order service <beta>".into(),
+            ..Default::default()
+        };
+        let secret_id: crate::VariableId = "01SEC".into();
+        let data = TreeData {
+            folders: vec![crate::model::Folder {
+                id: "01FOLD".into(),
+                name: "V1".into(),
+                children: vec!["01API".into()],
+                ..Default::default()
+            }],
+            apis: vec![ApiSetting {
+                id: "01API".into(),
+                name: "Create Order".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "{{HOST}}/orders".into(),
+                    auth: crate::auth::Auth::Bearer {
+                        token: "top-secret-bearer".into(),
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            top_order: vec!["01FOLD".into()],
+            settings: crate::model::ProjectSettings {
+                secret_variables: vec![secret_id.clone()],
+                ..Default::default()
+            },
+        };
+        let vars = vec![Variable {
+            id: secret_id,
+            collection: "01JPROJECT".into(),
+            name: "HOST".into(),
+            value: "https://internal-secret.example.com".into(),
+            enabled: true,
+            category: VariableCategory::Environment,
+            environment: None,
+            created_at: Default::default(),
+            updated_at: Default::default(),
+        }];
+
+        let html = render(&collection, &data, &[], &vars);
+        assert!(html.contains("data-copy=\"page-markdown\""));
+        assert!(html.contains("data-copy=\"folder-markdown\""));
+        assert!(html.contains("data-copy=\"markdown\""));
+        assert!(html.contains("execCommand('copy')"));
+        assert!(html.contains("<script type=\"application/json\" id=\"doc-md-meta\">"));
+
+        let meta_start = html
+            .find("<script type=\"application/json\" id=\"doc-md-meta\">")
+            .expect("meta script");
+        let meta_after = &html[meta_start + "<script type=\"application/json\" id=\"doc-md-meta\">".len()..];
+        let meta_end = meta_after.find("</script>").expect("meta close");
+        let raw_meta = &meta_after[..meta_end];
+        assert!(!raw_meta.contains('<'), "raw `<` must be escaped in JSON: {raw_meta}");
+        let meta: serde_json::Value = serde_json::from_str(raw_meta).expect("valid meta JSON");
+        assert_eq!(meta["title"], "Orders");
+        assert_eq!(meta["description"], "Order service <beta>");
+        let env_md = meta["envMarkdown"].as_str().expect("envMarkdown");
+        assert!(env_md.contains("| Shared | `***` |"));
+        assert!(!env_md.contains("internal-secret.example.com"));
+
+        let card_marker = "<script type=\"application/json\" class=\"md-json\">";
+        let card_start = html.find(card_marker).expect("md-json script");
+        let card_after = &html[card_start + card_marker.len()..];
+        let card_end = card_after.find("</script>").expect("md-json close");
+        let raw_card = &card_after[..card_end];
+        assert!(!raw_card.contains('<'));
+        let card_md: String = serde_json::from_str(raw_card).expect("valid card md JSON");
+        assert!(card_md.starts_with("### Create Order\n"));
+        assert!(card_md.contains("`POST` `BASE_URL/orders` · **Auth**: Bearer"));
+        assert!(!card_md.contains("top-secret-bearer"));
     }
 }
