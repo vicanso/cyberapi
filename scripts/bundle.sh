@@ -27,7 +27,8 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps \
 APP="$TARGET_DIR/release/bundle/osx/CyberAPI.app"
 
 # No `--bin`: with it cargo-bundle ignores [package.metadata.bundle].
-cargo bundle --release
+# `--format osx` builds only the .app and skips cargo-bundle's unused DMG.
+cargo bundle --release --format osx
 
 if [ -n "${CYBERAPI_SIGN_IDENTITY:-}" ]; then
   # The hardened runtime and a secure timestamp are what notarization

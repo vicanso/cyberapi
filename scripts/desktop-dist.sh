@@ -65,7 +65,16 @@ case "$(uname -s)" in
     trap 'rm -rf "$STAGE"' EXIT
     cp -R "$APP" "$STAGE/"
     ln -s /Applications "$STAGE/Applications"
-    hdiutil create -quiet -volname "CyberAPI" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DIR/$NAME.dmg"
+    # macOS CI runners intermittently fail hdiutil create (e.g. Resource busy
+    # from Spotlight/diskimages); keep stderr visible and retry.
+    for attempt in 1 2 3 4 5; do
+      if hdiutil create -volname "CyberAPI" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DIR/$NAME.dmg"; then
+        break
+      fi
+      [ "$attempt" -eq 5 ] && { echo "hdiutil create kept failing" >&2; exit 1; }
+      echo "hdiutil create attempt $attempt failed; retrying in 10s" >&2
+      sleep 10
+    done
     if [ -n "${CYBERAPI_SIGN_IDENTITY:-}" ] && [ -n "${CYBERAPI_NOTARY_APPLE_ID:-}" ] \
       && [ -n "${CYBERAPI_NOTARY_PASSWORD:-}" ] && [ -n "${CYBERAPI_NOTARY_TEAM_ID:-}" ]; then
       xcrun notarytool submit "$OUT_DIR/$NAME.dmg" --wait \
