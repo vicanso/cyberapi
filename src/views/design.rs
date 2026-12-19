@@ -6,10 +6,13 @@
 use crate::states::AppStore;
 use crate::this_build;
 use cyberapi_core::prefs::MotionPreference;
+use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ReduceMotionPreference, Spring, set_reduce_motion_preference};
 use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme};
-use gpui_kit::{App, BoxShadow, FontFeatures, Hsla, WindowBackgroundAppearance, hsla, px, rems};
+use gpui_kit::{
+    App, BoxShadow, FontFeatures, Hsla, Pixels, SharedString, Window, WindowBackgroundAppearance, hsla, px, rems,
+};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -198,4 +201,56 @@ pub(crate) fn standard_alert(alert: AlertDialog, cx: &App) -> AlertDialog {
     alert
         .entrance(DialogEntrance::FadeSlide)
         .border_color(overlay_border(cx))
+}
+
+/// Computes horizontal `(before, after)` parting margin targets around a
+/// pending drag-insertion `drop_gap` (`0..=count`) in a reorderable strip.
+pub(crate) fn drag_part_targets(index: usize, count: usize, drop_gap: Option<usize>) -> (Pixels, Pixels) {
+    let Some(gap) = drop_gap else {
+        return (px(0.), px(0.));
+    };
+    let before = if index == gap {
+        if gap == 0 { px(10.) } else { px(6.) }
+    } else {
+        px(0.)
+    };
+    let after = if index + 1 == gap {
+        if gap == count { px(10.) } else { px(6.) }
+    } else {
+        px(0.)
+    };
+    (before, after)
+}
+
+/// Animates horizontal `(before, after)` parting margins with `spring_control`.
+pub(crate) fn drag_part_offsets(
+    key_prefix: &str,
+    id: &cyberapi_core::ItemId,
+    targets: (Pixels, Pixels),
+    window: &mut Window,
+    cx: &mut App,
+) -> (Pixels, Pixels) {
+    let policy = cx.theme().motion.spring_control.with_epsilon(0.1);
+    let key: SharedString = format!("{key_prefix}-{id}").into();
+    let before = spring((key.clone(), "before"), targets.0, policy, window, cx);
+    let after = spring((key, "after"), targets.1, policy, window, cx);
+    (before, after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_part_targets_open_leading_middle_and_trailing_gaps() {
+        assert_eq!(drag_part_targets(0, 3, None), (px(0.), px(0.)));
+        assert_eq!(drag_part_targets(0, 3, Some(0)), (px(10.), px(0.)));
+        assert_eq!(drag_part_targets(1, 3, Some(0)), (px(0.), px(0.)));
+
+        assert_eq!(drag_part_targets(0, 3, Some(1)), (px(0.), px(6.)));
+        assert_eq!(drag_part_targets(1, 3, Some(1)), (px(6.), px(0.)));
+        assert_eq!(drag_part_targets(2, 3, Some(1)), (px(0.), px(0.)));
+
+        assert_eq!(drag_part_targets(2, 3, Some(3)), (px(0.), px(10.)));
+    }
 }

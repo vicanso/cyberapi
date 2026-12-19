@@ -109,6 +109,7 @@ struct DraggedItem {
     name: SharedString,
     kind: ItemKind,
     method: HttpMethod,
+    grab_offset: Point<Pixels>,
 }
 
 impl Render for DraggedItem {
@@ -126,7 +127,7 @@ impl Render for DraggedItem {
                 .child(method_label(self.method))
                 .into_any_element(),
         };
-        h_flex()
+        let pill = h_flex()
             .px_2p5()
             .py_1()
             .gap_1p5()
@@ -139,7 +140,14 @@ impl Render for DraggedItem {
             .text_sm()
             .shadow_lg()
             .child(lead)
-            .child(div().max_w(px(220.)).truncate().font_medium().child(self.name.clone()))
+            .child(div().max_w(px(220.)).truncate().font_medium().child(self.name.clone()));
+        // Offset upper-right from the pointer so full-width row grabs never cover
+        // the blue drop dot, horizontal insertion bar, or target row label.
+        div().child(
+            pill.relative()
+                .left(self.grab_offset.x + px(14.))
+                .top(self.grab_offset.y - px(34.)),
+        )
     }
 }
 
@@ -659,6 +667,7 @@ impl TreePanel {
             name: name.clone().into(),
             kind,
             method: node.method(),
+            grab_offset: Point::default(),
         };
         let drop = match &self.drop_target {
             Some(DropTarget::Row { id: target, position }) if *target == id => Some(*position),
@@ -721,12 +730,14 @@ impl TreePanel {
             .when(!renaming && editable, |this| {
                 let drag_view = view.clone();
                 let drag_id = id.clone();
-                this.on_drag(dragged, move |dragged, _, _, cx| {
+                this.on_drag(dragged, move |dragged, offset, _, cx| {
                     let _ = drag_view.update(cx, |this, cx| {
                         this.dragging = Some(drag_id.clone());
                         cx.notify();
                     });
-                    cx.new(|_| dragged.clone())
+                    let mut preview = dragged.clone();
+                    preview.grab_offset = offset;
+                    cx.new(|_| preview)
                 })
             })
             // A line down each level the row is inside, under its folder's

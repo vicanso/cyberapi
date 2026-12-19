@@ -23,8 +23,8 @@ use gpui_kit::component::{ActiveTheme as _, Colorize as _, IconName, Sizable as 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, DragMoveEvent, Entity, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, rems,
+    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -59,12 +59,13 @@ struct DraggedTab {
     id: ItemId,
     name: SharedString,
     method: HttpMethod,
+    grab_offset: Point<Pixels>,
 }
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        h_flex()
+        let pill = h_flex()
             .px_2p5()
             .py_1()
             .gap_1p5()
@@ -83,7 +84,12 @@ impl Render for DraggedTab {
                     .text_color(method_color(self.method, cx))
                     .child(method_label(self.method)),
             )
-            .child(div().max_w(TAB_TITLE_MAX_WIDTH).truncate().child(self.name.clone()))
+            .child(div().max_w(TAB_TITLE_MAX_WIDTH).truncate().child(self.name.clone()));
+        // Keep 1:1 horizontal tracking inside the pill while lifting slightly so the
+        // target tab label, drop indicator, and parted neighbor gap remain legible.
+        let x = (self.grab_offset.x - px(140.)).max(px(0.));
+        let y = (self.grab_offset.y - px(32.)).min(px(-10.));
+        div().child(pill.relative().left(x).top(y))
     }
 }
 
@@ -310,7 +316,12 @@ impl Render for TabsBar {
             theme.list_hover,
         );
         let tab_count = tabs.len();
-        let row = tabs
+        let drop_gap = self.drop_target.as_ref().and_then(|(target_id, after)| {
+            tabs.iter()
+                .position(|(tab_id, ..)| tab_id == target_id)
+                .map(|ix| if *after { ix + 1 } else { ix })
+        });
+        let row: Vec<_> = tabs
             .into_iter()
             .enumerate()
             .map(|(index, (id, method, name, folders, path, sending, scratch))| {
@@ -344,10 +355,18 @@ impl Render for TabsBar {
                     .as_ref()
                     .filter(|(target, _)| *target == id)
                     .map(|&(_, after)| after);
+                let (part_before, part_after) = crate::views::design::drag_part_offsets(
+                    "tab-part",
+                    &id,
+                    crate::views::design::drag_part_targets(index, tab_count, drop_gap),
+                    window,
+                    cx,
+                );
                 let dragged_tab = DraggedTab {
                     id: id.clone(),
                     name: name.clone().into(),
                     method,
+                    grab_offset: Point::default(),
                 };
                 let drag_view = cx.entity().downgrade();
                 let drag_id = id.clone();
@@ -357,6 +376,8 @@ impl Render for TabsBar {
                     .relative()
                     .flex_none()
                     .h_full()
+                    .ml(part_before)
+                    .mr(part_after)
                     .pl_2p5()
                     .pr_1()
                     .gap_1p5()
@@ -367,12 +388,14 @@ impl Render for TabsBar {
                     .when(is_dragging, |tab| tab.opacity(0.45))
                     .cursor_pointer()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_drag(dragged_tab, move |dragged, _, _, cx| {
+                    .on_drag(dragged_tab, move |dragged, offset, _, cx| {
                         let _ = drag_view.update(cx, |this, cx| {
                             this.dragging = Some(drag_id.clone());
                             cx.notify();
                         });
-                        cx.new(|_| dragged.clone())
+                        let mut preview = dragged.clone();
+                        preview.grab_offset = offset;
+                        cx.new(|_| preview)
                     })
                     .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                         let dragged_id = event.drag(cx).id.clone();
@@ -400,9 +423,41 @@ impl Render for TabsBar {
                             .update(cx, |state, cx| state.move_tab(&id, &target, after, cx));
                         cx.notify();
                     }))
+                    .when(part_before > px(0.1), |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(-part_before)
+                                .w(part_before)
+                                .h(px(1.))
+                                .bg(border),
+                        )
+                    })
+                    .when(part_after > px(0.1), |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .right(-part_after)
+                                .w(part_after)
+                                .h(px(1.))
+                                .bg(border),
+                        )
+                    })
                     .when_some(drop_side, |tab, after| {
                         let bar = div().absolute().top_0().bottom_0().w(px(2.)).bg(primary);
-                        tab.child(if after { bar.right_0() } else { bar.left_0() })
+                        tab.child(if after {
+                            if index + 1 == tab_count {
+                                bar.right(-part_after * 0.5)
+                            } else {
+                                bar.right(-part_after - px(1.))
+                            }
+                        } else if index == 0 {
+                            bar.left(-part_before * 0.5)
+                        } else {
+                            bar.left(-part_before - px(1.))
+                        })
                     })
                     // Active tab merges into the editor surface below without a
                     // bottom hairline; inactive tabs keep a 1px boundary on the trough.
@@ -577,7 +632,8 @@ impl Render for TabsBar {
                             },
                         ))
                     })
-            });
+            })
+            .collect();
 
         let pills = h_flex()
             .id("api-tabs")
@@ -588,7 +644,7 @@ impl Render for TabsBar {
             .overflow_x_scroll()
             .lock_scroll_axis()
             .track_scroll(&self.scroll)
-            .children(row.collect::<Vec<_>>())
+            .children(row)
             // Continues the bottom 1px boundary across unused trough width.
             .child(div().flex_1().h_full().border_b_1().border_color(border));
 
