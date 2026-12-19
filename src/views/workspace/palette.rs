@@ -13,7 +13,9 @@ use cyberapi_core::model::{Collection, VariableCategory};
 use cyberapi_core::search::matches_text_or_pinyin;
 use cyberapi_core::tree::ItemKind;
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::base::{InteractiveElementExt as _, ScrollBounce};
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -470,6 +472,7 @@ impl PaletteView {
         };
         h_flex()
             .id(("palette-row", at))
+            .flex_none()
             .px_2()
             .py_1p5()
             .gap_2()
@@ -514,6 +517,15 @@ impl Render for PaletteView {
             .map(|(at, item)| self.row(at, item, cx))
             .collect();
         let reading = self.index.read(cx).reading();
+        let list = v_flex()
+            .id("palette-items")
+            .w_full()
+            .max_h(px(384.))
+            .gap_0p5()
+            .overflow_y_scroll()
+            .lock_scroll_axis()
+            .track_scroll(&self.scroll)
+            .children(rows);
         v_flex()
             .gap_2()
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
@@ -527,11 +539,11 @@ impl Render for PaletteView {
             .child(Input::new(&self.input).prefix(Icon::new(Icons::Search).small().text_color(muted)))
             .child(
                 div()
-                    .id("palette-items")
-                    .max_h(px(384.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(v_flex().gap_0p5().children(rows)),
+                    .relative()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(ScrollBounce::new("palette-items-bounce", &self.scroll, list))
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll))),
             )
             .child(
                 h_flex()
@@ -543,5 +555,90 @@ impl Render for PaletteView {
                     .child(div().flex_1().child(SharedString::from(t!("palette.keys").to_string())))
                     .when(reading, |this| this.child(t!("palette.reading").to_string())),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Extras;
+    use crate::states::WorkspaceState;
+    use cyberapi_core::prefs::AppPrefs;
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Root;
+    use gpui_kit::size;
+    use gpui_kit::test::TestWindowExt as _;
+    use std::sync::Arc;
+
+    struct NoEngine;
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn palette_overflows_with_scrollbar_and_scrolls_selection_into_view(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::init(
+                storage.clone(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                Extras::default(),
+                cx,
+            );
+        });
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "Many APIs".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create collection");
+        let ws = cx.new(|cx| {
+            let sender = AppStore::global(cx).sender(cx);
+            WorkspaceState::new(sender, collection, cx)
+        });
+        cx.run_until_parked();
+        for i in 0..30 {
+            ws.update(cx, |ws, cx| ws.create_api(None, format!("API {i:02}"), cx));
+            cx.run_until_parked();
+        }
+
+        let mut palette = None;
+        let handle = cx.open_window(size(px(800.), px(640.)), |window, cx| {
+            let view = cx.new(|cx| PaletteView::new(Some(ws.clone()), window, cx));
+            palette = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let handle: gpui_kit::AnyWindowHandle = handle.into();
+        let palette = palette.expect("palette view");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let scroll = palette.read(cx).scroll.clone();
+            assert!(scroll.max_offset().y > px(0.), "expected overflowing palette list");
+            assert_eq!(scroll.offset().y, px(0.));
+
+            palette.update(cx, |this, cx| {
+                for _ in 0..20 {
+                    this.step(1, cx);
+                }
+            });
+            window.render_frame(cx);
+            assert!(
+                scroll.offset().y < px(0.),
+                "stepping past fold should scroll list ({:?})",
+                scroll.offset()
+            );
+        })
+        .expect("palette overflow scroll");
     }
 }

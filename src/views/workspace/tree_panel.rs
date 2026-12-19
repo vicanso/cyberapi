@@ -19,6 +19,7 @@ use cyberapi_core::export::ExportFormat;
 use cyberapi_core::model::HttpMethod;
 use cyberapi_core::tree::{DropPosition, ItemKind, Placement, Row};
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{
     Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
@@ -957,15 +958,16 @@ impl TreePanel {
                 // Below the last row, where it was a row of its own.
                 let end_at = px(count as f32 * row_height(cx)) + self.scroll.0.borrow().base_handle.offset().y;
                 let (state, editable) = (self.state.downgrade(), self.state.read(cx).editable());
-                // The list keeps its own handle (a drop is placed by its
-                // offset), so its scrollbar is laid over it rather than the
-                // kit's scroll wrapper, which brings a handle of its own.
+                // The list keeps its own `UniformListScrollHandle` (drops and
+                // keyboard reveals read its offset), wrapped in `ScrollBounce`
+                // with `Scrollbar::vertical` overlaid directly over it.
                 div()
                     .id("tree-list")
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(list)
+                    .overflow_hidden()
+                    .child(ScrollBounce::new("tree-rows-bounce", &self.scroll, list))
                     .when(end, |this| {
                         this.child(
                             div()
