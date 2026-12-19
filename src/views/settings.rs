@@ -939,6 +939,8 @@ impl SettingsView {
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let wash = crate::views::design::active_wash(cx);
+        let selected_active = crate::views::design::active_selected_bg(cx);
         v_flex()
             .flex_none()
             .w(rems(11.))
@@ -949,8 +951,11 @@ impl SettingsView {
             .border_r_1()
             .border_color(crate::views::design::subtle_hairline(cx))
             .children(self.sections().into_iter().map(|section| {
+                let selected = section == self.section;
+                let active_bg = if selected { selected_active } else { wash };
                 ListItem::new(section.id())
-                    .selected(section == self.section)
+                    .selected(selected)
+                    .active(move |style| style.bg(active_bg))
                     .child(div().text_sm().child(section.title()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.section = section;

@@ -94,6 +94,17 @@ pub(crate) fn subtle_hairline(cx: &App) -> Hsla {
     theme.foreground.opacity(if theme.is_dark() { 0.09 } else { 0.08 })
 }
 
+/// Higher-contrast muted foreground on translucent/vibrant sidebars so folder
+/// counts, chevrons, and subtle icons remain legible over varied desktop hues.
+pub(crate) fn vibrant_muted(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if translucent_active(cx) {
+        theme.foreground.opacity(if theme.is_dark() { 0.66 } else { 0.68 })
+    } else {
+        theme.muted_foreground
+    }
+}
+
 /// Translucent-aware canvas fill for the dashboard project grid so native
 /// window vibrancy remains visible behind cards without double-blending.
 pub(crate) fn dashboard_surface(cx: &App) -> Hsla {
@@ -171,6 +182,12 @@ pub(crate) fn card_hover_shadow(cx: &App) -> Vec<BoxShadow> {
 pub(crate) fn active_wash(cx: &App) -> Hsla {
     let theme = cx.theme();
     theme.foreground.opacity(if theme.is_dark() { 0.12 } else { 0.08 })
+}
+
+/// Immediate pointer-down surface for selected rows, pins, and nav items,
+/// preserving the active tint while giving crisp tactile press feedback.
+pub(crate) fn active_selected_bg(cx: &App) -> Hsla {
+    cx.theme().list_active.blend(active_wash(cx))
 }
 
 /// Immediate pointer-down surface for dashboard cards.

@@ -152,6 +152,7 @@ impl Render for PinsBar {
         } else {
             title_bar
         };
+        let pin_icon_color = crate::views::design::vibrant_muted(cx);
         let pin_count = pinned.len();
         let drop_gap = self.drop_target.as_ref().and_then(|(target_id, after)| {
             pinned
@@ -273,9 +274,11 @@ impl Render for PinsBar {
                     })
                     .map(|tag| {
                         if active {
+                            let selected_active = crate::views::design::active_selected_bg(cx);
                             tag.bg(list_active)
                                 .border_color(list_active_border)
                                 .text_color(foreground)
+                                .active(move |style| style.bg(selected_active))
                         } else {
                             let wash = crate::views::design::active_wash(cx);
                             tag.bg(secondary)
@@ -385,7 +388,7 @@ impl Render for PinsBar {
                             .xsmall()
                             .flex_none()
                             .mr_1p5()
-                            .text_color(muted_foreground),
+                            .text_color(pin_icon_color),
                     )
             })
             .child(scroller)

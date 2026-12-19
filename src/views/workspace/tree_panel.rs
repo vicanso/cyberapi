@@ -497,7 +497,7 @@ impl TreePanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = crate::views::design::vibrant_muted(cx);
         let state = self.state.downgrade();
         let editable = self.state.read(cx).editable();
         let has_open_folder = self
@@ -585,6 +585,7 @@ impl TreePanel {
             return div().into_any_element();
         };
         let editable = state.editable();
+        let muted = crate::views::design::vibrant_muted(cx);
         let theme = cx.theme();
         let selected = state.selected() == Some(&row.id);
         let pinned = state.is_pinned(&row.id);
@@ -607,7 +608,7 @@ impl TreePanel {
                         IconName::ChevronRight
                     })
                     .xsmall()
-                    .text_color(theme.muted_foreground),
+                    .text_color(muted),
                 )
                 .child(
                     Icon::new(if row.open {
@@ -616,11 +617,7 @@ impl TreePanel {
                         IconName::FolderClosed
                     })
                     .small()
-                    .text_color(if row.open {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    }),
+                    .text_color(if row.open { theme.foreground } else { muted }),
                 )
                 .into_any_element(),
             // The method as coloured text, short enough for one width: a
@@ -695,7 +692,11 @@ impl TreePanel {
             .text_sm()
             .when(is_dragging, |this| this.opacity(0.45))
             .cursor_pointer()
-            .when(selected, |this| this.bg(theme.list_active))
+            .when(selected, |this| {
+                let selected_active = crate::views::design::active_selected_bg(cx);
+                this.bg(theme.list_active)
+                    .active(move |style| style.bg(selected_active))
+            })
             .when(!selected, |this| {
                 let hover = theme.list_hover;
                 let wash = crate::views::design::active_wash(cx);
@@ -766,12 +767,7 @@ impl TreePanel {
             .child(label)
             // Not synced: the reader's alone.
             .when(own, |this| {
-                this.child(
-                    Icon::new(Icons::CloudOff)
-                        .xsmall()
-                        .flex_none()
-                        .text_color(theme.muted_foreground),
-                )
+                this.child(Icon::new(Icons::CloudOff).xsmall().flex_none().text_color(muted))
             })
             .when_some(count, |this, count| {
                 this.child(
@@ -780,7 +776,7 @@ impl TreePanel {
                         .ml_1()
                         .px_1()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_color(muted)
                         .font_features(crate::views::design::tabular_nums())
                         .child(count.to_string()),
                 )
@@ -793,11 +789,7 @@ impl TreePanel {
                     t!("workspace.pin")
                 }
                 .to_string();
-                let color = if pinned {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                };
+                let color = if pinned { theme.foreground } else { muted };
                 // Hidden until the row is hovered, so a long list is not a
                 // column of pins; pinned ones stay, dark. The click is the
                 // pin's, not the row's.
@@ -878,7 +870,7 @@ impl TreePanel {
         let empty = state.tree().is_empty();
         let keyword = state.keyword().trim().to_string();
         let rows = state.rows();
-        let muted = cx.theme().muted_foreground;
+        let muted = crate::views::design::vibrant_muted(cx);
         match load {
             Load::Loading if empty => h_flex()
                 .flex_1()
