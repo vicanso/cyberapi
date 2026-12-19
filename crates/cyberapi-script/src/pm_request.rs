@@ -5,167 +5,193 @@ use crate::draft::{
     parse_kv_arg, parse_url_parts, path_with_query, query_map, remove_header, remove_query, set_method,
     update_raw_body, upsert_header, upsert_query,
 };
-use crate::state::{arg_str, js_to_json, map_to_js_object, require_pre_phase, state_rc};
-use boa_engine::object::ObjectInitializer;
-use boa_engine::object::builtins::JsArray;
-use boa_engine::property::Attribute;
-use boa_engine::{Context, JsArgs, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, js_string};
+use crate::state::{SharedState, arg_str, js_to_json, map_to_js_object, require_pre_phase, throw_type};
 use cyberapi_core::format;
 use cyberapi_core::graphql::GraphQlBody;
 use cyberapi_core::model::ContentType;
 use cyberapi_core::send::form_fields;
+use rquickjs::function::{Opt, Rest};
+use rquickjs::object::{Accessor, Property};
+use rquickjs::{Array, Ctx, Function, Object, Result, Value};
 
-pub(crate) fn build_request(context: &mut Context) -> JsObject {
-    let method_get = NativeFunction::from_fn_ptr(req_get_method).to_js_function(context.realm());
-    let method_set = NativeFunction::from_fn_ptr(req_set_method).to_js_function(context.realm());
-    let url_get = NativeFunction::from_fn_ptr(req_get_url).to_js_function(context.realm());
-    let url_set = NativeFunction::from_fn_ptr(req_set_url).to_js_function(context.realm());
-    let headers = build_req_headers(context);
-    let body = build_req_body(context);
+pub(crate) fn build_request<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
+    let req = Object::new(ctx.clone())?;
 
-    ObjectInitializer::new(context)
-        .accessor(
-            js_string!("method"),
-            Some(method_get),
-            Some(method_set),
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .accessor(
-            js_string!("url"),
-            Some(url_get),
-            Some(url_set),
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .property(js_string!("headers"), headers, Attribute::all())
-        .property(js_string!("body"), body, Attribute::all())
-        .build()
+    let st_mg = state.clone();
+    let method_get = move |c: Ctx<'js>| -> Result<Value<'js>> {
+        let m = st_mg.borrow().draft.method.as_str();
+        rquickjs::String::from_str(c, m).map(rquickjs::String::into_value)
+    };
+    let st_ms = state.clone();
+    let method_set = move |c: Ctx<'js>, arg: Opt<Value<'js>>| -> Result<()> {
+        require_pre_phase(&c, &st_ms)?;
+        let val = arg.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+        let raw = arg_str(&c, &val)?;
+        set_method(&mut st_ms.borrow_mut().draft, &raw).map_err(|msg| throw_type(&c, msg))
+    };
+    req.prop(
+        "method",
+        Accessor::from(method_get).set(method_set).enumerable().configurable(),
+    )?;
+
+    let st_ug = state.clone();
+    let url_get = move |c: Ctx<'js>| -> Result<Value<'js>> { build_url_obj(&c, &st_ug).map(Object::into_value) };
+    let st_us = state.clone();
+    let url_set = move |c: Ctx<'js>, arg: Opt<Value<'js>>| -> Result<()> {
+        require_pre_phase(&c, &st_us)?;
+        let val = arg.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+        let next = arg_str(&c, &val)?;
+        st_us.borrow_mut().draft.uri = next;
+        Ok(())
+    };
+    req.prop("url", Accessor::from(url_get).set(url_set).enumerable().configurable())?;
+
+    req.prop(
+        "headers",
+        Property::from(build_req_headers(ctx, state)?)
+            .writable()
+            .enumerable()
+            .configurable(),
+    )?;
+    req.prop(
+        "body",
+        Property::from(build_req_body(ctx, state)?)
+            .writable()
+            .enumerable()
+            .configurable(),
+    )?;
+    Ok(req)
 }
 
-fn req_get_method(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let rc = state_rc(context)?;
-    let m = rc.borrow().draft.method.as_str();
-    Ok(JsValue::from(js_string!(m)))
+fn build_url_obj<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
+    let query_obj = Object::new(ctx.clone())?;
+    attach_state_method(ctx, &query_obj, "get", 1, state, query_get)?;
+    attach_state_method(ctx, &query_obj, "has", 1, state, query_has)?;
+    attach_state_method(ctx, &query_obj, "add", 2, state, query_add)?;
+    attach_state_method(ctx, &query_obj, "upsert", 2, state, query_upsert)?;
+    attach_state_method(ctx, &query_obj, "remove", 1, state, query_remove)?;
+    attach_state_method(ctx, &query_obj, "clear", 0, state, query_clear)?;
+    attach_state_method(ctx, &query_obj, "toObject", 0, state, query_to_object)?;
+    attach_state_method(ctx, &query_obj, "each", 1, state, query_each)?;
+
+    let url_obj = Object::new(ctx.clone())?;
+    url_obj.set("query", query_obj)?;
+    attach_state_method(ctx, &url_obj, "toString", 0, state, url_to_str)?;
+    attach_state_method(ctx, &url_obj, "valueOf", 0, state, url_to_str)?;
+    attach_state_method(ctx, &url_obj, "getHost", 0, state, url_get_host)?;
+    attach_state_method(ctx, &url_obj, "getPath", 0, state, url_get_path)?;
+    attach_state_method(ctx, &url_obj, "getPathWithQuery", 0, state, url_get_path_with_query)?;
+    Ok(url_obj)
 }
 
-fn req_set_method(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let raw = arg_str(args.get_or_undefined(0), context)?;
-    let rc = state_rc(context)?;
-    let mut state = rc.borrow_mut();
-    set_method(&mut state.draft, &raw).map_err(|msg| JsNativeError::typ().with_message(msg))?;
-    Ok(JsValue::undefined())
+fn attach_state_method<'js>(
+    ctx: &Ctx<'js>,
+    obj: &Object<'js>,
+    name: &str,
+    len: usize,
+    state: &SharedState,
+    func: for<'a> fn(&Ctx<'a>, &SharedState, &[Value<'a>]) -> Result<Value<'a>>,
+) -> Result<()> {
+    let st = state.clone();
+    let f = Function::new(ctx.clone(), move |c: Ctx<'js>, args: Rest<Value<'js>>| {
+        func(&c, &st, &args.0)
+    })?
+    .with_length(len)?;
+    obj.set(name, f)
 }
 
-fn req_get_url(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let query_obj = ObjectInitializer::new(context)
-        .function(NativeFunction::from_fn_ptr(query_get), js_string!("get"), 1)
-        .function(NativeFunction::from_fn_ptr(query_has), js_string!("has"), 1)
-        .function(NativeFunction::from_fn_ptr(query_add), js_string!("add"), 2)
-        .function(NativeFunction::from_fn_ptr(query_upsert), js_string!("upsert"), 2)
-        .function(NativeFunction::from_fn_ptr(query_remove), js_string!("remove"), 1)
-        .function(NativeFunction::from_fn_ptr(query_clear), js_string!("clear"), 0)
-        .function(NativeFunction::from_fn_ptr(query_to_object), js_string!("toObject"), 0)
-        .function(NativeFunction::from_fn_ptr(query_each), js_string!("each"), 1)
-        .build();
-    Ok(ObjectInitializer::new(context)
-        .property(js_string!("query"), query_obj, Attribute::all())
-        .function(NativeFunction::from_fn_ptr(url_to_str), js_string!("toString"), 0)
-        .function(NativeFunction::from_fn_ptr(url_to_str), js_string!("valueOf"), 0)
-        .function(NativeFunction::from_fn_ptr(url_get_host), js_string!("getHost"), 0)
-        .function(NativeFunction::from_fn_ptr(url_get_path), js_string!("getPath"), 0)
-        .function(
-            NativeFunction::from_fn_ptr(url_get_path_with_query),
-            js_string!("getPathWithQuery"),
-            0,
-        )
-        .build()
-        .into())
+fn js_str<'js>(ctx: &Ctx<'js>, s: &str) -> Result<Value<'js>> {
+    rquickjs::String::from_str(ctx.clone(), s).map(rquickjs::String::into_value)
 }
 
-fn req_set_url(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let next = arg_str(args.get_or_undefined(0), context)?;
-    let rc = state_rc(context)?;
-    rc.borrow_mut().draft.uri = next;
-    Ok(JsValue::undefined())
+fn url_to_str<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    let uri = state.borrow().draft.uri.clone();
+    js_str(ctx, &uri)
 }
 
-fn url_to_str(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let uri = state_rc(context)?.borrow().draft.uri.clone();
-    Ok(JsValue::from(js_string!(uri.as_str())))
-}
-
-fn url_get_host(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let uri = state_rc(context)?.borrow().draft.uri.clone();
+fn url_get_host<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    let uri = state.borrow().draft.uri.clone();
     let host = parse_url_parts(&uri)
         .and_then(|u| u.host_str().map(str::to_string))
         .filter(|h| h != "placeholder.invalid")
         .unwrap_or_default();
-    Ok(JsValue::from(js_string!(host.as_str())))
+    js_str(ctx, &host)
 }
 
-fn url_get_path(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let uri = state_rc(context)?.borrow().draft.uri.clone();
+fn url_get_path<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    let uri = state.borrow().draft.uri.clone();
     let path = parse_url_parts(&uri).map_or_else(|| uri, |u| u.path().to_string());
-    Ok(JsValue::from(js_string!(path.as_str())))
+    js_str(ctx, &path)
 }
 
-fn url_get_path_with_query(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let rc = state_rc(context)?;
-    let out = path_with_query(&rc.borrow().draft);
-    Ok(JsValue::from(js_string!(out.as_str())))
+fn url_get_path_with_query<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    let out = path_with_query(&state.borrow().draft);
+    js_str(ctx, &out)
 }
 
-fn query_get(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    let val = get_query(&state_rc(context)?.borrow().draft, &key);
-    Ok(val.map_or(JsValue::undefined(), |v| JsValue::from(js_string!(v.as_str()))))
+fn query_get<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let key = arg_str(ctx, &arg0)?;
+    match get_query(&state.borrow().draft, &key) {
+        Some(v) => js_str(ctx, &v),
+        None => Ok(Value::new_undefined(ctx.clone())),
+    }
 }
 
-fn query_has(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    let has = has_query(&state_rc(context)?.borrow().draft, &key);
-    Ok(JsValue::from(has))
+fn query_has<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let key = arg_str(ctx, &arg0)?;
+    Ok(Value::new_bool(ctx.clone(), has_query(&state.borrow().draft, &key)))
 }
 
-fn query_add(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let (k, v) = parse_kv_arg(args, context)?;
-    add_query(&mut state_rc(context)?.borrow_mut().draft, &k, &v);
-    Ok(JsValue::undefined())
+fn query_add<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let (k, v) = parse_kv_arg(ctx, args)?;
+    add_query(&mut state.borrow_mut().draft, &k, &v);
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn query_upsert(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let (k, v) = parse_kv_arg(args, context)?;
-    upsert_query(&mut state_rc(context)?.borrow_mut().draft, &k, &v);
-    Ok(JsValue::undefined())
+fn query_upsert<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let (k, v) = parse_kv_arg(ctx, args)?;
+    upsert_query(&mut state.borrow_mut().draft, &k, &v);
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn query_remove(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    remove_query(&mut state_rc(context)?.borrow_mut().draft, &key);
-    Ok(JsValue::undefined())
+fn query_remove<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let key = arg_str(ctx, &arg0)?;
+    remove_query(&mut state.borrow_mut().draft, &key);
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn query_clear(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    state_rc(context)?.borrow_mut().draft.query.clear();
-    Ok(JsValue::undefined())
+fn query_clear<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    state.borrow_mut().draft.query.clear();
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn query_to_object(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let map = query_map(&state_rc(context)?.borrow().draft);
-    Ok(map_to_js_object(&map, context).into())
+fn query_to_object<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    let map = query_map(&state.borrow().draft);
+    map_to_js_object(ctx, &map).map(Object::into_value)
 }
 
-fn query_each(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn query_each<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
     let cb = args
-        .get_or_undefined(0)
-        .as_callable()
-        .ok_or_else(|| JsNativeError::typ().with_message("each requires a callback function"))?;
-    let pairs: Vec<(String, String)> = state_rc(context)?
+        .first()
+        .and_then(|v| v.clone().into_function())
+        .ok_or_else(|| throw_type(ctx, "each requires a callback function"))?;
+    let pairs: Vec<(String, String)> = state
         .borrow()
         .draft
         .query
@@ -174,219 +200,215 @@ fn query_each(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
         .map(|kv| (kv.key.clone(), kv.value.clone()))
         .collect();
     for (k, v) in pairs {
-        let entry = ObjectInitializer::new(context)
-            .property(js_string!("key"), js_string!(k.as_str()), Attribute::all())
-            .property(js_string!("value"), js_string!(v.as_str()), Attribute::all())
-            .build();
-        cb.call(&JsValue::undefined(), &[entry.into()], context)?;
+        let entry = Object::new(ctx.clone())?;
+        entry.set("key", k)?;
+        entry.set("value", v)?;
+        cb.call::<_, Value<'js>>((entry,))?;
     }
-    Ok(JsValue::undefined())
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn build_req_headers(context: &mut Context) -> JsObject {
-    ObjectInitializer::new(context)
-        .function(NativeFunction::from_fn_ptr(hdr_get), js_string!("get"), 1)
-        .function(NativeFunction::from_fn_ptr(hdr_has), js_string!("has"), 2)
-        .function(NativeFunction::from_fn_ptr(hdr_add), js_string!("add"), 1)
-        .function(NativeFunction::from_fn_ptr(hdr_upsert), js_string!("upsert"), 1)
-        .function(NativeFunction::from_fn_ptr(hdr_remove), js_string!("remove"), 1)
-        .function(NativeFunction::from_fn_ptr(hdr_to_object), js_string!("toObject"), 0)
-        .function(NativeFunction::from_fn_ptr(hdr_each), js_string!("each"), 1)
-        .build()
+fn build_req_headers<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
+    let hdr = Object::new(ctx.clone())?;
+    attach_state_method(ctx, &hdr, "get", 1, state, hdr_get)?;
+    attach_state_method(ctx, &hdr, "has", 2, state, hdr_has)?;
+    attach_state_method(ctx, &hdr, "add", 1, state, hdr_add)?;
+    attach_state_method(ctx, &hdr, "upsert", 1, state, hdr_upsert)?;
+    attach_state_method(ctx, &hdr, "remove", 1, state, hdr_remove)?;
+    attach_state_method(ctx, &hdr, "toObject", 0, state, hdr_to_object)?;
+    attach_state_method(ctx, &hdr, "each", 1, state, hdr_each)?;
+    Ok(hdr)
 }
 
-fn hdr_get(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    let found = get_header(&state_rc(context)?.borrow().draft, &key);
-    Ok(found.map_or(JsValue::undefined(), |v| JsValue::from(js_string!(v.as_str()))))
+fn hdr_get<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let key = arg_str(ctx, &arg0)?;
+    match get_header(&state.borrow().draft, &key) {
+        Some(v) => js_str(ctx, &v),
+        None => Ok(Value::new_undefined(ctx.clone())),
+    }
 }
 
-fn hdr_has(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let key = arg_str(args.get_or_undefined(0), context)?;
+fn hdr_has<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let key = arg_str(ctx, &arg0)?;
     let expected = args
         .get(1)
         .filter(|v| !v.is_undefined() && !v.is_null())
-        .map(|v| arg_str(v, context))
+        .map(|v| arg_str(ctx, v))
         .transpose()?;
-    let ok = has_header(&state_rc(context)?.borrow().draft, &key, expected.as_deref());
-    Ok(JsValue::from(ok))
+    let ok = has_header(&state.borrow().draft, &key, expected.as_deref());
+    Ok(Value::new_bool(ctx.clone(), ok))
 }
 
-fn hdr_add(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let (k, v) = parse_kv_arg(args, context)?;
-    add_header(&mut state_rc(context)?.borrow_mut().draft, &k, &v);
-    Ok(JsValue::undefined())
+fn hdr_add<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let (k, v) = parse_kv_arg(ctx, args)?;
+    add_header(&mut state.borrow_mut().draft, &k, &v);
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn hdr_upsert(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let (k, v) = parse_kv_arg(args, context)?;
-    upsert_header(&mut state_rc(context)?.borrow_mut().draft, &k, &v);
-    Ok(JsValue::undefined())
+fn hdr_upsert<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let (k, v) = parse_kv_arg(ctx, args)?;
+    upsert_header(&mut state.borrow_mut().draft, &k, &v);
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn hdr_remove(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    remove_header(&mut state_rc(context)?.borrow_mut().draft, &key);
-    Ok(JsValue::undefined())
+fn hdr_remove<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let key = arg_str(ctx, &arg0)?;
+    remove_header(&mut state.borrow_mut().draft, &key);
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn hdr_to_object(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let map = headers_map(&state_rc(context)?.borrow().draft);
-    Ok(map_to_js_object(&map, context).into())
+fn hdr_to_object<'js>(ctx: &Ctx<'js>, state: &SharedState, _args: &[Value<'js>]) -> Result<Value<'js>> {
+    let map = headers_map(&state.borrow().draft);
+    map_to_js_object(ctx, &map).map(Object::into_value)
 }
 
-fn hdr_each(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn hdr_each<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
     let cb = args
-        .get_or_undefined(0)
-        .as_callable()
-        .ok_or_else(|| JsNativeError::typ().with_message("each requires a callback function"))?;
-    let pairs = merged_headers(&state_rc(context)?.borrow().draft);
+        .first()
+        .and_then(|v| v.clone().into_function())
+        .ok_or_else(|| throw_type(ctx, "each requires a callback function"))?;
+    let pairs = merged_headers(&state.borrow().draft);
     for (k, v) in pairs {
-        let entry = ObjectInitializer::new(context)
-            .property(js_string!("key"), js_string!(k.as_str()), Attribute::all())
-            .property(js_string!("value"), js_string!(v.as_str()), Attribute::all())
-            .build();
-        cb.call(&JsValue::undefined(), &[entry.into()], context)?;
+        let entry = Object::new(ctx.clone())?;
+        entry.set("key", k)?;
+        entry.set("value", v)?;
+        cb.call::<_, Value<'js>>((entry,))?;
     }
-    Ok(JsValue::undefined())
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn build_req_body(context: &mut Context) -> JsObject {
-    let mode_get = NativeFunction::from_fn_ptr(body_get_mode).to_js_function(context.realm());
-    let raw_get = NativeFunction::from_fn_ptr(body_get_raw).to_js_function(context.realm());
-    let raw_set = NativeFunction::from_fn_ptr(body_set_raw).to_js_function(context.realm());
-    let urlenc_get = NativeFunction::from_fn_ptr(body_get_urlencoded).to_js_function(context.realm());
-    let formdata_get = NativeFunction::from_fn_ptr(body_get_formdata).to_js_function(context.realm());
-    let gql_get = NativeFunction::from_fn_ptr(body_get_graphql).to_js_function(context.realm());
+fn build_req_body<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
+    let body = Object::new(ctx.clone())?;
 
-    ObjectInitializer::new(context)
-        .accessor(
-            js_string!("mode"),
-            Some(mode_get),
-            None,
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .accessor(
-            js_string!("raw"),
-            Some(raw_get),
-            Some(raw_set),
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .accessor(
-            js_string!("urlencoded"),
-            Some(urlenc_get),
-            None,
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .accessor(
-            js_string!("formdata"),
-            Some(formdata_get),
-            None,
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .accessor(
-            js_string!("graphql"),
-            Some(gql_get),
-            None,
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .function(NativeFunction::from_fn_ptr(body_get_raw), js_string!("toString"), 0)
-        .function(NativeFunction::from_fn_ptr(body_update), js_string!("update"), 1)
-        .build()
+    let st_mode = state.clone();
+    body.prop(
+        "mode",
+        Accessor::from(move |c: Ctx<'js>| js_str(&c, body_mode(st_mode.borrow().draft.content_type)))
+            .configurable()
+            .enumerable(),
+    )?;
+
+    let st_rg = state.clone();
+    let st_rs = state.clone();
+    body.prop(
+        "raw",
+        Accessor::from(move |c: Ctx<'js>| {
+            let raw = st_rg.borrow().draft.body.clone();
+            js_str(&c, &raw)
+        })
+        .set(move |c: Ctx<'js>, arg: Opt<Value<'js>>| -> Result<()> {
+            require_pre_phase(&c, &st_rs)?;
+            let val = arg.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let raw = arg_str(&c, &val)?;
+            update_raw_body(&mut st_rs.borrow_mut().draft, raw).map_err(|msg| throw_type(&c, msg))
+        })
+        .enumerable()
+        .configurable(),
+    )?;
+
+    let st_ue = state.clone();
+    body.prop(
+        "urlencoded",
+        Accessor::from(move |c: Ctx<'js>| body_get_urlencoded(&c, &st_ue))
+            .enumerable()
+            .configurable(),
+    )?;
+    let st_fd = state.clone();
+    body.prop(
+        "formdata",
+        Accessor::from(move |c: Ctx<'js>| body_get_formdata(&c, &st_fd))
+            .enumerable()
+            .configurable(),
+    )?;
+    let st_gql = state.clone();
+    body.prop(
+        "graphql",
+        Accessor::from(move |c: Ctx<'js>| body_get_graphql(&c, &st_gql))
+            .enumerable()
+            .configurable(),
+    )?;
+
+    attach_state_method(ctx, &body, "toString", 0, state, |c, st, _| {
+        let raw = st.borrow().draft.body.clone();
+        js_str(c, &raw)
+    })?;
+    attach_state_method(ctx, &body, "update", 1, state, body_update)?;
+    Ok(body)
 }
 
-fn body_get_mode(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ct = state_rc(context)?.borrow().draft.content_type;
-    Ok(JsValue::from(js_string!(body_mode(ct))))
-}
-
-fn body_get_raw(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let raw = state_rc(context)?.borrow().draft.body.clone();
-    Ok(JsValue::from(js_string!(raw.as_str())))
-}
-
-fn body_set_raw(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let raw = arg_str(args.get_or_undefined(0), context)?;
-    update_raw_body(&mut state_rc(context)?.borrow_mut().draft, raw)
-        .map_err(|msg| JsNativeError::typ().with_message(msg))?;
-    Ok(JsValue::undefined())
-}
-
-fn body_update(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    require_pre_phase(context)?;
-    let arg = args.get_or_undefined(0);
+fn body_update<'js>(ctx: &Ctx<'js>, state: &SharedState, args: &[Value<'js>]) -> Result<Value<'js>> {
+    require_pre_phase(ctx, state)?;
+    let arg = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
     let raw = if arg.as_object().is_some() {
-        let val = js_to_json(arg, context, 0)?
-            .ok_or_else(|| JsNativeError::typ().with_message("cannot serialize body object"))?;
+        let val = js_to_json(ctx, &arg, 0)?.ok_or_else(|| throw_type(ctx, "cannot serialize body object"))?;
         format::json(&val)
     } else {
-        arg_str(arg, context)?
+        arg_str(ctx, &arg)?
     };
-    update_raw_body(&mut state_rc(context)?.borrow_mut().draft, raw)
-        .map_err(|msg| JsNativeError::typ().with_message(msg))?;
-    Ok(JsValue::undefined())
+    update_raw_body(&mut state.borrow_mut().draft, raw).map_err(|msg| throw_type(ctx, msg))?;
+    Ok(Value::new_undefined(ctx.clone()))
 }
 
-fn kv_fields_to_js(_content_type: ContentType, raw: &str, context: &mut Context) -> JsValue {
-    let items: Vec<JsValue> = form_fields(raw)
-        .into_iter()
-        .map(|kv| {
-            ObjectInitializer::new(context)
-                .property(js_string!("key"), js_string!(kv.key.as_str()), Attribute::all())
-                .property(js_string!("value"), js_string!(kv.value.as_str()), Attribute::all())
-                .property(js_string!("enabled"), kv.enabled, Attribute::all())
-                .build()
-                .into()
-        })
-        .collect();
-    JsArray::from_iter(items, context).into()
+fn kv_fields_to_js<'js>(ctx: &Ctx<'js>, raw: &str) -> Result<Value<'js>> {
+    let arr = Array::new(ctx.clone())?;
+    for (idx, kv) in form_fields(raw).into_iter().enumerate() {
+        let item = Object::new(ctx.clone())?;
+        item.set("key", kv.key)?;
+        item.set("value", kv.value)?;
+        item.set("enabled", kv.enabled)?;
+        arr.set(idx, item)?;
+    }
+    Ok(arr.into_value())
 }
 
-fn body_get_urlencoded(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn body_get_urlencoded<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<'js>> {
     let (ct, body) = {
-        let rc = state_rc(context)?;
-        let d = &rc.borrow().draft;
-        (d.content_type, d.body.clone())
+        let st = state.borrow();
+        (st.draft.content_type, st.draft.body.clone())
     };
     if ct == ContentType::Form {
-        Ok(kv_fields_to_js(ct, &body, context))
+        kv_fields_to_js(ctx, &body)
     } else {
-        Ok(JsArray::from_iter(std::iter::empty::<JsValue>(), context).into())
+        Array::new(ctx.clone()).map(Array::into_value)
     }
 }
 
-fn body_get_formdata(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn body_get_formdata<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<'js>> {
     let (ct, body) = {
-        let rc = state_rc(context)?;
-        let d = &rc.borrow().draft;
-        (d.content_type, d.body.clone())
+        let st = state.borrow();
+        (st.draft.content_type, st.draft.body.clone())
     };
     if ct == ContentType::Multipart {
-        Ok(kv_fields_to_js(ct, &body, context))
+        kv_fields_to_js(ctx, &body)
     } else {
-        Ok(JsArray::from_iter(std::iter::empty::<JsValue>(), context).into())
+        Array::new(ctx.clone()).map(Array::into_value)
     }
 }
 
-fn body_get_graphql(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let body = state_rc(context)?.borrow().draft.body.clone();
+fn body_get_graphql<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<'js>> {
+    let body = state.borrow().draft.body.clone();
     let gql = GraphQlBody::read(&body);
-    Ok(ObjectInitializer::new(context)
-        .property(js_string!("query"), js_string!(gql.query.as_str()), Attribute::all())
-        .property(
-            js_string!("variables"),
-            js_string!(gql.variables.as_str()),
-            Attribute::all(),
-        )
-        .property(
-            js_string!("operationName"),
-            js_string!(gql.operation_name.as_str()),
-            Attribute::all(),
-        )
-        .build()
-        .into())
+    let obj = Object::new(ctx.clone())?;
+    obj.set("query", gql.query)?;
+    obj.set("variables", gql.variables)?;
+    obj.set("operationName", gql.operation_name)?;
+    Ok(obj.into_value())
 }

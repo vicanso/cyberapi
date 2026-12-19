@@ -308,3 +308,120 @@ fn lazy_globals_and_properties_keep_identity_and_allow_overwrite() {
     let out = run_phase_in_process(base_input(ScriptPhase::PreRequest, script));
     assert_eq!(out.error, None);
 }
+
+#[test]
+fn crypto_js_hashes_hmacs_and_encodings_parity() {
+    let script = r#"
+        pm.test("crypto-js hashes and encodings", () => {
+            pm.expect(require("crypto-js")).to.equal(CryptoJS);
+            pm.expect(CryptoJS.MD5("abc").toString()).to.equal("900150983cd24fb0d6963f7d28e17f72");
+            pm.expect(CryptoJS.SHA1("abc").toString()).to.equal("a9993e364706816aba3e25717850c26c9cd0d89d");
+            pm.expect(CryptoJS.SHA256("abc").toString()).to.equal(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+            pm.expect(CryptoJS.SHA512("abc").toString()).to.equal(
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+            );
+            pm.expect(CryptoJS.HmacMD5("abc", "key").toString()).to.equal("d2fe98063f876b03193afb49b4979591");
+            pm.expect(CryptoJS.HmacSHA1("abc", "key").toString()).to.equal(
+                "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+            );
+            pm.expect(CryptoJS.HmacSHA256("abc", "key").toString()).to.equal(
+                "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+            );
+            pm.expect(CryptoJS.HmacSHA512("abc", "key").toString(CryptoJS.enc.Base64)).to.be.a("string");
+
+            const wa = CryptoJS.enc.Utf8.parse("hello world?");
+            pm.expect(CryptoJS.enc.Hex.stringify(wa)).to.equal("68656c6c6f20776f726c643f");
+            pm.expect(CryptoJS.enc.Utf8.stringify(CryptoJS.enc.Hex.parse("68656c6c6f"))).to.equal("hello");
+            const b64 = CryptoJS.enc.Base64.stringify(wa);
+            pm.expect(b64).to.equal("aGVsbG8gd29ybGQ/");
+            pm.expect(CryptoJS.enc.Utf8.stringify(CryptoJS.enc.Base64.parse(b64))).to.equal("hello world?");
+            const b64u = CryptoJS.enc.Base64url.stringify(wa);
+            pm.expect(b64u).to.equal("aGVsbG8gd29ybGQ_");
+            pm.expect(CryptoJS.enc.Utf8.stringify(CryptoJS.enc.Base64url.parse(b64u))).to.equal("hello world?");
+            pm.expect(CryptoJS.enc.Latin1.stringify(CryptoJS.enc.Latin1.parse("\u00ff"))).to.equal("\u00ff");
+
+            const a = CryptoJS.enc.Utf8.parse("foo");
+            const b = CryptoJS.enc.Utf8.parse("bar");
+            const cloned = a.clone().concat(b);
+            pm.expect(CryptoJS.enc.Utf8.stringify(cloned)).to.equal("foobar");
+            pm.expect(CryptoJS.enc.Utf8.stringify(a)).to.equal("foo");
+        });
+    "#;
+    let out = run_phase_in_process(base_input(ScriptPhase::PostResponse, script));
+    assert_eq!(out.error, None);
+    assert_eq!(out.tests.len(), 1);
+    assert!(out.tests[0].passed, "{:?}", out.tests[0]);
+}
+
+#[test]
+fn url_atob_btoa_and_sandbox_traps_parity() {
+    let script = r##"
+        pm.test("URL, URLSearchParams, atob/btoa & hidden globals", () => {
+            const u = new URL("https://api.example.com/v1/items?a=1&b=2#sec");
+            pm.expect(u.hostname).to.equal("api.example.com");
+            pm.expect(u.pathname).to.equal("/v1/items");
+            pm.expect(u.hash).to.equal("#sec");
+            u.searchParams.set("a", "9");
+            u.searchParams.append("c", "hi there");
+            pm.expect(u.searchParams.get("a")).to.equal("9");
+            pm.expect(u.href).to.include("c=hi+there");
+
+            const encoded = btoa("cyber\u00e9");
+            pm.expect(atob(encoded)).to.equal("cyber\u00e9");
+            pm.expect(() => btoa("\u2603")).to.throw();
+
+            pm.expect(typeof process).to.equal("undefined");
+            pm.expect(typeof Deno).to.equal("undefined");
+            pm.expect(typeof Bun).to.equal("undefined");
+        });
+    "##;
+    let out = run_phase_in_process(base_input(ScriptPhase::PostResponse, script));
+    assert_eq!(out.error, None);
+    assert_eq!(out.tests.len(), 1);
+    assert!(out.tests[0].passed, "{:?}", out.tests[0]);
+
+    for expr in [
+        "fetch('https://evil.test')",
+        "new XMLHttpRequest()",
+        "new WebSocket('wss://evil.test')",
+        "postman.setNextRequest('other')",
+    ] {
+        let out = run_phase_in_process(base_input(ScriptPhase::PreRequest, expr));
+        assert_eq!(
+            out.error.as_ref().map(|e| e.kind),
+            Some(ScriptErrorKind::ForbiddenApi),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn chai_expect_json_schema_and_response_assertions() {
+    let script = r#"
+        pm.test("passing assertions", () => {
+            pm.response.to.have.status(200);
+            pm.response.to.be.ok;
+            pm.response.to.be.json;
+            pm.response.to.have.header("x-request-id", "req-9");
+            pm.expect(3.14159).to.be.closeTo(3.14, 0.01);
+            pm.expect("b").to.be.oneOf(["a", "b", "c"]);
+            pm.expect([1, 2, 3]).to.include(2);
+            pm.expect({ a: 1, b: 2 }).to.have.keys("a", "b");
+            pm.expect(10).to.satisfy((n) => n % 2 === 0);
+        });
+        pm.test("jsonSchema fails clearly on invalid payload", () => {
+            pm.response.to.have.jsonSchema({
+                type: "object",
+                required: ["missing_field"]
+            });
+        });
+    "#;
+    let out = run_phase_in_process(base_input(ScriptPhase::PostResponse, script));
+    assert_eq!(out.error, None);
+    assert_eq!(out.tests.len(), 2);
+    assert!(out.tests[0].passed, "{:?}", out.tests[0]);
+    assert!(!out.tests[1].passed);
+    assert!(out.tests[1].error.as_deref().unwrap_or_default().contains("schema"));
+}

@@ -2,7 +2,8 @@
 //! concurrency protection against hung regex threads.
 
 use crate::ScriptFuture;
-use crate::vm::{empty_output, run_phase_in_process};
+use crate::empty_output;
+use crate::vm::run_phase_in_process;
 use cyberapi_core::script::{
     RuntimeValues, ScriptError, ScriptErrorKind, ScriptPhaseInput, ScriptPhaseOutput, ScriptRequestDraft, ScriptScope,
 };
@@ -251,5 +252,29 @@ impl crate::ScriptRunner for ThreadedScriptRunner {
         }
 
         Box::pin(async move { rx.await.unwrap_or_default() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ScriptRunner;
+    use cyberapi_core::script::{ScriptLayer, ScriptPhase};
+
+    #[test]
+    fn catastrophic_regex_interrupts_without_hung_threads() {
+        let runner = ThreadedScriptRunner;
+        let started = Instant::now();
+        let out = futures::executor::block_on(runner.run_phase(ScriptPhaseInput {
+            phase: ScriptPhase::PreRequest,
+            layers: vec![ScriptLayer {
+                scope: ScriptScope::Project,
+                source: "/^(a+)+$/.test('a'.repeat(32) + '!');".to_string(),
+            }],
+            ..Default::default()
+        }));
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        assert_eq!(out.error.map(|e| e.kind), Some(ScriptErrorKind::Timeout));
+        assert_eq!(HUNG_THREADS.load(Ordering::Acquire), 0);
     }
 }

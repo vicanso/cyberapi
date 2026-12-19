@@ -5,206 +5,297 @@ use crate::expect_chai::{
     check_keys, collect_expected_keys, deep_eq, fmt_val, get_property_path, num_of, regex_test,
     same_json_number_or_val, strict_eq, type_name_of, value_includes,
 };
-use crate::state::{arg_str, array_len};
-use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
+use crate::state::{SharedState, arg_str, array_len, js_to_bool, throw_type};
+use rquickjs::function::{Rest, This};
+use rquickjs::{Ctx, Error, Result, Value};
 
-pub(crate) fn method_equal(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_equal<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let expected = args.get_or_undefined(0);
+    let expected = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
     let ok = if state.deep {
-        deep_eq(&state.actual, expected, context, 0)?
+        deep_eq(&ctx, &state.actual, &expected, 0)?
     } else {
-        strict_eq(&state.actual, expected)
+        strict_eq(&state.actual, &expected)
     };
     flags.assert_cond(
+        &ctx,
         ok,
         format!(
             "expected {} to equal {}",
-            fmt_val(&state.actual, context),
-            fmt_val(expected, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &expected)
         ),
         format!(
             "expected {} not to equal {}",
-            fmt_val(&state.actual, context),
-            fmt_val(expected, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &expected)
         ),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_eql(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_eql<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let expected = args.get_or_undefined(0);
-    let ok = deep_eq(&state.actual, expected, context, 0)?;
+    let expected = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let ok = deep_eq(&ctx, &state.actual, &expected, 0)?;
     flags.assert_cond(
+        &ctx,
         ok,
         format!(
             "expected {} to deeply equal {}",
-            fmt_val(&state.actual, context),
-            fmt_val(expected, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &expected)
         ),
         format!(
             "expected {} not to deeply equal {}",
-            fmt_val(&state.actual, context),
-            fmt_val(expected, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &expected)
         ),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_type(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_type<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let expected = arg_str(args.get_or_undefined(0), context)?.to_ascii_lowercase();
-    let actual_ty = type_name_of(&state.actual, context);
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let expected = arg_str(&ctx, &arg0)?.to_ascii_lowercase();
+    let actual_ty = type_name_of(&ctx, &state.actual);
     flags.assert_cond(
+        &ctx,
         actual_ty == expected,
         format!("expected {actual_ty} to be a {expected}"),
         format!("expected {actual_ty} not to be a {expected}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_include(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_include<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let needle = args.get_or_undefined(0);
-    let ok = value_includes(&state.actual, needle, state.deep, context)?;
+    let needle = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let ok = value_includes(&ctx, &state.actual, &needle, state.deep)?;
     flags.assert_cond(
+        &ctx,
         ok,
         format!(
             "expected {} to include {}",
-            fmt_val(&state.actual, context),
-            fmt_val(needle, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &needle)
         ),
         format!(
             "expected {} not to include {}",
-            fmt_val(&state.actual, context),
-            fmt_val(needle, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &needle)
         ),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_above(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_above<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let a = num_of(&state.actual)?;
-    let b = num_of(args.get_or_undefined(0))?;
+    let a = num_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let b = num_of(&ctx, &arg0)?;
     flags.assert_cond(
+        &ctx,
         a > b,
         format!("expected {a} to be above {b}"),
         format!("expected {a} not to be above {b}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_least(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_least<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let a = num_of(&state.actual)?;
-    let b = num_of(args.get_or_undefined(0))?;
+    let a = num_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let b = num_of(&ctx, &arg0)?;
     flags.assert_cond(
+        &ctx,
         a >= b,
         format!("expected {a} to be at least {b}"),
         format!("expected {a} to be below {b}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_below(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_below<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let a = num_of(&state.actual)?;
-    let b = num_of(args.get_or_undefined(0))?;
+    let a = num_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let b = num_of(&ctx, &arg0)?;
     flags.assert_cond(
+        &ctx,
         a < b,
         format!("expected {a} to be below {b}"),
         format!("expected {a} not to be below {b}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_most(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_most<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let a = num_of(&state.actual)?;
-    let b = num_of(args.get_or_undefined(0))?;
+    let a = num_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let b = num_of(&ctx, &arg0)?;
     flags.assert_cond(
+        &ctx,
         a <= b,
         format!("expected {a} to be at most {b}"),
         format!("expected {a} to be above {b}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_within(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_within<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let a = num_of(&state.actual)?;
-    let lo = num_of(args.get_or_undefined(0))?;
-    let hi = num_of(args.get_or_undefined(1))?;
+    let a = num_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let arg1 = args
+        .0
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let lo = num_of(&ctx, &arg0)?;
+    let hi = num_of(&ctx, &arg1)?;
     flags.assert_cond(
+        &ctx,
         a >= lo && a <= hi,
         format!("expected {a} to be within {lo}..{hi}"),
         format!("expected {a} not to be within {lo}..{hi}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_close_to(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_close_to<'js>(
+    ctx: Ctx<'js>,
+    this: This<Value<'js>>,
+    args: Rest<Value<'js>>,
+) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let a = num_of(&state.actual)?;
-    let expected = num_of(args.get_or_undefined(0))?;
-    let delta = num_of(args.get_or_undefined(1))?;
+    let a = num_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let arg1 = args
+        .0
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let expected = num_of(&ctx, &arg0)?;
+    let delta = num_of(&ctx, &arg1)?;
     flags.assert_cond(
+        &ctx,
         (a - expected).abs() <= delta,
         format!("expected {a} to be close to {expected} +/- {delta}"),
         format!("expected {a} not to be close to {expected} +/- {delta}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_match(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_match<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let text = arg_str(&state.actual, context)?;
-    let pat = args.get_or_undefined(0);
-    let matched = regex_test(pat, &text, context)?;
+    let text = arg_str(&ctx, &state.actual)?;
+    let pat = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let matched = regex_test(&ctx, &pat, &text)?;
     flags.assert_cond(
+        &ctx,
         matched,
-        format!("expected {:?} to match {}", text, fmt_val(pat, context)),
-        format!("expected {:?} not to match {}", text, fmt_val(pat, context)),
+        format!("expected {text:?} to match {}", fmt_val(&ctx, &pat)),
+        format!("expected {text:?} not to match {}", fmt_val(&ctx, &pat)),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_string(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_string<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let text = arg_str(&state.actual, context)?;
-    let sub = arg_str(args.get_or_undefined(0), context)?;
+    let text = arg_str(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let sub = arg_str(&ctx, &arg0)?;
     flags.assert_cond(
+        &ctx,
         text.contains(&sub),
-        format!("expected {:?} to contain string {:?}", text, sub),
-        format!("expected {:?} not to contain string {:?}", text, sub),
+        format!("expected {text:?} to contain string {sub:?}"),
+        format!("expected {text:?} not to contain string {sub:?}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_property(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_property<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    this: This<Value<'js>>,
+    args: &[Value<'js>],
+) -> Result<Value<'js>> {
+    let state = expect_state(ctx, &this.0)?;
     let flags = state.flags();
-    let path = arg_str(args.get_or_undefined(0), context)?;
-    let (exists, found) = get_property_path(&state.actual, &path, state.nested, state.own, context)?;
-    if args.len() >= 2 && !args[1].is_undefined() {
-        let expected = &args[1];
+    let arg0 = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let path = arg_str(ctx, &arg0)?;
+    let (exists, found) = get_property_path(ctx, &state.actual, &path, state.nested, state.own)?;
+    if let Some(expected) = args.get(1).filter(|v| !v.is_undefined()) {
         let val_ok = if exists {
             if state.deep {
-                deep_eq(&found, expected, context, 0)?
+                deep_eq(ctx, &found, expected, 0)?
             } else {
                 strict_eq(&found, expected)
             }
@@ -212,24 +303,28 @@ pub(crate) fn method_property(this: &JsValue, args: &[JsValue], context: &mut Co
             false
         };
         flags.assert_cond(
+            ctx,
             val_ok,
             format!(
                 "expected target to have property {path:?} equal to {}",
-                fmt_val(expected, context)
+                fmt_val(ctx, expected)
             ),
             format!(
                 "expected target not to have property {path:?} equal to {}",
-                fmt_val(expected, context)
+                fmt_val(ctx, expected)
             ),
         )?;
     } else {
         flags.assert_cond(
+            ctx,
             exists,
             format!("expected target to have property {path:?}"),
             format!("expected target not to have property {path:?}"),
         )?;
     }
     Ok(build_expect_with_include_and_length(
+        ctx,
+        shared,
         ExpectState {
             actual: found,
             message: state.message,
@@ -242,96 +337,111 @@ pub(crate) fn method_property(this: &JsValue, args: &[JsValue], context: &mut Co
             include_mode: false,
             is_response_chain: false,
         },
-        context,
-    )
-    .into())
+    )?
+    .into_value())
 }
 
-pub(crate) fn method_keys(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_keys<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let expected = collect_expected_keys(args, context)?;
-    check_keys(&state.actual, &expected, &flags, context)?;
-    Ok(this.clone())
+    let expected = collect_expected_keys(&ctx, &args.0)?;
+    check_keys(&ctx, &state.actual, &expected, &flags)?;
+    Ok(this.0)
 }
 
-pub(crate) fn method_one_of(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_one_of<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let list = args.get_or_undefined(0);
+    let list = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
     let obj = list
         .as_object()
         .filter(|o| o.is_array())
-        .ok_or_else(|| JsNativeError::typ().with_message("oneOf requires an array"))?;
-    let len = array_len(&obj, context)?;
+        .ok_or_else(|| throw_type(&ctx, "oneOf requires an array"))?;
+    let len = array_len(obj);
     let mut found = false;
     for i in 0..len {
-        let item = obj.get(i, context)?;
-        if same_json_number_or_val(&state.actual, &item, context) {
+        let item: Value<'js> = obj.get(u32::try_from(i).unwrap_or(u32::MAX))?;
+        if same_json_number_or_val(&ctx, &state.actual, &item) {
             found = true;
             break;
         }
     }
     flags.assert_cond(
+        &ctx,
         found,
         format!(
             "expected {} to be oneOf {}",
-            fmt_val(&state.actual, context),
-            fmt_val(list, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &list)
         ),
         format!(
             "expected {} not to be oneOf {}",
-            fmt_val(&state.actual, context),
-            fmt_val(list, context)
+            fmt_val(&ctx, &state.actual),
+            fmt_val(&ctx, &list)
         ),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_satisfy(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_satisfy<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
     let pred = args
-        .get_or_undefined(0)
-        .as_callable()
-        .ok_or_else(|| JsNativeError::typ().with_message("satisfy requires a predicate function"))?;
-    let res = pred.call(&JsValue::undefined(), std::slice::from_ref(&state.actual), context)?;
+        .0
+        .first()
+        .and_then(|v| v.clone().into_function())
+        .ok_or_else(|| throw_type(&ctx, "satisfy requires a predicate function"))?;
+    let res: Value<'js> = pred.call((state.actual.clone(),))?;
     flags.assert_cond(
-        res.to_boolean(),
-        format!("expected {} to satisfy predicate", fmt_val(&state.actual, context)),
-        format!("expected {} not to satisfy predicate", fmt_val(&state.actual, context)),
+        &ctx,
+        js_to_bool(&ctx, &res),
+        format!("expected {} to satisfy predicate", fmt_val(&ctx, &state.actual)),
+        format!("expected {} not to satisfy predicate", fmt_val(&ctx, &state.actual)),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-pub(crate) fn method_throw(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+pub(crate) fn method_throw<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
     let func = state
         .actual
-        .as_callable()
-        .ok_or_else(|| JsNativeError::typ().with_message("expected a function to test throw()"))?;
-    let threw = match func.call(&JsValue::undefined(), &[], context) {
+        .clone()
+        .into_function()
+        .ok_or_else(|| throw_type(&ctx, "expected a function to test throw()"))?;
+    let threw = match func.call::<_, Value<'js>>(()) {
         Ok(_) => None,
-        Err(err) if err.as_engine().is_some() => return Err(err),
-        Err(err) => Some(extract_js_error_message(&err, context)),
+        Err(Error::Allocation) => return Err(Error::Allocation),
+        Err(Error::Exception) => {
+            let exc = ctx.catch();
+            if crate::vm::is_limit_exception(&ctx, &exc) {
+                return Err(ctx.throw(exc));
+            }
+            Some(extract_js_error_message(&ctx, &exc))
+        }
+        Err(other) => Some(other.to_string()),
     };
-    let expected = args.first().filter(|v| !v.is_undefined() && !v.is_null());
+    let expected = args.0.first().filter(|v| !v.is_undefined() && !v.is_null());
     let matched = match (&threw, expected) {
         (None, _) => false,
         (Some(_), None) => true,
         (Some(msg), Some(pat)) => {
-            if pat.as_object().is_some_and(|o| o.is_callable()) {
+            if pat.is_function() {
                 true
             } else {
-                regex_test(pat, msg, context).unwrap_or_else(|_| arg_str(pat, context).is_ok_and(|s| msg.contains(&s)))
+                regex_test(&ctx, pat, msg).unwrap_or_else(|_| arg_str(&ctx, pat).is_ok_and(|s| msg.contains(&s)))
             }
         }
     };
     flags.assert_cond(
+        &ctx,
         matched,
         "expected function to throw matching error".to_string(),
         "expected function not to throw".to_string(),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }

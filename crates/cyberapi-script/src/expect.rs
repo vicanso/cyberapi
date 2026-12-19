@@ -7,10 +7,11 @@ use crate::expect_methods::{
     method_type, method_within,
 };
 use crate::expect_response::attach_response_assertions;
-use crate::state::{arg_str, is_thenable, state_rc};
-use boa_engine::object::ObjectInitializer;
-use boa_engine::property::Attribute;
-use boa_engine::{Context, JsArgs, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, js_string};
+use crate::state::{SharedState, arg_str, format_js_value, is_thenable, throw_type};
+use rquickjs::convert::Coerced;
+use rquickjs::function::{Opt, Rest, This};
+use rquickjs::object::{Accessor, Property};
+use rquickjs::{Ctx, Error, FromJs as _, Function, Object, Result, String as JsString, Value};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -24,11 +25,13 @@ struct ExpectMeta {
     all: bool,
     include_mode: bool,
     is_response_chain: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_attached: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ExpectState {
-    pub actual: JsValue,
+pub(crate) struct ExpectState<'js> {
+    pub actual: Value<'js>,
     pub message: Option<String>,
     pub negated: bool,
     pub deep: bool,
@@ -40,7 +43,7 @@ pub(crate) struct ExpectState {
     pub is_response_chain: bool,
 }
 
-impl ExpectState {
+impl<'js> ExpectState<'js> {
     fn meta_json(&self) -> String {
         let meta = ExpectMeta {
             message: self.message.clone(),
@@ -52,11 +55,12 @@ impl ExpectState {
             all: self.all,
             include_mode: self.include_mode,
             is_response_chain: self.is_response_chain,
+            state_attached: None,
         };
         serde_json::to_string(&meta).unwrap_or_default()
     }
 
-    fn from_meta_and_actual(meta: ExpectMeta, actual: JsValue) -> Self {
+    fn from_meta_and_actual(meta: ExpectMeta, actual: Value<'js>) -> Self {
         Self {
             actual,
             message: meta.message,
@@ -82,60 +86,78 @@ impl ExpectState {
     }
 }
 
-pub(crate) fn js_pm_test(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let name = arg_str(args.get_or_undefined(0), context)?;
-    let callback = args
-        .get_or_undefined(1)
-        .as_callable()
-        .ok_or_else(|| JsNativeError::typ().with_message("pm.test(name, fn) requires a callback function"))?;
+pub(crate) fn js_pm_test<'js>(
+    ctx: &Ctx<'js>,
+    state: &SharedState,
+    name_arg: Opt<Value<'js>>,
+    cb_arg: Opt<Value<'js>>,
+) -> Result<()> {
+    let name_val = name_arg.0.unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let name = arg_str(ctx, &name_val)?;
+    let callback = cb_arg
+        .0
+        .and_then(Value::into_function)
+        .ok_or_else(|| throw_type(ctx, "pm.test(name, fn) requires a callback function"))?;
 
-    match callback.call(&JsValue::undefined(), &[], context) {
+    match callback.call::<_, Value<'js>>(()) {
         Ok(ret) => {
-            if is_thenable(&ret, context)? {
-                let rc = state_rc(context)?;
-                rc.borrow_mut().push_test(
+            if is_thenable(&ret)? {
+                state.borrow_mut().push_test(
+                    ctx,
                     name,
                     false,
                     Some("async tests are not supported in pure-computation scripts".to_string()),
                 )?;
             } else {
-                let rc = state_rc(context)?;
-                rc.borrow_mut().push_test(name, true, None)?;
+                state.borrow_mut().push_test(ctx, name, true, None)?;
             }
         }
-        Err(err) => {
-            if err.as_engine().is_some() {
-                return Err(err);
+        Err(Error::Allocation) => return Err(Error::Allocation),
+        Err(Error::Exception) => {
+            let exc = ctx.catch();
+            if crate::vm::is_limit_exception(ctx, &exc) {
+                return Err(ctx.throw(exc));
             }
-            let message = extract_js_error_message(&err, context);
-            let rc = state_rc(context)?;
-            rc.borrow_mut().push_test(name, false, Some(message))?;
+            let message = extract_js_error_message(ctx, &exc);
+            state.borrow_mut().push_test(ctx, name, false, Some(message))?;
+        }
+        Err(other) => {
+            state
+                .borrow_mut()
+                .push_test(ctx, name, false, Some(other.to_string()))?;
         }
     }
-    Ok(JsValue::undefined())
+    Ok(())
 }
 
-pub(crate) fn extract_js_error_message(err: &boa_engine::JsError, context: &mut Context) -> String {
-    if let Ok(native) = err.try_native(context) {
-        let msg = native.message().trim();
-        if !msg.is_empty() {
-            return msg.to_string();
+pub(crate) fn extract_js_error_message<'js>(ctx: &Ctx<'js>, exc: &Value<'js>) -> String {
+    if let Some(obj) = exc.as_object() {
+        if let Ok(Some(msg)) = obj.get::<_, Option<Coerced<JsString<'js>>>>("message")
+            && let Ok(text) = msg.0.to_string_lossy()
+        {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Ok(text) = Coerced::<JsString<'js>>::from_js(ctx, exc.clone()).and_then(|s| s.0.to_string_lossy()) {
+            return text;
         }
     }
-    if let Some(opaque) = err.as_opaque()
-        && let Ok(s) = opaque.to_string(context)
-    {
-        return s.to_std_string_escaped();
-    }
-    err.to_string()
+    format_js_value(ctx, exc, 0, false)
 }
 
-pub(crate) fn js_pm_expect(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let actual = args.get_or_undefined(0).clone();
-    let message = args
-        .get(1)
+pub(crate) fn js_pm_expect<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    actual: Opt<Value<'js>>,
+    msg: Opt<Value<'js>>,
+) -> Result<Value<'js>> {
+    let actual = actual.0.unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let message = msg
+        .0
         .filter(|v| !v.is_undefined() && !v.is_null())
-        .map(|v| arg_str(v, context))
+        .map(|v| arg_str(ctx, &v))
         .transpose()?;
     let state = ExpectState {
         actual,
@@ -149,10 +171,14 @@ pub(crate) fn js_pm_expect(_: &JsValue, args: &[JsValue], context: &mut Context)
         include_mode: false,
         is_response_chain: false,
     };
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-pub(crate) fn build_response_to(response_obj: JsValue, context: &mut Context) -> JsObject {
+pub(crate) fn build_response_to<'js>(
+    ctx: &Ctx<'js>,
+    response_obj: Value<'js>,
+    shared: &SharedState,
+) -> Result<Object<'js>> {
     let state = ExpectState {
         actual: response_obj,
         message: None,
@@ -165,22 +191,26 @@ pub(crate) fn build_response_to(response_obj: JsValue, context: &mut Context) ->
         include_mode: false,
         is_response_chain: true,
     };
-    build_expect_with_include_and_length(state, context)
+    build_expect_with_include_and_length(ctx, shared, state)
 }
 
-type JsCallback = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
-
-fn attach_expect_chains(init: &mut ObjectInitializer<'_>, is_response: bool) {
-    let realm = init.context().realm().clone();
-    let chain_get = NativeFunction::from_fn_ptr(get_chain_same).to_js_function(&realm);
+fn attach_expect_chains<'js>(ctx: &Ctx<'js>, shared: &SharedState, obj: &Object<'js>, is_response: bool) -> Result<()> {
     for prop in [
         "to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does",
         "still", "also",
     ] {
-        init.accessor(js_string!(prop), Some(chain_get.clone()), None, Attribute::CONFIGURABLE);
+        let sh = shared.clone();
+        obj.prop(
+            prop,
+            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_chain_same(&c, &sh, this)).configurable(),
+        )?;
     }
 
-    let modifiers: [(&str, JsCallback); 6] = [
+    type ModifierGetter = for<'a> fn(&Ctx<'a>, &SharedState, This<Value<'a>>) -> Result<Value<'a>>;
+    type PropAssertGetter<'a> = fn(Ctx<'a>, This<Value<'a>>) -> Result<Value<'a>>;
+    type ExpectMethodFn<'a> = fn(Ctx<'a>, This<Value<'a>>, Rest<Value<'a>>) -> Result<Value<'a>>;
+
+    let modifiers: [(&str, ModifierGetter); 6] = [
         ("not", get_mod_not),
         ("deep", get_mod_deep),
         ("nested", get_mod_nested),
@@ -189,11 +219,14 @@ fn attach_expect_chains(init: &mut ObjectInitializer<'_>, is_response: bool) {
         ("all", get_mod_all),
     ];
     for (name, getter) in modifiers {
-        let f = NativeFunction::from_fn_ptr(getter).to_js_function(&realm);
-        init.accessor(js_string!(name), Some(f), None, Attribute::CONFIGURABLE);
+        let sh = shared.clone();
+        obj.prop(
+            name,
+            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| getter(&c, &sh, this)).configurable(),
+        )?;
     }
 
-    let prop_asserts: [(&str, JsCallback); 8] = [
+    let prop_asserts: [(&str, PropAssertGetter<'js>); 8] = [
         ("ok", assert_ok),
         ("true", assert_true),
         ("false", assert_false),
@@ -204,11 +237,10 @@ fn attach_expect_chains(init: &mut ObjectInitializer<'_>, is_response: bool) {
         ("empty", assert_empty),
     ];
     for (name, getter) in prop_asserts {
-        let f = NativeFunction::from_fn_ptr(getter).to_js_function(&realm);
-        init.accessor(js_string!(name), Some(f), None, Attribute::CONFIGURABLE);
+        obj.prop(name, Accessor::from(getter).configurable())?;
     }
 
-    let methods: [(&str, JsCallback, usize); 28] = [
+    let methods: [(&str, ExpectMethodFn<'js>, usize); 33] = [
         ("equal", method_equal, 1),
         ("equals", method_equal, 1),
         ("eq", method_equal, 1),
@@ -234,121 +266,130 @@ fn attach_expect_chains(init: &mut ObjectInitializer<'_>, is_response: bool) {
         ("match", method_match, 1),
         ("matches", method_match, 1),
         ("string", method_string, 1),
-        ("property", method_property, 2),
         ("keys", method_keys, 1),
         ("key", method_keys, 1),
-    ];
-    for (name, ptr, len) in methods {
-        init.function(NativeFunction::from_fn_ptr(ptr), js_string!(name), len);
-    }
-    for (name, ptr, len) in [
-        ("oneOf", method_one_of as JsCallback, 1),
+        ("oneOf", method_one_of, 1),
         ("satisfy", method_satisfy, 1),
         ("satisfies", method_satisfy, 1),
         ("throw", method_throw, 1),
         ("throws", method_throw, 1),
         ("Throw", method_throw, 1),
-    ] {
-        init.function(NativeFunction::from_fn_ptr(ptr), js_string!(name), len);
+    ];
+    for (name, ptr, len) in methods {
+        obj.set(name, Function::new(ctx.clone(), ptr)?.with_length(len)?)?;
     }
+
+    let sh_prop = shared.clone();
+    obj.set(
+        "property",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>| {
+                method_property(&c, &sh_prop, this, &args.0)
+            },
+        )?
+        .with_length(2)?,
+    )?;
 
     if is_response {
-        attach_response_assertions(init, &realm);
+        attach_response_assertions(ctx, obj, shared)?;
     }
+    Ok(())
 }
 
-pub(crate) fn expect_state(this: &JsValue, context: &mut Context) -> JsResult<ExpectState> {
+pub(crate) fn expect_state<'js>(ctx: &Ctx<'js>, this: &Value<'js>) -> Result<ExpectState<'js>> {
     if let Some(obj) = this.as_object() {
-        if let Some(raw_meta) = obj.downcast_ref::<String>()
+        if let Ok(Some(raw_meta)) = obj.get::<_, Option<String>>("__expectMeta")
             && let Ok(meta) = serde_json::from_str::<ExpectMeta>(&raw_meta)
         {
-            let actual = obj.get(js_string!("__actual"), context)?;
+            let actual: Value<'js> = obj.get("__actual")?;
             return Ok(ExpectState::from_meta_and_actual(meta, actual));
         }
-        if let Ok(inner) = obj.get(js_string!("__expectState"), context)
-            && let Some(inner_obj) = inner.as_object()
-            && let Some(raw_meta) = inner_obj.downcast_ref::<String>()
+        if let Ok(Some(inner_obj)) = obj.get::<_, Option<Object<'js>>>("__expectState")
+            && let Ok(Some(raw_meta)) = inner_obj.get::<_, Option<String>>("__expectMeta")
             && let Ok(meta) = serde_json::from_str::<ExpectMeta>(&raw_meta)
         {
-            let actual = inner_obj.get(js_string!("__actual"), context)?;
+            let actual: Value<'js> = inner_obj.get("__actual")?;
             return Ok(ExpectState::from_meta_and_actual(meta, actual));
         }
     }
-    Err(JsNativeError::typ()
-        .with_message("invalid expect assertion target")
-        .into())
+    Err(throw_type(ctx, "invalid expect assertion target"))
 }
 
-pub(crate) fn build_expect_with_include_and_length(state: ExpectState, context: &mut Context) -> JsObject {
+pub(crate) fn build_expect_with_include_and_length<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    state: ExpectState<'js>,
+) -> Result<Object<'js>> {
     let meta_json = state.meta_json();
     let is_resp = state.is_response_chain;
-    let actual = state.actual;
-    let mut init = ObjectInitializer::with_native_data(meta_json, context);
-    init.property(js_string!("__actual"), actual, Attribute::empty());
-    attach_expect_chains(&mut init, is_resp);
+    let obj = Object::new(ctx.clone())?;
+    obj.prop("__expectMeta", Property::from(meta_json))?;
+    obj.prop("__actual", Property::from(state.actual))?;
+    attach_expect_chains(ctx, shared, &obj, is_resp)?;
 
-    let len_getter = NativeFunction::from_fn_ptr(get_length_of).to_js_function(init.context().realm());
-    init.accessor(js_string!("lengthOf"), Some(len_getter), None, Attribute::CONFIGURABLE);
-
-    let inc_getter = NativeFunction::from_fn_ptr(get_include_fn).to_js_function(init.context().realm());
+    let sh_len = shared.clone();
+    obj.prop(
+        "lengthOf",
+        Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_length_of(&c, &sh_len, this)).configurable(),
+    )?;
     for name in ["include", "includes", "contain", "contains"] {
-        init.accessor(
-            js_string!(name),
-            Some(inc_getter.clone()),
-            None,
-            Attribute::CONFIGURABLE,
-        );
+        let sh_inc = shared.clone();
+        obj.prop(
+            name,
+            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_include_fn(&c, &sh_inc, this)).configurable(),
+        )?;
     }
 
-    init.build()
+    Ok(obj)
 }
 
-fn get_chain_same(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
-    Ok(build_expect_with_include_and_length(state, context).into())
+fn get_chain_same<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(ctx, &this.0)?;
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_mod_not(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = expect_state(this, context)?;
+fn get_mod_not<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let mut state = expect_state(ctx, &this.0)?;
     state.negated = !state.negated;
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_mod_deep(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = expect_state(this, context)?;
+fn get_mod_deep<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let mut state = expect_state(ctx, &this.0)?;
     state.deep = true;
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_mod_nested(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = expect_state(this, context)?;
+fn get_mod_nested<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let mut state = expect_state(ctx, &this.0)?;
     state.nested = true;
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_mod_own(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = expect_state(this, context)?;
+fn get_mod_own<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let mut state = expect_state(ctx, &this.0)?;
     state.own = true;
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_mod_any(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = expect_state(this, context)?;
+fn get_mod_any<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let mut state = expect_state(ctx, &this.0)?;
     state.any = true;
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_mod_all(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = expect_state(this, context)?;
+fn get_mod_all<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let mut state = expect_state(ctx, &this.0)?;
     state.all = true;
-    Ok(build_expect_with_include_and_length(state, context).into())
+    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
 }
 
-fn get_length_of(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
-    let len = length_of(&state.actual, context)?;
+fn get_length_of<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(ctx, &this.0)?;
+    let len = length_of(ctx, &state.actual)?;
     let len_state = ExpectState {
-        actual: JsValue::from(i64::try_from(len).unwrap_or(i64::MAX) as f64),
+        actual: Value::new_number(ctx.clone(), i64::try_from(len).unwrap_or(i64::MAX) as f64),
         message: state.message.clone(),
         negated: state.negated,
         deep: false,
@@ -359,10 +400,9 @@ fn get_length_of(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
         include_mode: false,
         is_response_chain: false,
     };
-    let chain_obj = build_expect_with_include_and_length(len_state, context);
-    let func = NativeFunction::from_fn_ptr(call_length_of).to_js_function(context.realm());
-    let fn_obj: JsObject = func.into();
-    fn_obj.set(js_string!("__expectState"), chain_obj.clone(), false, context)?;
+    let chain_obj = build_expect_with_include_and_length(ctx, shared, len_state)?;
+    let fn_obj = Function::new(ctx.clone(), call_length_of)?.with_length(1)?;
+    fn_obj.prop("__expectState", Property::from(chain_obj.clone()))?;
     for prop in [
         "to",
         "be",
@@ -385,118 +425,131 @@ fn get_length_of(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
         "eq",
         "not",
     ] {
-        let val = chain_obj.get(js_string!(prop), context)?;
-        fn_obj.set(js_string!(prop), val, false, context)?;
+        let val: Value<'js> = chain_obj.get(prop)?;
+        fn_obj.set(prop, val)?;
     }
-    Ok(fn_obj.into())
+    Ok(fn_obj.into_value())
 }
 
-fn call_length_of(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn call_length_of<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let flags = state.flags();
-    let actual_len = length_of(&state.actual, context)?;
-    let expected = num_of(args.get_or_undefined(0))? as usize;
+    let actual_len = length_of(&ctx, &state.actual)?;
+    let arg0 = args
+        .0
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let expected = num_of(&ctx, &arg0)? as usize;
     flags.assert_cond(
+        &ctx,
         actual_len == expected,
         format!("expected target to have length {expected} but got {actual_len}"),
         format!("expected target not to have length {expected}"),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn get_include_fn(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
-    let mut keys_state = state.clone();
+fn get_include_fn<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(ctx, &this.0)?;
+    let mut keys_state = state;
     keys_state.include_mode = true;
-    let chain_obj = build_expect_with_include_and_length(keys_state, context);
-    let func = NativeFunction::from_fn_ptr(method_include).to_js_function(context.realm());
-    let fn_obj: JsObject = func.into();
-    fn_obj.set(js_string!("__expectState"), chain_obj.clone(), false, context)?;
+    let chain_obj = build_expect_with_include_and_length(ctx, shared, keys_state)?;
+    let fn_obj = Function::new(ctx.clone(), method_include)?.with_length(1)?;
+    fn_obj.prop("__expectState", Property::from(chain_obj.clone()))?;
     for prop in ["keys", "key", "not", "deep", "any", "all"] {
-        let val = chain_obj.get(js_string!(prop), context)?;
-        fn_obj.set(js_string!(prop), val, false, context)?;
+        let val: Value<'js> = chain_obj.get(prop)?;
+        fn_obj.set(prop, val)?;
     }
-    Ok(fn_obj.into())
+    Ok(fn_obj.into_value())
 }
 
-fn assert_ok(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_ok<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     state.flags().assert_cond(
-        is_truthy(&state.actual),
-        format!("expected {} to be truthy", fmt_val(&state.actual, context)),
-        format!("expected {} not to be truthy", fmt_val(&state.actual, context)),
+        &ctx,
+        is_truthy(&ctx, &state.actual),
+        format!("expected {} to be truthy", fmt_val(&ctx, &state.actual)),
+        format!("expected {} not to be truthy", fmt_val(&ctx, &state.actual)),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_true(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_true<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     state.flags().assert_cond(
-        state.actual.as_boolean() == Some(true),
-        format!("expected {} to be true", fmt_val(&state.actual, context)),
+        &ctx,
+        state.actual.as_bool() == Some(true),
+        format!("expected {} to be true", fmt_val(&ctx, &state.actual)),
         "expected value not to be true".to_string(),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_false(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_false<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     state.flags().assert_cond(
-        state.actual.as_boolean() == Some(false),
-        format!("expected {} to be false", fmt_val(&state.actual, context)),
+        &ctx,
+        state.actual.as_bool() == Some(false),
+        format!("expected {} to be false", fmt_val(&ctx, &state.actual)),
         "expected value not to be false".to_string(),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_null(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_null<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     state.flags().assert_cond(
+        &ctx,
         state.actual.is_null(),
-        format!("expected {} to be null", fmt_val(&state.actual, context)),
+        format!("expected {} to be null", fmt_val(&ctx, &state.actual)),
         "expected value not to be null".to_string(),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_undefined(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_undefined<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     state.flags().assert_cond(
+        &ctx,
         state.actual.is_undefined(),
-        format!("expected {} to be undefined", fmt_val(&state.actual, context)),
+        format!("expected {} to be undefined", fmt_val(&ctx, &state.actual)),
         "expected value not to be undefined".to_string(),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_nan(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_nan<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     state.flags().assert_cond(
+        &ctx,
         is_nan_val(&state.actual),
-        format!("expected {} to be NaN", fmt_val(&state.actual, context)),
+        format!("expected {} to be NaN", fmt_val(&ctx, &state.actual)),
         "expected value not to be NaN".to_string(),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_exist(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
+fn assert_exist<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
     let exists = !state.actual.is_null() && !state.actual.is_undefined();
     state.flags().assert_cond(
+        &ctx,
         exists,
-        format!("expected {} to exist", fmt_val(&state.actual, context)),
-        format!("expected {} not to exist", fmt_val(&state.actual, context)),
+        format!("expected {} to exist", fmt_val(&ctx, &state.actual)),
+        format!("expected {} not to exist", fmt_val(&ctx, &state.actual)),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }
 
-fn assert_empty(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let state = expect_state(this, context)?;
-    let empty = is_empty_val(&state.actual, context)?;
+fn assert_empty<'js>(ctx: Ctx<'js>, this: This<Value<'js>>) -> Result<Value<'js>> {
+    let state = expect_state(&ctx, &this.0)?;
+    let empty = is_empty_val(&state.actual)?;
     state.flags().assert_cond(
+        &ctx,
         empty,
-        format!("expected {} to be empty", fmt_val(&state.actual, context)),
-        format!("expected {} not to be empty", fmt_val(&state.actual, context)),
+        format!("expected {} to be empty", fmt_val(&ctx, &state.actual)),
+        format!("expected {} not to be empty", fmt_val(&ctx, &state.actual)),
     )?;
-    Ok(this.clone())
+    Ok(this.0)
 }

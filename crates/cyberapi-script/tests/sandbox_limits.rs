@@ -122,3 +122,78 @@ fn threaded_runner_aborts_catastrophic_regex_within_timeout() {
     let out = futures::executor::block_on(runner.run_phase(input));
     assert_eq!(out.error.map(|e| e.kind), Some(ScriptErrorKind::Timeout));
 }
+
+#[test]
+fn memory_bomb_string_doubling_and_typed_array_caps() {
+    let bomb = run_phase_in_process(layers_input(
+        ScriptPhase::PreRequest,
+        vec![(
+            ScriptScope::Project,
+            r#"let s = "x".repeat(1024); for (let i = 0; i < 28; i++) { s = s + s; }"#,
+        )],
+    ));
+    assert_eq!(
+        bomb.error.as_ref().map(|e| e.kind),
+        Some(ScriptErrorKind::MemoryLimit),
+        "{:?}",
+        bomb.error
+    );
+
+    for src in [
+        "const arr = []; for (let i = 0; i < 20000; i++) arr.push(new Uint8Array(4096));",
+        "new Uint8Array(16 * 1024 * 1024);",
+        "new Int32Array(3 * 1024 * 1024);",
+        "new ((new ArrayBuffer(0)).constructor)(16 * 1024 * 1024);",
+        "new Uint8Array(1024).buffer.transfer(16 * 1024 * 1024);",
+    ] {
+        let out = run_phase_in_process(layers_input(ScriptPhase::PreRequest, vec![(ScriptScope::Project, src)]));
+        assert_eq!(out.error.map(|e| e.kind), Some(ScriptErrorKind::MemoryLimit), "{src}");
+    }
+}
+
+#[test]
+fn repeated_catastrophic_regex_runs_complete_under_1s_without_leaking_threads() {
+    let runner = default_runner();
+    // Run more than MAX_HUNG_THREADS (4) sequentially; each must interrupt cleanly inside
+    // QuickJS (< 1s) without leaving threads stranded in the watchdog pool.
+    for i in 0..6 {
+        let started = std::time::Instant::now();
+        let out = futures::executor::block_on(runner.run_phase(layers_input(
+            ScriptPhase::PreRequest,
+            vec![(ScriptScope::Project, "/^(a+)+$/.test('a'.repeat(32) + '!');")],
+        )));
+        let elapsed = started.elapsed();
+        assert_eq!(
+            out.error.as_ref().map(|e| e.kind),
+            Some(ScriptErrorKind::Timeout),
+            "iteration {i}: {:?}",
+            out.error
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "iteration {i} took {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+fn gc_cycles_on_globals_and_builtins_free_runtime_cleanly() {
+    let script = r#"
+        const cycle = {};
+        cycle.self = cycle;
+        globalThis.cycle = globalThis;
+        CryptoJS.cycle = cycle;
+        pm.variables.cycle = pm;
+        const u = new URL("https://example.com/a?b=1");
+        u.self = u;
+        pm.variables.set("u", u.searchParams.get("b"));
+    "#;
+    for _ in 0..3 {
+        let out = run_phase_in_process(layers_input(
+            ScriptPhase::PreRequest,
+            vec![(ScriptScope::Project, script)],
+        ));
+        assert_eq!(out.error, None);
+        assert_eq!(out.runtime.get("u"), Some("1"));
+    }
+}

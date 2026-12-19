@@ -14,7 +14,7 @@ use gpui_kit::{
     App, BoxShadow, Div, FontFeatures, Hsla, Pixels, ScrollHandle, SharedString, Styled as _, Window,
     WindowBackgroundAppearance, div, hsla, linear_color_stop, linear_gradient, px, rems,
 };
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 /// Applies restrained, developer-tool-grade critically damped motion tokens
@@ -224,7 +224,7 @@ pub(crate) fn overlay_border(cx: &App) -> Hsla {
 
 /// OpenType `tnum` feature for aligned, jitter-free dynamic numeric readouts.
 pub(crate) fn tabular_nums() -> FontFeatures {
-    static TABULAR: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
+    static TABULAR: LazyLock<FontFeatures> = LazyLock::new(crate::this_build::tabular_nums);
     TABULAR.clone()
 }
 

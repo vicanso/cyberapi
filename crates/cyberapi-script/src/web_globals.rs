@@ -1,138 +1,226 @@
 //! Standard Web/sandbox globals: `console`, `atob`/`btoa`, `CryptoJS`,
-//! `require('crypto-js')`, `URL`/`URLSearchParams`, and explicit traps for
-//! forbidden network/navigation APIs.
+//! `require('crypto-js')`, `URL`/`URLSearchParams`, 8 MiB `ArrayBuffer` cap,
+//! and explicit traps for forbidden network/navigation APIs.
 
 use crate::crypto_js::build_crypto_js;
 use crate::lazy::define_lazy_global;
-use crate::state::{arg_str, forbidden, format_js_value, state_rc};
+use crate::state::{SharedState, arg_str, forbidden, format_js_value, throw_type};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use boa_engine::object::ObjectInitializer;
-use boa_engine::property::Attribute;
-use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue, NativeFunction, js_string};
 use cyberapi_core::script::ScriptLogLevel;
+use rquickjs::function::{Opt, Rest};
+use rquickjs::{Ctx, Function, Object, Result, Value};
 
-pub(crate) fn install(context: &mut Context) -> JsResult<()> {
-    define_lazy_global("console", build_console, context)?;
-    context.register_global_builtin_callable(js_string!("atob"), 1, NativeFunction::from_fn_ptr(js_atob))?;
-    context.register_global_builtin_callable(js_string!("btoa"), 1, NativeFunction::from_fn_ptr(js_btoa))?;
+/// Maximum single `ArrayBuffer` / `TypedArray` backing allocation allowed (8 MiB).
+pub(crate) const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 
-    define_lazy_global("CryptoJS", |ctx| Ok(build_crypto_js(ctx).into()), context)?;
-    context.register_global_builtin_callable(js_string!("require"), 1, NativeFunction::from_fn_ptr(js_require))?;
+pub(crate) fn install<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<()> {
+    let console_state = state.clone();
+    define_lazy_global(ctx, "console", move |c| build_console(c, &console_state))?;
 
-    crate::url_globals::install(context)?;
-    install_forbidden_traps(context)
+    let globals = ctx.globals();
+    globals.set("atob", Function::new(ctx.clone(), js_atob)?.with_length(1)?)?;
+    globals.set("btoa", Function::new(ctx.clone(), js_btoa)?.with_length(1)?)?;
+
+    define_lazy_global(ctx, "CryptoJS", |c| build_crypto_js(c).map(Object::into_value))?;
+    globals.set("require", Function::new(ctx.clone(), js_require)?.with_length(1)?)?;
+
+    crate::url_globals::install(ctx, state)?;
+    install_buffer_limits(ctx)?;
+    install_forbidden_traps(ctx)
 }
 
-fn build_console(context: &mut Context) -> JsResult<JsValue> {
-    let console = ObjectInitializer::new(context)
-        .function(NativeFunction::from_fn_ptr(console_log), js_string!("log"), 0)
-        .function(NativeFunction::from_fn_ptr(console_info), js_string!("info"), 0)
-        .function(NativeFunction::from_fn_ptr(console_warn), js_string!("warn"), 0)
-        .function(NativeFunction::from_fn_ptr(console_error), js_string!("error"), 0)
-        .function(NativeFunction::from_fn_ptr(console_debug), js_string!("debug"), 0)
-        .build();
-    Ok(console.into())
+fn build_console<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<'js>> {
+    let console = Object::new(ctx.clone())?;
+    for (name, level) in [
+        ("log", ScriptLogLevel::Log),
+        ("info", ScriptLogLevel::Info),
+        ("warn", ScriptLogLevel::Warn),
+        ("error", ScriptLogLevel::Error),
+        ("debug", ScriptLogLevel::Debug),
+    ] {
+        let st = state.clone();
+        let f = Function::new(ctx.clone(), move |c: Ctx<'js>, args: Rest<Value<'js>>| {
+            let parts: Vec<String> = args.0.iter().map(|arg| format_js_value(&c, arg, 0, false)).collect();
+            st.borrow_mut().push_log(level, parts.join(" "));
+            Ok::<_, rquickjs::Error>(())
+        })?
+        .with_length(0)?;
+        console.set(name, f)?;
+    }
+    Ok(console.into_value())
 }
 
-fn log_args(level: ScriptLogLevel, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let parts: Vec<String> = args.iter().map(|arg| format_js_value(arg, context, 0, false)).collect();
-    let msg = parts.join(" ");
-    let rc = state_rc(context)?;
-    rc.borrow_mut().push_log(level, msg);
-    Ok(JsValue::undefined())
-}
-
-fn console_log(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    log_args(ScriptLogLevel::Log, args, context)
-}
-
-fn console_info(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    log_args(ScriptLogLevel::Info, args, context)
-}
-
-fn console_warn(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    log_args(ScriptLogLevel::Warn, args, context)
-}
-
-fn console_error(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    log_args(ScriptLogLevel::Error, args, context)
-}
-
-fn console_debug(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    log_args(ScriptLogLevel::Debug, args, context)
-}
-
-fn js_btoa(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = arg_str(args.get_or_undefined(0), context)?;
+fn js_btoa<'js>(ctx: Ctx<'js>, arg: Opt<Value<'js>>) -> Result<Value<'js>> {
+    let val = arg.0.unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let text = arg_str(&ctx, &val)?;
     let mut bytes = Vec::with_capacity(text.len());
     for ch in text.chars() {
         let code = ch as u32;
         if code > 0xff {
-            return Err(JsNativeError::typ()
-                .with_message("btoa failed: string contains characters outside Latin1 range")
-                .into());
+            return Err(throw_type(
+                &ctx,
+                "btoa failed: string contains characters outside Latin1 range",
+            ));
         }
         bytes.push(code as u8);
     }
     let encoded = STANDARD.encode(bytes);
-    Ok(JsValue::from(js_string!(encoded.as_str())))
+    rquickjs::String::from_str(ctx, &encoded).map(rquickjs::String::into_value)
 }
 
-fn js_atob(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = arg_str(args.get_or_undefined(0), context)?;
+fn js_atob<'js>(ctx: Ctx<'js>, arg: Opt<Value<'js>>) -> Result<Value<'js>> {
+    let val = arg.0.unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let text = arg_str(&ctx, &val)?;
     let cleaned: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let bytes = STANDARD
         .decode(cleaned.as_bytes())
-        .map_err(|err| JsNativeError::typ().with_message(format!("atob failed: {err}")))?;
+        .map_err(|err| throw_type(&ctx, &format!("atob failed: {err}")))?;
     let out: String = bytes.into_iter().map(char::from).collect();
-    Ok(JsValue::from(js_string!(out.as_str())))
+    rquickjs::String::from_str(ctx, &out).map(rquickjs::String::into_value)
 }
 
-fn js_require(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let name = arg_str(args.get_or_undefined(0), context)?;
+fn js_require<'js>(ctx: Ctx<'js>, arg: Opt<Value<'js>>) -> Result<Value<'js>> {
+    let val = arg.0.unwrap_or_else(|| Value::new_undefined(ctx.clone()));
+    let name = arg_str(&ctx, &val)?;
     if name == "crypto-js" {
-        return context.global_object().get(js_string!("CryptoJS"), context);
+        return ctx.globals().get("CryptoJS");
     }
-    Err(forbidden(format!(
-        "require('{name}') is not supported; built-in CryptoJS, URL, and atob/btoa are already available"
-    )))
-}
-
-fn install_forbidden_traps(context: &mut Context) -> JsResult<()> {
-    for (name, fn_ptr) in [
-        (
-            "fetch",
-            trap_network as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
-        ),
-        ("XMLHttpRequest", trap_network),
-        ("WebSocket", trap_network),
-    ] {
-        let f = NativeFunction::from_fn_ptr(fn_ptr).to_js_function(context.realm());
-        context.register_global_property(js_string!(name), f, Attribute::all())?;
-    }
-    define_lazy_global("postman", build_postman, context)
-}
-
-fn build_postman(context: &mut Context) -> JsResult<JsValue> {
-    let postman = ObjectInitializer::new(context)
-        .function(
-            NativeFunction::from_fn_ptr(trap_set_next_request),
-            js_string!("setNextRequest"),
-            1,
-        )
-        .build();
-    Ok(postman.into())
-}
-
-fn trap_network(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Err(forbidden(
+        &ctx,
+        format!("require('{name}') is not supported; built-in CryptoJS, URL, and atob/btoa are already available"),
+    ))
+}
+
+fn install_buffer_limits<'js>(ctx: &Ctx<'js>) -> Result<()> {
+    let script = format!(
+        r#"(function() {{
+            const MAX_BYTES = {MAX_BUFFER_BYTES};
+            function checkBytes(n) {{
+                const num = Number(n);
+                if (num > MAX_BYTES) {{
+                    throw new RangeError("ArrayBuffer byte length exceeds maximum buffer size (8 MiB)");
+                }}
+            }}
+            function wrapBufferCtor(name) {{
+                const Orig = globalThis[name];
+                if (typeof Orig !== "function") return;
+                const Wrapped = new Proxy(Orig, {{
+                    construct(target, args, newTarget) {{
+                        checkBytes(args[0]);
+                        if (args[1] && typeof args[1] === "object" && args[1].maxByteLength !== undefined) {{
+                            checkBytes(args[1].maxByteLength);
+                        }}
+                        return Reflect.construct(target, args, newTarget === Wrapped ? target : newTarget);
+                    }},
+                    apply(target, thisArg, args) {{
+                        return Reflect.apply(target, thisArg, args);
+                    }}
+                }});
+                if (Orig.prototype) {{
+                    Object.defineProperty(Orig.prototype, "constructor", {{
+                        value: Wrapped,
+                        writable: true,
+                        enumerable: false,
+                        configurable: true
+                    }});
+                }}
+                globalThis[name] = Wrapped;
+                return Orig;
+            }}
+            const OrigAB = wrapBufferCtor("ArrayBuffer");
+            const OrigSAB = wrapBufferCtor("SharedArrayBuffer");
+            if (OrigAB && OrigAB.prototype) {{
+                for (const method of ["resize", "transfer", "transferToFixedLength"]) {{
+                    const orig = OrigAB.prototype[method];
+                    if (typeof orig === "function") {{
+                        Object.defineProperty(OrigAB.prototype, method, {{
+                            value: function(newLen) {{
+                                if (newLen !== undefined) checkBytes(newLen);
+                                return orig.apply(this, arguments);
+                            }},
+                            writable: true,
+                            enumerable: false,
+                            configurable: true
+                        }});
+                    }}
+                }}
+            }}
+            for (const name of [
+                "Int8Array", "Uint8Array", "Uint8ClampedArray",
+                "Int16Array", "Uint16Array", "Int32Array", "Uint32Array",
+                "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+                "Float16Array"
+            ]) {{
+                const Orig = globalThis[name];
+                if (typeof Orig !== "function") continue;
+                const bpe = Orig.BYTES_PER_ELEMENT || 1;
+                const Wrapped = new Proxy(Orig, {{
+                    construct(target, args, newTarget) {{
+                        const first = args[0];
+                        if (typeof first === "number") {{
+                            checkBytes(first * bpe);
+                        }} else if (
+                            first &&
+                            typeof first === "object" &&
+                            !(OrigAB && first instanceof OrigAB) &&
+                            !(OrigSAB && first instanceof OrigSAB) &&
+                            typeof first.length === "number"
+                        ) {{
+                            checkBytes(first.length * bpe);
+                        }}
+                        return Reflect.construct(target, args, newTarget === Wrapped ? target : newTarget);
+                    }}
+                }});
+                if (Orig.prototype) {{
+                    Object.defineProperty(Orig.prototype, "constructor", {{
+                        value: Wrapped,
+                        writable: true,
+                        enumerable: false,
+                        configurable: true
+                    }});
+                }}
+                globalThis[name] = Wrapped;
+            }}
+        }})();"#
+    );
+    ctx.eval::<(), _>(script)
+}
+
+fn install_forbidden_traps<'js>(ctx: &Ctx<'js>) -> Result<()> {
+    let globals = ctx.globals();
+    let trap_fn = Function::new(ctx.clone(), trap_network)?;
+    globals.set("fetch", trap_fn.clone())?;
+    // `Function::new` produces a non-constructible function in QuickJS; wrap XHR/WebSocket
+    // in JS `function` closures so both `new XMLHttpRequest()` and `XMLHttpRequest()`
+    // report `ForbiddenApi` instead of `TypeError: not a constructor`.
+    let make_ctor: Function = ctx.eval("(function(trap) { return function() { return trap(); }; })")?;
+    for name in ["XMLHttpRequest", "WebSocket"] {
+        let ctor: Function = make_ctor.call((trap_fn.clone(),))?;
+        globals.set(name, ctor)?;
+    }
+    define_lazy_global(ctx, "postman", build_postman)
+}
+
+fn build_postman<'js>(ctx: &Ctx<'js>) -> Result<Value<'js>> {
+    let postman = Object::new(ctx.clone())?;
+    postman.set(
+        "setNextRequest",
+        Function::new(ctx.clone(), trap_set_next_request)?.with_length(1)?,
+    )?;
+    Ok(postman.into_value())
+}
+
+fn trap_network<'js>(ctx: Ctx<'js>) -> Result<Value<'js>> {
+    Err(forbidden(
+        &ctx,
         "network APIs (fetch / XMLHttpRequest / WebSocket) are disabled in CyberAPI's pure-computation sandbox",
     ))
 }
 
-pub(crate) fn trap_set_next_request(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn trap_set_next_request<'js>(ctx: Ctx<'js>) -> Result<Value<'js>> {
     Err(forbidden(
+        &ctx,
         "setNextRequest is not supported; CyberAPI runs folders and collections in tree order",
     ))
 }

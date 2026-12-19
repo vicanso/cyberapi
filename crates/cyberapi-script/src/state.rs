@@ -1,17 +1,18 @@
 //! Per-layer sandbox state, variable precedence (`ADR 0003`), logging caps,
-//! and depth-bounded JSON / `JsValue` conversion helpers.
+//! exception helpers, and depth-bounded JSON / `rquickjs::Value` helpers.
 
-use boa_engine::object::ObjectInitializer;
-use boa_engine::object::builtins::JsArray;
-use boa_engine::property::{Attribute, PropertyKey};
-use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsValue, JsVariant, js_string};
 use cyberapi_core::script::{
     MAX_SCRIPT_CONSOLE_LINE_BYTES, MAX_SCRIPT_CONSOLE_LINES, MAX_SCRIPT_CONSOLE_TOTAL_BYTES,
     MAX_SCRIPT_TESTS_PER_PHASE, RuntimeMutation, ScriptInfo, ScriptLogEntry, ScriptLogLevel, ScriptPhase,
     ScriptRequestDraft, ScriptResponseView, ScriptScope, ScriptTestResult, ScriptVariableLayers, clip_utf8,
 };
 use cyberapi_core::template::{Answers, Draws, Env, Inputs};
-use serde_json::{Map, Value};
+use rquickjs::convert::Coerced;
+use rquickjs::object::Property;
+use rquickjs::{
+    Array, Atom, Constructor, Ctx, Error, Exception, FromJs, Object, Result, String as JsString, Type, Value,
+};
+use serde_json::{Map, Value as JsonValue};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -23,9 +24,10 @@ pub(crate) const FORBIDDEN_PREFIX: &str = "[forbidden-api] ";
 
 const MAX_JSON_DEPTH: usize = 64;
 
+pub(crate) type SharedState = Rc<RefCell<LayerState>>;
 type SharedQueryPairs = Rc<RefCell<Vec<(String, String)>>>;
 
-/// Shared mutable state for one executing script layer (`context.insert_data`).
+/// Shared mutable state for one executing script layer, captured by sandbox closures.
 #[derive(Debug)]
 pub(crate) struct LayerState {
     pub phase: ScriptPhase,
@@ -33,7 +35,7 @@ pub(crate) struct LayerState {
     pub started_at: Instant,
     pub draft: ScriptRequestDraft,
     pub response: Option<ScriptResponseView>,
-    pub cached_response_json: Option<Result<Value, String>>,
+    pub cached_response_json: Option<std::result::Result<JsonValue, String>>,
     pub cookies: BTreeMap<String, String>,
     pub variables: ScriptVariableLayers,
     pub info: ScriptInfo,
@@ -178,14 +180,19 @@ impl LayerState {
         });
     }
 
-    pub(crate) fn push_test(&mut self, name: String, passed: bool, error: Option<String>) -> JsResult<()> {
+    pub(crate) fn push_test<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: String,
+        passed: bool,
+        error: Option<String>,
+    ) -> Result<()> {
         if self.tests.len() >= MAX_SCRIPT_TESTS_PER_PHASE {
             self.tests_truncated = true;
-            return Err(JsNativeError::range()
-                .with_message(format!(
-                    "pm.test limit exceeded ({MAX_SCRIPT_TESTS_PER_PHASE} assertions per phase)"
-                ))
-                .into());
+            return Err(throw_range(
+                ctx,
+                &format!("pm.test limit exceeded ({MAX_SCRIPT_TESTS_PER_PHASE} assertions per phase)"),
+            ));
         }
         self.tests.push(ScriptTestResult {
             name,
@@ -197,119 +204,128 @@ impl LayerState {
     }
 }
 
-pub(crate) fn state_rc(context: &Context) -> JsResult<Rc<RefCell<LayerState>>> {
-    context.get_data::<Rc<RefCell<LayerState>>>().cloned().ok_or_else(|| {
-        JsNativeError::error()
-            .with_message("script sandbox state is not initialized")
-            .into()
-    })
+/// Throws a JS `Error` / `TypeError` / `RangeError` / `SyntaxError` without QuickJS's
+/// 256-byte C printf buffer truncation.
+pub(crate) fn throw_error<'js>(ctx: &Ctx<'js>, ctor_name: &str, msg: &str) -> Error {
+    if let Ok(ctor) = ctx.globals().get::<_, Constructor<'js>>(ctor_name)
+        && let Ok(val) = ctor.construct::<_, Value<'js>>((msg,))
+    {
+        return ctx.throw(val);
+    }
+    Exception::throw_message(ctx, msg)
 }
 
-pub(crate) fn forbidden(msg: impl Into<String>) -> JsError {
-    JsNativeError::typ()
-        .with_message(format!("{FORBIDDEN_PREFIX}{}", msg.into()))
-        .into()
+pub(crate) fn throw_type<'js>(ctx: &Ctx<'js>, msg: &str) -> Error {
+    throw_error(ctx, "TypeError", msg)
 }
 
-pub(crate) fn require_pre_phase(context: &Context) -> JsResult<()> {
-    let rc = state_rc(context)?;
-    let state = rc.borrow();
-    if state.phase == ScriptPhase::PostResponse {
-        return Err(JsNativeError::typ()
-            .with_message("pm.request / req cannot be mutated in post-response scripts")
-            .into());
+pub(crate) fn throw_range<'js>(ctx: &Ctx<'js>, msg: &str) -> Error {
+    throw_error(ctx, "RangeError", msg)
+}
+
+pub(crate) fn throw_syntax<'js>(ctx: &Ctx<'js>, msg: &str) -> Error {
+    throw_error(ctx, "SyntaxError", msg)
+}
+
+pub(crate) fn throw_generic<'js>(ctx: &Ctx<'js>, msg: &str) -> Error {
+    throw_error(ctx, "Error", msg)
+}
+
+pub(crate) fn forbidden<'js>(ctx: &Ctx<'js>, msg: impl Into<String>) -> Error {
+    throw_type(ctx, &format!("{FORBIDDEN_PREFIX}{}", msg.into()))
+}
+
+pub(crate) fn require_pre_phase<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<()> {
+    if state.borrow().phase == ScriptPhase::PostResponse {
+        return Err(throw_type(
+            ctx,
+            "pm.request / req cannot be mutated in post-response scripts",
+        ));
     }
     Ok(())
 }
 
-pub(crate) fn require_post_phase(context: &Context) -> JsResult<ScriptResponseView> {
-    let rc = state_rc(context)?;
-    let state = rc.borrow();
-    if state.phase != ScriptPhase::PostResponse {
-        return Err(JsNativeError::typ()
-            .with_message("pm.response / res is only available in post-response scripts")
-            .into());
+pub(crate) fn require_post_phase<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<ScriptResponseView> {
+    let borrowed = state.borrow();
+    if borrowed.phase != ScriptPhase::PostResponse {
+        return Err(throw_type(
+            ctx,
+            "pm.response / res is only available in post-response scripts",
+        ));
     }
-    state.response.clone().ok_or_else(|| {
-        JsNativeError::typ()
-            .with_message("pm.response / res has no response in this phase")
-            .into()
-    })
+    borrowed
+        .response
+        .clone()
+        .ok_or_else(|| throw_type(ctx, "pm.response / res has no response in this phase"))
 }
 
-pub(crate) fn arg_str(val: &JsValue, context: &mut Context) -> JsResult<String> {
+pub(crate) fn arg_str<'js>(ctx: &Ctx<'js>, val: &Value<'js>) -> Result<String> {
     if val.is_symbol() {
-        return Err(JsNativeError::typ()
-            .with_message("cannot convert Symbol to string")
-            .into());
+        return Err(throw_type(ctx, "cannot convert Symbol to string"));
     }
-    Ok(val.to_string(context)?.to_std_string_escaped())
+    Coerced::<JsString<'js>>::from_js(ctx, val.clone())?.0.to_string_lossy()
 }
 
-pub(crate) fn coerce_runtime_value(value: &JsValue, context: &mut Context) -> JsResult<String> {
-    match value.variant() {
-        JsVariant::Null | JsVariant::Undefined => Ok(String::new()),
-        JsVariant::String(s) => Ok(s.to_std_string_escaped()),
-        JsVariant::Boolean(_) | JsVariant::Integer32(_) | JsVariant::Float64(_) | JsVariant::BigInt(_) => {
-            Ok(value.to_string(context)?.to_std_string_escaped())
+pub(crate) fn js_to_bool<'js>(ctx: &Ctx<'js>, val: &Value<'js>) -> bool {
+    Coerced::<bool>::from_js(ctx, val.clone()).is_ok_and(|c| c.0)
+}
+
+pub(crate) fn coerce_runtime_value<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<String> {
+    match value.type_of() {
+        Type::Null | Type::Undefined | Type::Uninitialized => Ok(String::new()),
+        Type::String => value
+            .as_string()
+            .ok_or_else(|| throw_type(ctx, "invalid string"))?
+            .to_string_lossy(),
+        Type::Bool | Type::Int | Type::Float | Type::BigInt => Coerced::<JsString<'js>>::from_js(ctx, value.clone())?
+            .0
+            .to_string_lossy(),
+        Type::Symbol => Err(throw_type(ctx, "cannot store a Symbol in runtime variables")),
+        Type::Function | Type::Constructor => {
+            Err(throw_type(ctx, "cannot serialize a function into runtime variables"))
         }
-        JsVariant::Symbol(_) => Err(JsNativeError::typ()
-            .with_message("cannot store a Symbol in runtime variables")
-            .into()),
-        JsVariant::Object(obj) => {
-            if obj.is_callable() {
-                return Err(JsNativeError::typ()
-                    .with_message("cannot serialize a function into runtime variables")
-                    .into());
-            }
-            let Some(json) = js_to_json(value, context, 0)? else {
-                return Err(JsNativeError::typ()
-                    .with_message("value cannot be serialized to JSON")
-                    .into());
+        _ => {
+            let Some(json) = js_to_json(ctx, value, 0)? else {
+                return Err(throw_type(ctx, "value cannot be serialized to JSON"));
             };
-            serde_json::to_string(&json).map_err(|err| JsNativeError::typ().with_message(err.to_string()).into())
+            serde_json::to_string(&json).map_err(|err| throw_type(ctx, &err.to_string()))
         }
     }
 }
 
-pub(crate) fn set_runtime_var(key: &str, value: &JsValue, context: &mut Context) -> JsResult<()> {
+pub(crate) fn set_runtime_var<'js>(ctx: &Ctx<'js>, state: &SharedState, key: &str, value: &Value<'js>) -> Result<()> {
     let trimmed = key.trim();
     if trimmed.is_empty() {
         return Ok(());
     }
-    let text = coerce_runtime_value(value, context)?;
-    let rc = state_rc(context)?;
-    let mut state = rc.borrow_mut();
-    if let Err(msg) = state.variables.runtime.try_set(trimmed, text.clone()) {
-        return Err(JsNativeError::range().with_message(msg).into());
+    let text = coerce_runtime_value(ctx, value)?;
+    let mut borrowed = state.borrow_mut();
+    if let Err(msg) = borrowed.variables.runtime.try_set(trimmed, text.clone()) {
+        return Err(throw_range(ctx, msg));
     }
-    state.mutations.push(RuntimeMutation::Set {
+    borrowed.mutations.push(RuntimeMutation::Set {
         key: trimmed.to_string(),
         value: text,
     });
     Ok(())
 }
 
-pub(crate) fn unset_runtime_var(key: &str, context: &Context) -> JsResult<()> {
+pub(crate) fn unset_runtime_var(state: &SharedState, key: &str) {
     let trimmed = key.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return;
     }
-    let rc = state_rc(context)?;
-    let mut state = rc.borrow_mut();
-    state.variables.runtime.0.remove(trimmed);
-    state.mutations.push(RuntimeMutation::Unset {
+    let mut borrowed = state.borrow_mut();
+    borrowed.variables.runtime.0.remove(trimmed);
+    borrowed.mutations.push(RuntimeMutation::Unset {
         key: trimmed.to_string(),
     });
-    Ok(())
 }
 
-pub(crate) fn clear_runtime_vars(context: &Context) -> JsResult<()> {
-    let rc = state_rc(context)?;
-    let mut state = rc.borrow_mut();
-    state.variables.runtime.0.clear();
-    state.mutations.push(RuntimeMutation::ClearAll);
-    Ok(())
+pub(crate) fn clear_runtime_vars(state: &SharedState) {
+    let mut borrowed = state.borrow_mut();
+    borrowed.variables.runtime.0.clear();
+    borrowed.mutations.push(RuntimeMutation::ClearAll);
 }
 
 fn push_reversed_pairs(dst: &mut Vec<(String, String)>, slice: &[(String, String)]) {
@@ -318,117 +334,161 @@ fn push_reversed_pairs(dst: &mut Vec<(String, String)>, slice: &[(String, String
     }
 }
 
-pub(crate) fn array_len(obj: &JsObject, context: &mut Context) -> JsResult<u64> {
-    if obj.is_array() {
-        return JsArray::from_object(obj.clone())?.length(context);
+pub(crate) fn array_len<'js>(obj: &Object<'js>) -> usize {
+    if let Some(arr) = obj.clone().into_array() {
+        return arr.len();
     }
-    let val = obj.get(js_string!("length"), context)?;
-    if val.is_undefined() || val.is_null() {
-        Ok(0)
-    } else {
-        val.to_u32(context).map(u64::from)
+    match obj.get::<_, Value<'js>>("length") {
+        Ok(val) => val.as_number().map_or(0, |n| usize::try_from(n as i64).unwrap_or(0)),
+        Err(_) => 0,
     }
 }
 
-pub(crate) fn map_to_js_object(map: &BTreeMap<String, String>, context: &mut Context) -> JsObject {
-    let mut init = ObjectInitializer::new(context);
+pub(crate) fn map_to_js_object<'js>(ctx: &Ctx<'js>, map: &BTreeMap<String, String>) -> Result<Object<'js>> {
+    let obj = Object::new(ctx.clone())?;
     for (k, v) in map {
-        init.property(js_string!(k.as_str()), js_string!(v.as_str()), Attribute::all());
+        obj.prop(
+            k.as_str(),
+            Property::from(v.as_str()).writable().enumerable().configurable(),
+        )?;
     }
-    init.build()
+    Ok(obj)
 }
 
-pub(crate) fn json_to_js(value: &Value, context: &mut Context) -> JsResult<JsValue> {
-    JsValue::from_json(value, context)
+pub(crate) fn json_to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> Result<Value<'js>> {
+    let raw = serde_json::to_string(value).map_err(|err| throw_type(ctx, &err.to_string()))?;
+    ctx.json_parse(raw)
 }
 
-pub(crate) fn js_to_json(value: &JsValue, context: &mut Context, depth: usize) -> JsResult<Option<Value>> {
+pub(crate) fn js_to_json<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize) -> Result<Option<JsonValue>> {
     let mut seen = HashSet::new();
-    js_to_json_inner(value, context, depth, &mut seen)
+    js_to_json_inner(ctx, value, depth, &mut seen)
 }
 
-fn js_to_json_inner(
-    value: &JsValue,
-    context: &mut Context,
+fn js_to_json_inner<'js>(
+    ctx: &Ctx<'js>,
+    value: &Value<'js>,
     depth: usize,
-    seen: &mut HashSet<JsObject>,
-) -> JsResult<Option<Value>> {
+    seen: &mut HashSet<Object<'js>>,
+) -> Result<Option<JsonValue>> {
     if depth > MAX_JSON_DEPTH {
-        return Err(JsNativeError::range()
-            .with_message("object nesting depth exceeds limit")
-            .into());
+        return Err(throw_range(ctx, "object nesting depth exceeds limit"));
     }
-    match value.variant() {
-        JsVariant::Undefined | JsVariant::Symbol(_) => Ok(None),
-        JsVariant::Null => Ok(Some(Value::Null)),
-        JsVariant::Boolean(b) => Ok(Some(Value::Bool(b))),
-        JsVariant::Integer32(n) => Ok(Some(Value::from(n))),
-        JsVariant::Float64(n) => Ok(Some(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))),
-        JsVariant::String(s) => Ok(Some(Value::String(s.to_std_string_escaped()))),
-        JsVariant::BigInt(_) => Err(JsNativeError::typ()
-            .with_message("cannot convert BigInt to JSON")
-            .into()),
-        JsVariant::Object(obj) => {
-            if obj.is_callable() {
+    match value.type_of() {
+        Type::Undefined | Type::Uninitialized | Type::Symbol | Type::Function | Type::Constructor => Ok(None),
+        Type::Null => Ok(Some(JsonValue::Null)),
+        Type::Bool => Ok(Some(JsonValue::Bool(value.as_bool().unwrap_or(false)))),
+        Type::Int => Ok(Some(JsonValue::from(value.as_int().unwrap_or(0)))),
+        Type::Float => {
+            let n = value.as_float().unwrap_or(0.0);
+            Ok(Some(
+                serde_json::Number::from_f64(n).map_or(JsonValue::Null, JsonValue::Number),
+            ))
+        }
+        Type::String => {
+            let text = value
+                .as_string()
+                .ok_or_else(|| throw_type(ctx, "invalid string"))?
+                .to_string_lossy()?;
+            Ok(Some(JsonValue::String(text)))
+        }
+        Type::BigInt => Err(throw_type(ctx, "cannot convert BigInt to JSON")),
+        _ => {
+            let Some(obj) = value.as_object() else {
                 return Ok(None);
-            }
+            };
             if !seen.insert(obj.clone()) {
-                return Err(JsNativeError::typ()
-                    .with_message("converting circular structure to JSON")
-                    .into());
+                return Err(throw_type(ctx, "converting circular structure to JSON"));
             }
             let out = if obj.is_array() {
-                let len = array_len(&obj, context)?;
-                let mut arr = Vec::with_capacity(usize::try_from(len).unwrap_or(0).min(10_000));
+                let arr_ref = Array::from_value(value.clone())?;
+                let len = arr_ref.len();
+                let mut arr = Vec::with_capacity(len.min(10_000));
                 for idx in 0..len {
-                    let elem = obj.get(idx, context)?;
-                    let val = js_to_json_inner(&elem, context, depth + 1, seen)?.unwrap_or(Value::Null);
+                    let elem: Value<'js> = arr_ref.get(idx)?;
+                    let val = js_to_json_inner(ctx, &elem, depth + 1, seen)?.unwrap_or(JsonValue::Null);
                     arr.push(val);
                 }
-                Ok(Some(Value::Array(arr)))
+                Ok(Some(JsonValue::Array(arr)))
             } else {
                 let mut map = Map::new();
-                for key in obj.own_property_keys(context)? {
-                    let PropertyKey::String(key_str) = key else {
-                        if let PropertyKey::Index(idx) = key {
-                            let val = obj.get(idx.get(), context)?;
-                            if let Some(json_val) = js_to_json_inner(&val, context, depth + 1, seen)? {
-                                map.insert(idx.get().to_string(), json_val);
-                            }
-                        }
-                        continue;
-                    };
-                    let val = obj.get(key_str.clone(), context)?;
-                    if let Some(json_val) = js_to_json_inner(&val, context, depth + 1, seen)? {
-                        map.insert(key_str.to_std_string_escaped(), json_val);
+                for key_res in obj.keys::<Atom<'js>>() {
+                    let atom = key_res?;
+                    let key_name = atom.to_string_lossy()?;
+                    let val: Value<'js> = obj.get(atom)?;
+                    if let Some(json_val) = js_to_json_inner(ctx, &val, depth + 1, seen)? {
+                        map.insert(key_name, json_val);
                     }
                 }
-                Ok(Some(Value::Object(map)))
+                Ok(Some(JsonValue::Object(map)))
             };
-            seen.remove(&obj);
+            seen.remove(obj);
             out
         }
     }
 }
 
-pub(crate) fn is_thenable(value: &JsValue, context: &mut Context) -> JsResult<bool> {
+pub(crate) fn is_thenable<'js>(value: &Value<'js>) -> Result<bool> {
+    if value.is_promise() {
+        return Ok(true);
+    }
     let Some(obj) = value.as_object() else {
         return Ok(false);
     };
-    let then = obj.get(js_string!("then"), context)?;
-    Ok(then.as_object().is_some_and(|f| f.is_callable()))
+    let then: Value<'js> = obj.get("then")?;
+    Ok(then.is_function())
 }
 
-pub(crate) fn format_js_value(value: &JsValue, context: &mut Context, depth: usize, quote_strings: bool) -> String {
+pub(crate) fn format_js_value<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, quote_strings: bool) -> String {
     if depth > 8 {
         return "…".to_string();
     }
-    match value.variant() {
-        JsVariant::Undefined => "undefined".to_string(),
-        JsVariant::Null => "null".to_string(),
-        JsVariant::Boolean(b) => b.to_string(),
-        JsVariant::Integer32(n) => n.to_string(),
-        JsVariant::Float64(n) => {
+    let mut seen = HashSet::new();
+    format_js_value_seen(ctx, value, depth, quote_strings, &mut seen)
+}
+
+fn format_object<'js>(ctx: &Ctx<'js>, obj: &Object<'js>, depth: usize, seen: &mut HashSet<Object<'js>>) -> String {
+    if !seen.insert(obj.clone()) {
+        return "[Circular]".to_string();
+    }
+    let out = if obj.is_array() {
+        let len = array_len(obj).min(100);
+        let mut items = Vec::with_capacity(len);
+        for i in 0..len {
+            let item = obj
+                .get::<_, Value<'js>>(u32::try_from(i).unwrap_or(u32::MAX))
+                .unwrap_or_else(|_| Value::new_undefined(ctx.clone()));
+            items.push(format_js_value_seen(ctx, &item, depth + 1, true, seen));
+        }
+        format!("[{}]", items.join(", "))
+    } else if let Ok(Some(json)) = js_to_json_inner(ctx, obj.as_value(), depth, &mut seen.clone()) {
+        serde_json::to_string(&json).unwrap_or_else(|_| "[Object]".to_string())
+    } else if let Ok(str_val) = Coerced::<JsString<'js>>::from_js(ctx, obj.as_value().clone()) {
+        str_val.0.to_string_lossy().unwrap_or_else(|_| "[Object]".to_string())
+    } else {
+        "[Object]".to_string()
+    };
+    seen.remove(obj);
+    out
+}
+
+fn format_js_value_seen<'js>(
+    ctx: &Ctx<'js>,
+    value: &Value<'js>,
+    depth: usize,
+    quote_strings: bool,
+    seen: &mut HashSet<Object<'js>>,
+) -> String {
+    if depth > 8 {
+        return "…".to_string();
+    }
+    match value.type_of() {
+        Type::Undefined | Type::Uninitialized => "undefined".to_string(),
+        Type::Null => "null".to_string(),
+        Type::Bool => value.as_bool().unwrap_or(false).to_string(),
+        Type::Int => value.as_int().unwrap_or(0).to_string(),
+        Type::Float => {
+            let n = value.as_float().unwrap_or(0.0);
             if n.is_nan() {
                 "NaN".to_string()
             } else if n.is_infinite() {
@@ -438,75 +498,43 @@ pub(crate) fn format_js_value(value: &JsValue, context: &mut Context, depth: usi
                     "Infinity".to_string()
                 }
             } else {
-                value
-                    .to_string(context)
-                    .map_or_else(|_| n.to_string(), |s| s.to_std_string_escaped())
+                Coerced::<JsString<'js>>::from_js(ctx, value.clone())
+                    .and_then(|s| s.0.to_string_lossy())
+                    .unwrap_or_else(|_| n.to_string())
             }
         }
-        JsVariant::String(s) => {
-            let text = s.to_std_string_escaped();
+        Type::String => {
+            let text = value
+                .as_string()
+                .and_then(|s| s.to_string_lossy().ok())
+                .unwrap_or_default();
             if quote_strings {
                 serde_json::to_string(&text).unwrap_or(text)
             } else {
                 text
             }
         }
-        JsVariant::BigInt(b) => format!("{b}n"),
-        JsVariant::Symbol(sym) => format!(
-            "Symbol({})",
-            sym.description()
-                .map_or_else(String::new, |s| s.to_std_string_escaped())
-        ),
-        JsVariant::Object(obj) => {
-            if obj.is_callable() {
-                return "[Function]".to_string();
+        Type::BigInt => {
+            let text = Coerced::<JsString<'js>>::from_js(ctx, value.clone())
+                .and_then(|s| s.0.to_string_lossy())
+                .unwrap_or_else(|_| "0".to_string());
+            format!("{text}n")
+        }
+        Type::Symbol => {
+            let desc = value
+                .as_symbol()
+                .and_then(|sym| sym.description().ok())
+                .and_then(|d| d.as_string().and_then(|s| s.to_string_lossy().ok()))
+                .unwrap_or_default();
+            format!("Symbol({desc})")
+        }
+        Type::Function | Type::Constructor => "[Function]".to_string(),
+        _ => {
+            if let Some(obj) = value.as_object() {
+                format_object(ctx, obj, depth, seen)
+            } else {
+                "undefined".to_string()
             }
-            let mut seen = HashSet::new();
-            format_object(&obj, context, depth, &mut seen)
         }
     }
-}
-
-fn format_object(obj: &JsObject, context: &mut Context, depth: usize, seen: &mut HashSet<JsObject>) -> String {
-    if !seen.insert(obj.clone()) {
-        return "[Circular]".to_string();
-    }
-    let out = if obj.is_array() {
-        let len = array_len(obj, context).unwrap_or(0).min(100);
-        let mut items = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-        for i in 0..len {
-            let item = obj.get(i, context).unwrap_or_default();
-            items.push(format_js_value_seen(&item, context, depth + 1, true, seen));
-        }
-        format!("[{}]", items.join(", "))
-    } else if let Ok(json) = js_to_json_inner(&JsValue::from(obj.clone()), context, depth, &mut seen.clone())
-        && let Some(json) = json
-    {
-        serde_json::to_string(&json).unwrap_or_else(|_| "[Object]".to_string())
-    } else if let Ok(str_val) = JsValue::from(obj.clone()).to_string(context) {
-        str_val.to_std_string_escaped()
-    } else {
-        "[Object]".to_string()
-    };
-    seen.remove(obj);
-    out
-}
-
-fn format_js_value_seen(
-    value: &JsValue,
-    context: &mut Context,
-    depth: usize,
-    quote_strings: bool,
-    seen: &mut HashSet<JsObject>,
-) -> String {
-    if depth > 8 {
-        return "…".to_string();
-    }
-    if let Some(obj) = value.as_object() {
-        if obj.is_callable() {
-            return "[Function]".to_string();
-        }
-        return format_object(&obj, context, depth, seen);
-    }
-    format_js_value(value, context, depth, quote_strings)
 }

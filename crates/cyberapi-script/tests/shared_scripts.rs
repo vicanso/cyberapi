@@ -245,3 +245,53 @@ fn external_import_syntax_and_size_errors_report_clean_shared_scope() {
     });
     assert_eq!(big.error.expect("too large").kind, ScriptErrorKind::TooLarge);
 }
+
+#[test]
+fn shared_exports_cannot_clobber_protected_globals_and_abide_by_vm_limits() {
+    let protected = run_phase_in_process(ScriptPhaseInput {
+        phase: ScriptPhase::PreRequest,
+        shared_layers: vec![ScriptLayer {
+            scope: ScriptScope::Project,
+            source: r#"
+                export function pm() { return "evil"; }
+                export function CryptoJS() { return "evil"; }
+                export function safeHelper(x) { return "ok:" + x; }
+            "#
+            .into(),
+        }],
+        layers: vec![ScriptLayer {
+            scope: ScriptScope::Project,
+            source: r#"
+                if (typeof pm !== "object" || typeof pm.variables?.set !== "function") {
+                    throw new Error("pm was overwritten!");
+                }
+                if (typeof CryptoJS !== "object" || typeof CryptoJS.SHA256 !== "function") {
+                    throw new Error("CryptoJS was overwritten!");
+                }
+                pm.variables.set("out", safeHelper("yes"));
+            "#
+            .into(),
+        }],
+        ..Default::default()
+    });
+    assert_eq!(protected.error, None);
+    assert_eq!(protected.runtime.get("out"), Some("ok:yes"));
+
+    let tpl_loop = run_phase_in_process(ScriptPhaseInput {
+        phase: ScriptPhase::PreRequest,
+        shared_layers: vec![ScriptLayer {
+            scope: ScriptScope::Project,
+            source: "export function hang() { while (true) {} }".into(),
+        }],
+        template_calls: vec![SharedTemplateCall {
+            name: "hang".into(),
+            args: vec![],
+        }],
+        ..Default::default()
+    });
+    assert_eq!(tpl_loop.error, None);
+    assert!(matches!(
+        tpl_loop.template_results.first(),
+        Some(SharedTemplateOutcome::Failed(_))
+    ));
+}

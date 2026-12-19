@@ -1,8 +1,8 @@
 //! Helpers mutating and reading [`ScriptRequestDraft`] (`pm.request` and Bruno `req`).
 
-use boa_engine::Context;
 use cyberapi_core::model::{ContentType, HttpMethod, KvParam};
 use cyberapi_core::script::ScriptRequestDraft;
+use rquickjs::{Ctx, Result, Value};
 use std::collections::BTreeMap;
 
 pub(crate) fn merged_headers(draft: &ScriptRequestDraft) -> Vec<(String, String)> {
@@ -184,7 +184,7 @@ pub(crate) fn remove_query(draft: &mut ScriptRequestDraft, key: &str) {
     draft.query.retain(|kv| kv.key.trim() != trimmed);
 }
 
-pub(crate) fn set_method(draft: &mut ScriptRequestDraft, raw: &str) -> Result<(), &'static str> {
+pub(crate) fn set_method(draft: &mut ScriptRequestDraft, raw: &str) -> std::result::Result<(), &'static str> {
     if matches!(draft.method, HttpMethod::Grpc | HttpMethod::WebSocket) {
         return Err("pm.request.method cannot be changed for gRPC or WebSocket APIs");
     }
@@ -206,7 +206,7 @@ pub(crate) fn body_mode(content_type: ContentType) -> &'static str {
     }
 }
 
-pub(crate) fn update_raw_body(draft: &mut ScriptRequestDraft, raw: String) -> Result<(), &'static str> {
+pub(crate) fn update_raw_body(draft: &mut ScriptRequestDraft, raw: String) -> std::result::Result<(), &'static str> {
     if draft.content_type == ContentType::Binary {
         return Err("binary file request body path cannot be modified from scripts");
     }
@@ -259,32 +259,32 @@ pub(crate) fn path_with_query(draft: &ScriptRequestDraft) -> String {
     }
 }
 
-pub(crate) fn parse_kv_arg(
-    args: &[boa_engine::JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<(String, String)> {
-    use boa_engine::{JsArgs, JsNativeError, js_string};
-    let first = args.get_or_undefined(0);
+pub(crate) fn parse_kv_arg<'js>(ctx: &Ctx<'js>, args: &[Value<'js>]) -> Result<(String, String)> {
+    let first = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Value::new_undefined(ctx.clone()));
     if let Some(obj) = first.as_object() {
-        let key_val = obj.get(js_string!("key"), context)?;
-        let key = crate::state::arg_str(&key_val, context)?;
-        let val_val = obj.get(js_string!("value"), context)?;
+        let key_val: Value<'js> = obj.get("key")?;
+        let key = crate::state::arg_str(ctx, &key_val)?;
+        let val_val: Value<'js> = obj.get("value")?;
         let value = if val_val.is_undefined() || val_val.is_null() {
             String::new()
         } else {
-            crate::state::arg_str(&val_val, context)?
+            crate::state::arg_str(ctx, &val_val)?
         };
         return Ok((key, value));
     }
-    let text = crate::state::arg_str(first, context)?;
-    if args.len() >= 2 {
-        let value = crate::state::arg_str(args.get_or_undefined(1), context)?;
+    let text = crate::state::arg_str(ctx, &first)?;
+    if let Some(second) = args.get(1) {
+        let value = crate::state::arg_str(ctx, second)?;
         return Ok((text, value));
     }
     if let Some((k, v)) = text.split_once(':') {
         return Ok((k.trim().to_string(), v.trim().to_string()));
     }
-    Err(JsNativeError::typ()
-        .with_message("expected { key, value }, (key, value), or 'Key: Value'")
-        .into())
+    Err(crate::state::throw_type(
+        ctx,
+        "expected { key, value }, (key, value), or 'Key: Value'",
+    ))
 }

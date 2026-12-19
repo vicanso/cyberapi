@@ -1081,6 +1081,16 @@ pub fn compile_protos(_: &[std::path::PathBuf]) -> Result<cyberapi_core::grpc::D
     Err("the browser build cannot read .proto files".into())
 }
 
+/// OpenType `tnum` feature for aligned, jitter-free dynamic numeric readouts.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn tabular_nums() -> gpui_kit::FontFeatures {
+    gpui_kit::FontFeatures::new([(gpui_kit::FontFeatureTag::expect_valid(*b"tnum"), 1)])
+}
+#[cfg(target_family = "wasm")]
+pub(crate) fn tabular_nums() -> gpui_kit::FontFeatures {
+    gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use cyberapi_core::template::{BaseDir, FileReader};

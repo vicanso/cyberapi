@@ -1,51 +1,55 @@
-//! Boa VM setup, sandbox hooks, runtime limits, and sequential layer execution.
+//! QuickJS VM setup, runtime limits (64 MiB memory, stack, 8 MiB ArrayBuffer,
+//! 1,000 ms wall-clock + op-budget interrupt handler), and sequential layer execution.
 
-use crate::state::{FORBIDDEN_PREFIX, LayerState};
-use boa_engine::context::{ContextBuilder, HostHooks};
-use boa_engine::{Context, JsError, JsNativeErrorKind, Source};
+use crate::shared::{NoExternalModuleLoader, SharedExports, SharedExportsRef};
+use crate::state::{FORBIDDEN_PREFIX, LayerState, SharedState, format_js_value};
 use cyberapi_core::script::{
     MAX_SCRIPT_SOURCE_BYTES, ScriptError, ScriptErrorKind, ScriptLayer, ScriptPhase, ScriptPhaseInput,
     ScriptPhaseOutput, ScriptScope, ScriptTestResult,
 };
+use rquickjs::context::EvalOptions;
+use rquickjs::convert::Coerced;
+use rquickjs::{Context, Ctx, Error, FromJs, Runtime, String as JsString, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use web_time::Instant;
 
-const MAX_BUFFER_BYTES: u64 = 8 * 1024 * 1024;
-const RECURSION_LIMIT: usize = 64;
-const LOOP_ITERATION_LIMIT: u64 = 100_000;
-const STACK_SIZE_LIMIT: usize = 1024;
+const MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STACK_BYTES: usize = 256 * 1024;
+// 800 ms keeps QuickJS inside the 1,000 ms host runner / worker watchdog so
+// hung regex loops abort cleanly inside the VM instead of abandoning threads.
+const SCRIPT_TIMEOUT: Duration = Duration::from_millis(800);
+// QuickJS polls ~58x/ms on empty loops (~480 ms at 28,000 polls) vs ~4-19x/ms
+// during backtracking regexes, so spin loops fail as `RuntimeLimit` while
+// catastrophic regexes hit `SCRIPT_TIMEOUT` (`Timeout`) across debug/release.
+const MAX_INTERRUPT_POLLS: u64 = 28_000;
 
-#[derive(Debug, Clone, Copy)]
-struct SandboxHooks;
-
-impl HostHooks for SandboxHooks {
-    fn max_buffer_size(&self, _context: &mut Context) -> u64 {
-        MAX_BUFFER_BYTES
-    }
+#[derive(Default)]
+pub(crate) struct InterruptState {
+    pub polls: AtomicU64,
+    pub timed_out: AtomicBool,
+    pub op_budget_exceeded: AtomicBool,
 }
 
-pub(crate) fn empty_output(input: ScriptPhaseInput) -> ScriptPhaseOutput {
-    ScriptPhaseOutput {
-        request: input.request,
-        runtime: input.variables.runtime,
-        mutations: Vec::new(),
-        logs: Vec::new(),
-        tests: Vec::new(),
-        template_results: Vec::new(),
-        error: None,
+struct ClearSharedOnDrop<'a, 'js>(&'a SharedExportsRef<'js>);
+
+impl Drop for ClearSharedOnDrop<'_, '_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().clear();
     }
 }
 
 pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput {
     if input.layers.iter().all(|layer| layer.source.trim().is_empty()) {
         if input.template_calls.is_empty() {
-            return empty_output(input);
+            return crate::empty_output(input);
         }
         return eval_template_calls(input);
     }
 
-    let _collect = CollectOnDrop;
     let started_at = Instant::now();
     let shared_layers = input.shared_layers;
     let mut current_draft = input.request;
@@ -170,73 +174,69 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
     }
 }
 
-thread_local! {
-    static SANDBOX_HOOKS: Rc<SandboxHooks> = Rc::new(SandboxHooks);
-    static NO_MODULE_LOADER: Rc<crate::shared::NoExternalModuleLoader> =
-        Rc::new(crate::shared::NoExternalModuleLoader);
-    static EMPTY_SHARED_EXPORTS: Rc<crate::shared::SharedExports> =
-        Rc::new(crate::shared::SharedExports::default());
+fn new_sandbox_runtime(
+    scope: &ScriptScope,
+) -> std::result::Result<(Runtime, Context, Arc<InterruptState>), Box<ScriptError>> {
+    let map_init_err = |err: rquickjs::Error| {
+        Box::new(ScriptError {
+            kind: ScriptErrorKind::RuntimeLimit,
+            scope: scope.clone(),
+            message: err.to_string(),
+            line: None,
+            column: None,
+            stack: None,
+        })
+    };
+
+    let rt = Runtime::new().map_err(map_init_err)?;
+    rt.set_memory_limit(MAX_MEMORY_BYTES);
+    rt.set_max_stack_size(MAX_STACK_BYTES);
+    rt.set_loader(NoExternalModuleLoader, NoExternalModuleLoader);
+
+    let interrupt = Arc::new(InterruptState::default());
+    let interrupt_cb = Arc::clone(&interrupt);
+    let started = Instant::now();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        let polls = interrupt_cb.polls.fetch_add(1, Ordering::Relaxed) + 1;
+        if started.elapsed() >= SCRIPT_TIMEOUT {
+            interrupt_cb.timed_out.store(true, Ordering::Relaxed);
+            return true;
+        }
+        if polls >= MAX_INTERRUPT_POLLS {
+            interrupt_cb.op_budget_exceeded.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    })));
+
+    let ctx = Context::full(&rt).map_err(map_init_err)?;
+    Ok((rt, ctx, interrupt))
 }
 
-fn build_sandbox_context(
+fn install_sandbox<'js>(
+    ctx: &Ctx<'js>,
     scope: &ScriptScope,
     shared_layers: &[ScriptLayer],
-    state: Rc<RefCell<LayerState>>,
-) -> Result<(Context, Rc<crate::shared::SharedExports>), Box<ScriptError>> {
-    let hooks = SANDBOX_HOOKS.with(Rc::clone);
-    let loader = NO_MODULE_LOADER.with(Rc::clone);
-    let mut context = ContextBuilder::new()
-        .host_hooks(hooks)
-        .module_loader(loader)
-        .build()
-        .map_err(|err| {
-            Box::new(ScriptError {
-                kind: ScriptErrorKind::UncaughtException,
-                scope: scope.clone(),
-                message: err.to_string(),
-                line: None,
-                column: None,
-                stack: None,
-            })
-        })?;
+    state: &SharedState,
+    shared_ref: &SharedExportsRef<'js>,
+    interrupt: &InterruptState,
+) -> std::result::Result<(), Box<ScriptError>> {
+    crate::web_globals::install(ctx, state).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
+    crate::pm::install(ctx, state, shared_ref).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
+    crate::bruno::install(ctx, state, shared_ref).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
 
-    {
-        let limits = context.runtime_limits_mut();
-        limits.set_recursion_limit(RECURSION_LIMIT);
-        limits.set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
-        limits.set_stack_size_limit(STACK_SIZE_LIMIT);
-    }
-
-    context.insert_data(state.clone());
-    crate::web_globals::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
-    crate::pm::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
-    crate::bruno::install(&mut context).map_err(|e| Box::new(classify_error(&e, scope, &mut context)))?;
-
-    let shared = if shared_layers
+    let has_shared = shared_layers
         .iter()
-        .all(|l| l.source.trim().is_empty() && l.source.len() <= MAX_SCRIPT_SOURCE_BYTES)
-    {
-        EMPTY_SHARED_EXPORTS.with(Rc::clone)
-    } else {
-        Rc::new(crate::shared::load_shared_layers(shared_layers, &mut context)?)
-    };
-    context.insert_data(shared.clone());
-    state.borrow_mut().scope = scope.clone();
-    Ok((context, shared))
-}
-
-struct CollectOnDrop;
-
-impl Drop for CollectOnDrop {
-    fn drop(&mut self) {
-        // Reclaim dead Boa GC arenas right after a layer's Context drops so
-        // persistent pooled script worker threads stay near zero steady-state heap.
-        boa_engine::gc::force_collect();
+        .any(|l| !l.source.trim().is_empty() || l.source.len() > MAX_SCRIPT_SOURCE_BYTES);
+    if has_shared {
+        let loaded = crate::shared::load_shared_layers(ctx, shared_layers, state, interrupt)?;
+        *shared_ref.borrow_mut() = loaded;
     }
+    state.borrow_mut().scope = scope.clone();
+    Ok(())
 }
 
 fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
-    let _collect = CollectOnDrop;
     let started_at = Instant::now();
     let scope = input
         .shared_layers
@@ -269,15 +269,27 @@ fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
     };
     let state_rc = Rc::new(RefCell::new(state));
     let mut results = Vec::with_capacity(input.template_calls.len());
-    let error = match build_sandbox_context(&scope, &input.shared_layers, state_rc.clone()) {
-        Ok((mut context, shared)) => {
-            for call in &input.template_calls {
-                results.push(crate::shared::call_shared_export(&shared, call, &mut context));
+
+    let error = match new_sandbox_runtime(&scope) {
+        Ok((_rt, context, interrupt)) => context.with(|ctx| {
+            let shared_ref: SharedExportsRef<'_> = Rc::new(RefCell::new(SharedExports::default()));
+            let _clear = ClearSharedOnDrop(&shared_ref);
+            match install_sandbox(&ctx, &scope, &input.shared_layers, &state_rc, &shared_ref, &interrupt) {
+                Ok(()) => {
+                    let exports = shared_ref.borrow();
+                    for call in &input.template_calls {
+                        results.push(crate::shared::call_shared_export(
+                            &ctx, &exports, call, &state_rc, &interrupt,
+                        ));
+                    }
+                    None
+                }
+                Err(err) => Some(*err),
             }
-            None
-        }
+        }),
         Err(err) => Some(*err),
     };
+
     let mut finished = state_rc.borrow_mut();
     ScriptPhaseOutput {
         request: input.request,
@@ -293,33 +305,168 @@ fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
 fn run_single_layer(
     layer: &ScriptLayer,
     shared_layers: &[ScriptLayer],
-    state: Rc<RefCell<LayerState>>,
-) -> Result<(), Box<ScriptError>> {
+    state: SharedState,
+) -> std::result::Result<(), Box<ScriptError>> {
     let scope = layer.scope.clone();
-    let (mut context, _) = build_sandbox_context(&scope, shared_layers, state)?;
+    let (_rt, context, interrupt) = new_sandbox_runtime(&scope)?;
 
-    context
-        .eval(Source::from_bytes(layer.source.as_bytes()))
-        .map(|_| ())
-        .map_err(|err| Box::new(classify_error(&err, &scope, &mut context)))
+    context.with(|ctx| {
+        let shared_ref: SharedExportsRef<'_> = Rc::new(RefCell::new(SharedExports::default()));
+        let _clear = ClearSharedOnDrop(&shared_ref);
+        install_sandbox(&ctx, &scope, shared_layers, &state, &shared_ref, &interrupt)?;
+
+        let mut opts = EvalOptions::default();
+        opts.global = true;
+        opts.strict = false;
+        opts.filename = Some("script.js".to_string());
+        ctx.eval_with_options::<(), _>(layer.source.as_bytes(), opts)
+            .map_err(|err| Box::new(classify_error(&ctx, err, &scope, &interrupt)))
+    })
 }
 
-pub(crate) fn classify_error(err: &JsError, scope: &ScriptScope, context: &mut Context) -> ScriptError {
-    if let Some(engine) = err.as_engine() {
+pub(crate) fn is_limit_exception<'js>(ctx: &Ctx<'js>, exc: &Value<'js>) -> bool {
+    if exc.is_uncatchable_error() {
+        return true;
+    }
+    let Some(obj) = exc.as_object() else {
+        return false;
+    };
+    let name = obj
+        .get::<_, Option<Coerced<JsString<'js>>>>("name")
+        .ok()
+        .flatten()
+        .and_then(|s| s.0.to_string_lossy().ok())
+        .unwrap_or_default();
+    let msg = obj
+        .get::<_, Option<Coerced<JsString<'js>>>>("message")
+        .ok()
+        .flatten()
+        .and_then(|s| s.0.to_string_lossy().ok())
+        .unwrap_or_default();
+    let _ = ctx;
+    if name == "InternalError"
+        && (msg.contains("out of memory") || msg.contains("stack overflow") || msg.contains("interrupted"))
+    {
+        return true;
+    }
+    name == "RangeError" && msg.contains("Maximum call stack size exceeded")
+}
+
+pub(crate) fn classify_error<'js>(
+    ctx: &Ctx<'js>,
+    err: Error,
+    scope: &ScriptScope,
+    interrupt: &InterruptState,
+) -> ScriptError {
+    if interrupt.timed_out.load(Ordering::Relaxed) {
+        return ScriptError {
+            kind: ScriptErrorKind::Timeout,
+            scope: scope.clone(),
+            message: "script execution exceeded 1,000 ms timeout".to_string(),
+            line: None,
+            column: None,
+            stack: None,
+        };
+    }
+    if interrupt.op_budget_exceeded.load(Ordering::Relaxed) {
         return ScriptError {
             kind: ScriptErrorKind::RuntimeLimit,
             scope: scope.clone(),
-            message: engine.to_string(),
+            message: "script execution exceeded operation limit".to_string(),
+            line: None,
+            column: None,
+            stack: None,
+        };
+    }
+    if matches!(err, Error::Allocation) {
+        return ScriptError {
+            kind: ScriptErrorKind::MemoryLimit,
+            scope: scope.clone(),
+            message: "script exceeded 64 MiB VM memory limit".to_string(),
+            line: None,
+            column: None,
+            stack: None,
+        };
+    }
+    if !matches!(err, Error::Exception) {
+        return ScriptError {
+            kind: ScriptErrorKind::UncaughtException,
+            scope: scope.clone(),
+            message: err.to_string(),
             line: None,
             column: None,
             stack: None,
         };
     }
 
-    let full = err.to_string();
-    let (line, column) = parse_location_from_text(&full);
-    if let Ok(native) = err.try_native(context) {
-        let msg = native.message().trim().to_string();
+    let exc = ctx.catch();
+    let uncatchable = exc.is_uncatchable_error();
+
+    if let Some(obj) = exc.as_object() {
+        let name = obj
+            .get::<_, Option<Coerced<JsString<'js>>>>("name")
+            .ok()
+            .flatten()
+            .and_then(|s| s.0.to_string_lossy().ok())
+            .unwrap_or_default();
+        let msg = obj
+            .get::<_, Option<Coerced<JsString<'js>>>>("message")
+            .ok()
+            .flatten()
+            .and_then(|s| s.0.to_string_lossy().ok())
+            .unwrap_or_default();
+        let stack = obj
+            .get::<_, Option<Coerced<JsString<'js>>>>("stack")
+            .ok()
+            .flatten()
+            .and_then(|s| s.0.to_string_lossy().ok())
+            .filter(|s| !s.trim().is_empty());
+        let (line, column) = stack.as_deref().map_or((None, None), parse_location_from_stack);
+
+        // QuickJS marks *every* InternalError (`out of memory`, `string too long`,
+        // `interrupted`) as uncatchable, so inspect `name`/`msg` before falling
+        // back to generic uncatchable interruption handling.
+        if name == "InternalError" {
+            if msg.contains("out of memory") || msg.contains("string too long") {
+                return ScriptError {
+                    kind: ScriptErrorKind::MemoryLimit,
+                    scope: scope.clone(),
+                    message: if msg.is_empty() {
+                        "out of memory".to_string()
+                    } else {
+                        msg
+                    },
+                    line,
+                    column,
+                    stack,
+                };
+            }
+            if msg.contains("stack overflow") || msg.contains("interrupted") {
+                return ScriptError {
+                    kind: ScriptErrorKind::RuntimeLimit,
+                    scope: scope.clone(),
+                    message: msg,
+                    line,
+                    column,
+                    stack,
+                };
+            }
+        }
+        if uncatchable {
+            return ScriptError {
+                kind: ScriptErrorKind::RuntimeLimit,
+                scope: scope.clone(),
+                message: if msg.is_empty() {
+                    "script execution interrupted".to_string()
+                } else {
+                    msg
+                },
+                line,
+                column,
+                stack,
+            };
+        }
+
         if let Some(stripped) = msg.strip_prefix(FORBIDDEN_PREFIX) {
             return ScriptError {
                 kind: ScriptErrorKind::ForbiddenApi,
@@ -327,78 +474,119 @@ pub(crate) fn classify_error(err: &JsError, scope: &ScriptScope, context: &mut C
                 message: stripped.to_string(),
                 line,
                 column,
-                stack: stack_part(&full),
+                stack,
             };
         }
-        if matches!(native.kind(), JsNativeErrorKind::Syntax) {
+        if msg.contains(FORBIDDEN_PREFIX) {
+            return ScriptError {
+                kind: ScriptErrorKind::ForbiddenApi,
+                scope: scope.clone(),
+                message: msg.replace(FORBIDDEN_PREFIX, ""),
+                line,
+                column,
+                stack,
+            };
+        }
+
+        if name == "SyntaxError" {
             return ScriptError {
                 kind: ScriptErrorKind::Syntax,
                 scope: scope.clone(),
-                message: if msg.is_empty() { full.clone() } else { msg },
+                message: if msg.is_empty() {
+                    format_js_value(ctx, &exc, 0, false)
+                } else {
+                    msg
+                },
                 line,
                 column,
-                stack: stack_part(&full),
+                stack,
             };
         }
-        if matches!(native.kind(), JsNativeErrorKind::Range)
-            && (msg.contains("maximum buffer size") || msg.contains("array length"))
-        {
-            return ScriptError {
-                kind: ScriptErrorKind::MemoryLimit,
-                scope: scope.clone(),
-                message: msg,
-                line,
-                column,
-                stack: stack_part(&full),
-            };
+
+        if name == "RangeError" {
+            if msg.contains("Maximum call stack size exceeded") {
+                return ScriptError {
+                    kind: ScriptErrorKind::RuntimeLimit,
+                    scope: scope.clone(),
+                    message: msg,
+                    line,
+                    column,
+                    stack,
+                };
+            }
+            if msg.contains("maximum buffer size")
+                || msg.contains("invalid array buffer length")
+                || msg.contains("invalid array length")
+            {
+                return ScriptError {
+                    kind: ScriptErrorKind::MemoryLimit,
+                    scope: scope.clone(),
+                    message: msg,
+                    line,
+                    column,
+                    stack,
+                };
+            }
         }
+
+        let display_msg = if !msg.is_empty() {
+            msg
+        } else {
+            Coerced::<JsString<'js>>::from_js(ctx, exc.clone())
+                .and_then(|s| s.0.to_string_lossy())
+                .unwrap_or_else(|_| format_js_value(ctx, &exc, 0, false))
+        };
+        return ScriptError {
+            kind: ScriptErrorKind::UncaughtException,
+            scope: scope.clone(),
+            message: display_msg,
+            line,
+            column,
+            stack,
+        };
     }
 
-    let message = if let Some(stripped) = full.strip_prefix(FORBIDDEN_PREFIX) {
-        stripped.to_string()
-    } else if full.contains(FORBIDDEN_PREFIX) {
-        let cleaned = full.replace(FORBIDDEN_PREFIX, "");
+    let message = format_js_value(ctx, &exc, 0, false);
+    if let Some(stripped) = message.strip_prefix(FORBIDDEN_PREFIX) {
         return ScriptError {
             kind: ScriptErrorKind::ForbiddenApi,
             scope: scope.clone(),
-            message: cleaned,
-            line,
-            column,
-            stack: stack_part(&full),
+            message: stripped.to_string(),
+            line: None,
+            column: None,
+            stack: None,
         };
-    } else {
-        full.lines().next().unwrap_or(&full).to_string()
-    };
-
+    }
     ScriptError {
         kind: ScriptErrorKind::UncaughtException,
         scope: scope.clone(),
         message,
-        line,
-        column,
-        stack: stack_part(&full),
+        line: None,
+        column: None,
+        stack: None,
     }
 }
 
-fn stack_part(full: &str) -> Option<String> {
-    full.contains('\n').then(|| full.to_string())
-}
-
-fn parse_location_from_text(text: &str) -> (Option<u32>, Option<u32>) {
-    for needle in ["at line ", " at ", "location "] {
-        if let Some(pos) = text.find(needle) {
-            let tail = &text[pos + needle.len()..];
-            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(line) = digits.parse::<u32>() {
-                let rest = &tail[digits.len()..];
-                if let Some(after_colon) = rest.strip_prefix(':') {
-                    let col_digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    if let Ok(col) = col_digits.parse::<u32>() {
-                        return (Some(line), Some(col));
-                    }
-                }
-                return (Some(line), None);
-            }
+fn parse_location_from_stack(stack: &str) -> (Option<u32>, Option<u32>) {
+    for line_str in stack.lines() {
+        let trimmed = line_str.trim();
+        let Some(rest) = trimmed.strip_prefix("at ") else {
+            continue;
+        };
+        let loc = rest
+            .rsplit_once('(')
+            .map_or(rest, |(_, inner)| inner.trim_end_matches(')'));
+        let parts: Vec<&str> = loc.rsplitn(3, ':').collect();
+        if parts.len() >= 2
+            && let Ok(col) = parts[0].parse::<u32>()
+            && let Ok(line) = parts[1].parse::<u32>()
+        {
+            return (Some(line), Some(col));
+        }
+        if let Some((_, line_part)) = loc.rsplit_once(':')
+            && let Ok(line) = line_part.parse::<u32>()
+        {
+            return (Some(line), None);
         }
     }
     (None, None)

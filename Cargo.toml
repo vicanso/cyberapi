@@ -41,9 +41,9 @@ repository = "https://github.com/vicanso/cyberapi"
 # platform (`gpui_kit::platform`, and `gpui_kit::web` on wasm), the component
 # library (`gpui_kit::component`) and its icons (`gpui_kit::assets`). It pins
 # the `gpui-pre-*` family itself, so there is no second version to keep in step.
-gpui-kit = { version = "0.13.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
-tracing = "0.1.44"
-tracing-subscriber = "0.3.23"
+gpui-kit = { version = "1.0.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
 # The in-tree crates. `crates/*` compile for wasm as well as natively.
 cyberapi-core = { path = "crates/cyberapi-core" }
 cyberapi-store = { path = "crates/cyberapi-store" }
@@ -53,7 +53,7 @@ cyberapi-store-bridge = { path = "crates/cyberapi-store-bridge" }
 cyberapi-http = { path = "crates/cyberapi-http" }
 cyberapi-script = { path = "crates/cyberapi-script" }
 cyberapi-service = { path = "crates/cyberapi-service" }
-boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }
+rquickjs = "0.15.0"
 async-lock = "3.5.0"
 aes-gcm = "0.11.1"
 base64 = "0.23.1"
@@ -91,7 +91,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # YAML imports (#59): pure Rust, so it builds for a page too, and it does
 # not panic on what it is given; an alias bomb stops at its limits.
-serde-saphyr = "3.0.0"
+serde-saphyr = "3.1.0"
 # The response filter (#63): RFC 9535 JSONPath. Pure Rust; unlike
 # `serde_json_path` it needs no `inventory`, whose constructors a page may
 # not run.
@@ -100,7 +100,7 @@ jsonpath-rust = "1.0.13"
 regex = "1.13.2"
 # A6's schema assertions. Without its default features it fetches no remote
 # `$ref` (no HTTP, no files), and it builds for the page.
-jsonschema = { version = "0.66.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 # D4's comparison of two responses. Pure Rust, already in the tree; given no
 # timeout it reads no clock, which a page has not.
 similar = { version = "3.3.0", default-features = false, features = ["text"] }
@@ -133,7 +133,7 @@ turso = { version = "0.8.3", default-features = false }
 url = "2.5.9"
 # The desktop's backups (M13): the old app's zip of JSON tables, deflated.
 # Pure Rust zlib, and none of the other methods.
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Record ids. In a page `generate` reads the browser's clock and, with
 # getrandom's `wasm_js` (`cyberapi-store`), its crypto.
 ulid = "3.0.0"
@@ -310,8 +310,9 @@ opt-level = "s"
 strip = "none"
 
 [patch.crates-io]
-# 0.26.3 with AccessKit's fix (#835, released in 0.27.2, which GPUI cannot
-# take yet): closing a window crashed on Macs with a Touch Bar. Remove it once
-# GPUI's macOS backends use accesskit_macos 0.27.2 or later; see
-# patches/README.md.
+# 0.26.3 with AccessKit's fix (#835, released in 0.27.2): closing a window
+# crashed on Macs with a Touch Bar. `gpui-fast-macos` (0.1.23+) already uses
+# `accesskit_macos` 0.27.3, while official `gpui_platform_macos` 0.3.0 under
+# `gpui-kit` 1.0.0 still pins 0.26.x. Remove once `gpui_platform_macos` moves
+# to `accesskit_macos` 0.27.2 or later; see `patches/README.md`.
 accesskit_macos = { path = "patches/accesskit_macos" }

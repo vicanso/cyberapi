@@ -5,26 +5,33 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Boa JS sandbox for CyberAPI pre-request and post-response scripts (A5)."
+description = "QuickJS sandbox for CyberAPI pre-request and post-response scripts (A5)."
 publish = false
 
-# Everything except `runner_native` compiles for wasm32-unknown-unknown as well
-# as native targets.
+[features]
+default = []
+wasm-vm = ["dep:rquickjs"]
+
+# Everything except `runner_native` and the QuickJS VM compiles cleanly to
+# pure Rust on wasm32-unknown-unknown unless `wasm-vm` is explicitly enabled.
 [dependencies]
 base64 = { workspace = true }
-boa_engine = { workspace = true }
 cyberapi-core = { workspace = true }
 futures = { workspace = true }
 hmac = { workspace = true }
 jsonschema = { workspace = true }
 md-5 = { workspace = true }
 percent-encoding = { workspace = true }
+rquickjs = { workspace = true, optional = true, features = ["loader"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 url = { workspace = true }
 web-time = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rquickjs = { workspace = true, features = ["loader"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

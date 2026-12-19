@@ -1,16 +1,21 @@
-//! Browser (`wasm32`) in-tab script runner.
+//! Browser (`wasm32`) script runner stub; `web-worker` owns the Web Worker wiring.
 
-use crate::ScriptFuture;
-use crate::vm::run_phase_in_process;
+use crate::{ScriptFuture, empty_output};
 use cyberapi_core::script::ScriptPhaseInput;
 
-/// Executes scripts synchronously inside the browser tab without spinning a second Wasm bundle.
+/// Stub `wasm32` script runner when `wasm-vm` is not enabled.
 #[derive(Debug, Default)]
 pub struct WasmScriptRunner;
 
 impl crate::ScriptRunner for WasmScriptRunner {
+    #[cfg(not(feature = "wasm-vm"))]
     fn run_phase(&self, input: ScriptPhaseInput) -> ScriptFuture {
-        let out = run_phase_in_process(input);
+        Box::pin(std::future::ready(empty_output(input)))
+    }
+
+    #[cfg(feature = "wasm-vm")]
+    fn run_phase(&self, input: ScriptPhaseInput) -> ScriptFuture {
+        let out = crate::run_phase_in_process(input);
         Box::pin(std::future::ready(out))
     }
 }

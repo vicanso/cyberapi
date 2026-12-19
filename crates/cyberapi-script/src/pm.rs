@@ -5,384 +5,438 @@
 use crate::expect::{build_response_to, js_pm_expect, js_pm_test};
 use crate::lazy::define_lazy_property;
 use crate::pm_request::build_request;
+use crate::shared::{SharedExportsRef, replace_in_with_shared};
 use crate::state::{
-    VarScope, arg_str, clear_runtime_vars, forbidden, json_to_js, map_to_js_object, require_post_phase,
-    set_runtime_var, state_rc, unset_runtime_var,
+    SharedState, VarScope, arg_str, clear_runtime_vars, forbidden, json_to_js, map_to_js_object, require_post_phase,
+    set_runtime_var, throw_syntax, throw_type, unset_runtime_var,
 };
 use crate::web_globals::trap_set_next_request;
-use boa_engine::object::ObjectInitializer;
-use boa_engine::property::Attribute;
-use boa_engine::{Context, JsArgs, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, js_string};
-use serde_json::Value;
+use rquickjs::function::Opt;
+use rquickjs::object::{Accessor, Property};
+use rquickjs::{Ctx, Function, Object, Result, Value};
+use serde_json::Value as JsonValue;
+use std::collections::BTreeMap;
 
-pub(crate) fn install(context: &mut Context) -> JsResult<()> {
-    let resp_get = NativeFunction::from_fn_ptr(pm_response_getter).to_js_function(context.realm());
+pub(crate) fn install<'js>(ctx: &Ctx<'js>, state: &SharedState, shared: &SharedExportsRef<'js>) -> Result<()> {
+    let pm = Object::new(ctx.clone())?;
 
-    let pm = ObjectInitializer::new(context)
-        .accessor(
-            js_string!("response"),
-            Some(resp_get),
-            None,
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .function(NativeFunction::from_fn_ptr(js_pm_test), js_string!("test"), 2)
-        .function(NativeFunction::from_fn_ptr(js_pm_expect), js_string!("expect"), 2)
-        .function(
-            NativeFunction::from_fn_ptr(trap_send_request),
-            js_string!("sendRequest"),
-            2,
-        )
-        .build();
+    let st_resp = state.clone();
+    pm.prop(
+        "response",
+        Accessor::from(move |c: Ctx<'js>| pm_response_getter(&c, &st_resp))
+            .enumerable()
+            .configurable(),
+    )?;
 
-    for (name, build) in [
-        (
-            "variables",
-            (|ctx| Ok(build_var_bag(VarScope::All, ctx).into())) as fn(&mut Context) -> JsResult<JsValue>,
-        ),
-        (
-            "environment",
-            |ctx| Ok(build_var_bag(VarScope::Environment, ctx).into()),
-        ),
-        ("collectionVariables", |ctx| {
-            Ok(build_var_bag(VarScope::Collection, ctx).into())
-        }),
-        ("globals", |ctx| Ok(build_var_bag(VarScope::Collection, ctx).into())),
-        ("cookies", |ctx| Ok(build_cookies(ctx).into())),
-        ("request", |ctx| Ok(build_request(ctx).into())),
-        ("info", |ctx| Ok(build_info(ctx)?.into())),
-        ("execution", build_execution),
+    let st_test = state.clone();
+    pm.set(
+        "test",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, name: Opt<Value<'js>>, cb: Opt<Value<'js>>| js_pm_test(&c, &st_test, name, cb),
+        )?
+        .with_length(2)?,
+    )?;
+
+    let st_expect = state.clone();
+    pm.set(
+        "expect",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, actual: Opt<Value<'js>>, msg: Opt<Value<'js>>| js_pm_expect(&c, &st_expect, actual, msg),
+        )?
+        .with_length(2)?,
+    )?;
+    pm.set(
+        "sendRequest",
+        Function::new(ctx.clone(), trap_send_request)?.with_length(2)?,
+    )?;
+
+    for (name, scope) in [
+        ("variables", VarScope::All),
+        ("environment", VarScope::Environment),
+        ("collectionVariables", VarScope::Collection),
+        ("globals", VarScope::Collection),
     ] {
-        define_lazy_property(&pm, name, build, context)?;
+        let st = state.clone();
+        let sh = shared.clone();
+        define_lazy_property(&pm, name, move |c| {
+            build_var_bag(c, &st, &sh, scope).map(Object::into_value)
+        })?;
     }
 
-    context.register_global_property(js_string!("pm"), pm.clone(), Attribute::all())?;
-    context.register_global_property(js_string!("insomnia"), pm, Attribute::all())?;
-    context.register_global_builtin_callable(js_string!("test"), 2, NativeFunction::from_fn_ptr(js_pm_test))?;
-    context.register_global_builtin_callable(js_string!("expect"), 2, NativeFunction::from_fn_ptr(js_pm_expect))
+    let st_ck = state.clone();
+    define_lazy_property(&pm, "cookies", move |c| {
+        build_cookies(c, &st_ck).map(Object::into_value)
+    })?;
+
+    let st_rq = state.clone();
+    define_lazy_property(&pm, "request", move |c| {
+        build_request(c, &st_rq).map(Object::into_value)
+    })?;
+
+    let st_info = state.clone();
+    define_lazy_property(&pm, "info", move |c| build_info(c, &st_info).map(Object::into_value))?;
+
+    define_lazy_property(&pm, "execution", build_execution)?;
+
+    let globals = ctx.globals();
+    globals.prop("pm", Property::from(pm.clone()).writable().enumerable().configurable())?;
+    globals.prop("insomnia", Property::from(pm).writable().enumerable().configurable())?;
+
+    let st_gtest = state.clone();
+    globals.set(
+        "test",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, name: Opt<Value<'js>>, cb: Opt<Value<'js>>| js_pm_test(&c, &st_gtest, name, cb),
+        )?
+        .with_length(2)?,
+    )?;
+    let st_gexpect = state.clone();
+    globals.set(
+        "expect",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, actual: Opt<Value<'js>>, msg: Opt<Value<'js>>| {
+                js_pm_expect(&c, &st_gexpect, actual, msg)
+            },
+        )?
+        .with_length(2)?,
+    )?;
+    Ok(())
 }
 
-fn build_execution(context: &mut Context) -> JsResult<JsValue> {
-    let execution = ObjectInitializer::new(context)
-        .function(
-            NativeFunction::from_fn_ptr(trap_set_next_request),
-            js_string!("setNextRequest"),
-            1,
-        )
-        .build();
-    Ok(execution.into())
+fn build_execution<'js>(ctx: &Ctx<'js>) -> Result<Value<'js>> {
+    let execution = Object::new(ctx.clone())?;
+    execution.set(
+        "setNextRequest",
+        Function::new(ctx.clone(), trap_set_next_request)?.with_length(1)?,
+    )?;
+    Ok(execution.into_value())
 }
 
-fn scope_code(scope: VarScope) -> u8 {
-    match scope {
-        VarScope::All => 0,
-        VarScope::Environment => 1,
-        VarScope::Collection => 2,
-    }
-}
-
-fn scope_from_code(code: u8) -> Option<VarScope> {
-    match code {
-        0 => Some(VarScope::All),
-        1 => Some(VarScope::Environment),
-        2 => Some(VarScope::Collection),
-        _ => None,
-    }
-}
-
-fn trap_send_request(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn trap_send_request<'js>(ctx: Ctx<'js>) -> Result<Value<'js>> {
     Err(forbidden(
+        &ctx,
         "pm.sendRequest is disabled by CyberAPI's pure-computation sandbox; extract variables and chain requests in a Runner",
     ))
 }
 
-fn build_var_bag(scope: VarScope, context: &mut Context) -> JsObject {
-    let mut init = ObjectInitializer::with_native_data(scope_code(scope), context);
-    init.function(NativeFunction::from_fn_ptr(bag_get), js_string!("get"), 1)
-        .function(NativeFunction::from_fn_ptr(bag_has), js_string!("has"), 1)
-        .function(NativeFunction::from_fn_ptr(bag_set), js_string!("set"), 2)
-        .function(NativeFunction::from_fn_ptr(bag_unset), js_string!("unset"), 1)
-        .function(NativeFunction::from_fn_ptr(bag_clear), js_string!("clear"), 0)
-        .function(NativeFunction::from_fn_ptr(bag_to_object), js_string!("toObject"), 0)
-        .function(NativeFunction::from_fn_ptr(bag_replace_in), js_string!("replaceIn"), 1);
+fn build_var_bag<'js>(
+    ctx: &Ctx<'js>,
+    state: &SharedState,
+    shared: &SharedExportsRef<'js>,
+    scope: VarScope,
+) -> Result<Object<'js>> {
+    let bag = Object::new(ctx.clone())?;
+
+    let st = state.clone();
+    bag.set(
+        "get",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, key: Opt<Value<'js>>| {
+            let k_val = key.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let k = arg_str(&c, &k_val)?;
+            let val = st.borrow().get_var(scope, k.trim());
+            match val {
+                Some(v) => rquickjs::String::from_str(c, &v).map(rquickjs::String::into_value),
+                None => Ok(Value::new_undefined(c)),
+            }
+        })?
+        .with_length(1)?,
+    )?;
+
+    let st = state.clone();
+    bag.set(
+        "has",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, key: Opt<Value<'js>>| {
+            let k_val = key.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let k = arg_str(&c, &k_val)?;
+            Ok::<_, rquickjs::Error>(st.borrow().get_var(scope, k.trim()).is_some())
+        })?
+        .with_length(1)?,
+    )?;
+
+    let st = state.clone();
+    bag.set(
+        "set",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, key: Opt<Value<'js>>, val: Opt<Value<'js>>| {
+                let k_val = key.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+                let v_val = val.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+                let k = arg_str(&c, &k_val)?;
+                set_runtime_var(&c, &st, &k, &v_val)
+            },
+        )?
+        .with_length(2)?,
+    )?;
+
+    let st = state.clone();
+    bag.set(
+        "unset",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, key: Opt<Value<'js>>| {
+            let k_val = key.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let k = arg_str(&c, &k_val)?;
+            unset_runtime_var(&st, &k);
+            Ok::<_, rquickjs::Error>(())
+        })?
+        .with_length(1)?,
+    )?;
+
+    let st = state.clone();
+    bag.set(
+        "clear",
+        Function::new(ctx.clone(), move || {
+            clear_runtime_vars(&st);
+        })?
+        .with_length(0)?,
+    )?;
+
+    let st = state.clone();
+    bag.set(
+        "toObject",
+        Function::new(ctx.clone(), move |c: Ctx<'js>| {
+            let map = st.borrow().to_object_map(scope);
+            map_to_js_object(&c, &map)
+        })?
+        .with_length(0)?,
+    )?;
+
+    let st = state.clone();
+    let sh = shared.clone();
+    bag.set(
+        "replaceIn",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, text_arg: Opt<Value<'js>>| {
+            let val = text_arg.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let text = arg_str(&c, &val)?;
+            replace_in_with_shared(&c, &st, &sh, &text)
+        })?
+        .with_length(1)?,
+    )?;
+
     if scope == VarScope::Environment {
-        let name_get = NativeFunction::from_fn_ptr(env_name_getter).to_js_function(init.context().realm());
-        init.accessor(
-            js_string!("name"),
-            Some(name_get),
-            None,
-            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        );
+        let st = state.clone();
+        bag.prop(
+            "name",
+            Accessor::from(move |c: Ctx<'js>| {
+                let name = st.borrow().variables.env_name.clone();
+                rquickjs::String::from_str(c, &name).map(rquickjs::String::into_value)
+            })
+            .enumerable()
+            .configurable(),
+        )?;
     }
-    init.build()
+
+    Ok(bag)
 }
 
-fn bag_scope(this: &JsValue) -> JsResult<VarScope> {
-    let obj = this
-        .as_object()
-        .ok_or_else(|| JsNativeError::typ().with_message("invalid variable scope"))?;
-    obj.downcast_ref::<u8>()
-        .map(|v| *v)
-        .and_then(scope_from_code)
-        .ok_or_else(|| JsNativeError::typ().with_message("invalid variable scope").into())
+fn build_cookies<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
+    let cookies = Object::new(ctx.clone())?;
+
+    let st = state.clone();
+    cookies.set(
+        "get",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, name: Opt<Value<'js>>| {
+            let val = name.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let key = arg_str(&c, &val)?;
+            let found = st.borrow().cookies.get(&key).cloned();
+            match found {
+                Some(v) => rquickjs::String::from_str(c, &v).map(rquickjs::String::into_value),
+                None => Ok(Value::new_undefined(c)),
+            }
+        })?
+        .with_length(1)?,
+    )?;
+
+    let st = state.clone();
+    cookies.set(
+        "has",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, name: Opt<Value<'js>>| {
+            let val = name.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let key = arg_str(&c, &val)?;
+            Ok::<_, rquickjs::Error>(st.borrow().cookies.contains_key(&key))
+        })?
+        .with_length(1)?,
+    )?;
+
+    let st = state.clone();
+    cookies.set(
+        "toObject",
+        Function::new(ctx.clone(), move |c: Ctx<'js>| {
+            let map = st.borrow().cookies.clone();
+            map_to_js_object(&c, &map)
+        })?
+        .with_length(0)?,
+    )?;
+
+    cookies.set(
+        "jar",
+        Function::new(ctx.clone(), |c: Ctx<'js>| -> Result<Value<'js>> {
+            Err(forbidden(
+                &c,
+                "pm.cookies.jar is disabled; use pm.request.headers or server Set-Cookie headers",
+            ))
+        })?
+        .with_length(0)?,
+    )?;
+
+    Ok(cookies)
 }
 
-fn env_name_getter(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let rc = state_rc(context)?;
-    let name = rc.borrow().variables.env_name.clone();
-    Ok(JsValue::from(js_string!(name.as_str())))
+fn build_info<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
+    let info = state.borrow().info.clone();
+    let obj = Object::new(ctx.clone())?;
+    obj.prop("eventName", Property::from(info.event_name.as_str()))?;
+    obj.prop("requestName", Property::from(info.request_name.as_str()))?;
+    obj.prop("requestId", Property::from(info.request_id.as_str()))?;
+    obj.prop("iteration", Property::from(info.iteration))?;
+    obj.prop("iterationCount", Property::from(info.iteration_count))?;
+    Ok(obj)
 }
 
-fn bag_get(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let scope = bag_scope(this)?;
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    let rc = state_rc(context)?;
-    let val = rc.borrow().get_var(scope, key.trim());
-    Ok(val.map_or(JsValue::undefined(), |v| JsValue::from(js_string!(v.as_str()))))
+fn pm_response_getter<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<'js>> {
+    let resp = require_post_phase(ctx, state)?;
+
+    let headers_obj = Object::new(ctx.clone())?;
+    let st = state.clone();
+    headers_obj.set(
+        "get",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, arg: Opt<Value<'js>>| {
+            let r = require_post_phase(&c, &st)?;
+            let val = arg.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+            let name = arg_str(&c, &val)?;
+            let found = r
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&name))
+                .map(|(_, v)| v.as_str());
+            match found {
+                Some(v) => rquickjs::String::from_str(c, v).map(rquickjs::String::into_value),
+                None => Ok(Value::new_undefined(c)),
+            }
+        })?
+        .with_length(1)?,
+    )?;
+
+    let st = state.clone();
+    headers_obj.set(
+        "has",
+        Function::new(
+            ctx.clone(),
+            move |c: Ctx<'js>, arg0: Opt<Value<'js>>, arg1: Opt<Value<'js>>| {
+                let r = require_post_phase(&c, &st)?;
+                let name_val = arg0.0.unwrap_or_else(|| Value::new_undefined(c.clone()));
+                let name = arg_str(&c, &name_val)?;
+                let expected = arg1
+                    .0
+                    .filter(|v| !v.is_undefined() && !v.is_null())
+                    .map(|v| arg_str(&c, &v))
+                    .transpose()?;
+                let found = r
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(&name))
+                    .map(|(_, v)| v.as_str());
+                Ok::<_, rquickjs::Error>(match (found, expected) {
+                    (None, _) => false,
+                    (Some(_), None) => true,
+                    (Some(actual), Some(exp)) => actual == exp,
+                })
+            },
+        )?
+        .with_length(2)?,
+    )?;
+
+    let st = state.clone();
+    headers_obj.set(
+        "toObject",
+        Function::new(ctx.clone(), move |c: Ctx<'js>| {
+            let r = require_post_phase(&c, &st)?;
+            let mut map = BTreeMap::new();
+            for (k, v) in r.headers {
+                map.insert(k, v);
+            }
+            map_to_js_object(&c, &map)
+        })?
+        .with_length(0)?,
+    )?;
+
+    let st = state.clone();
+    headers_obj.set(
+        "each",
+        Function::new(ctx.clone(), move |c: Ctx<'js>, cb_arg: Opt<Value<'js>>| {
+            let r = require_post_phase(&c, &st)?;
+            let cb = cb_arg
+                .0
+                .and_then(Value::into_function)
+                .ok_or_else(|| throw_type(&c, "each requires a callback function"))?;
+            for (k, v) in r.headers {
+                let entry = Object::new(c.clone())?;
+                entry.set("key", k)?;
+                entry.set("value", v)?;
+                cb.call::<_, Value<'js>>((entry,))?;
+            }
+            Ok::<_, rquickjs::Error>(())
+        })?
+        .with_length(1)?,
+    )?;
+
+    let obj = Object::new(ctx.clone())?;
+    obj.prop("code", Property::from(resp.status).enumerable())?;
+    obj.prop("status", Property::from(resp.status_text.as_str()).enumerable())?;
+    obj.prop("responseTime", Property::from(resp.latency_ms as f64).enumerable())?;
+    obj.prop("responseSize", Property::from(resp.body_size as f64).enumerable())?;
+    obj.prop("headers", Property::from(headers_obj).enumerable())?;
+
+    let st = state.clone();
+    obj.set(
+        "text",
+        Function::new(ctx.clone(), move |c: Ctx<'js>| {
+            let r = require_post_phase(&c, &st)?;
+            if r.body_omitted_for_script {
+                return Err(throw_type(&c, "response body exceeds 2 MiB bridge script limit"));
+            }
+            let text = String::from_utf8_lossy(&r.body);
+            rquickjs::String::from_str(c, text.as_ref()).map(rquickjs::String::into_value)
+        })?
+        .with_length(0)?,
+    )?;
+
+    let st = state.clone();
+    obj.set(
+        "json",
+        Function::new(ctx.clone(), move |c: Ctx<'js>| {
+            let val = parse_response_json_result(&c, &st)?;
+            json_to_js(&c, &val)
+        })?
+        .with_length(0)?,
+    )?;
+
+    let to_chain = build_response_to(ctx, obj.clone().into_value(), state)?;
+    obj.set("to", to_chain)?;
+    Ok(obj.into_value())
 }
 
-fn bag_has(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let scope = bag_scope(this)?;
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    let rc = state_rc(context)?;
-    let found = rc.borrow().get_var(scope, key.trim()).is_some();
-    Ok(JsValue::from(found))
-}
-
-fn bag_set(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    set_runtime_var(&key, args.get_or_undefined(1), context)?;
-    Ok(JsValue::undefined())
-}
-
-fn bag_unset(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let key = arg_str(args.get_or_undefined(0), context)?;
-    unset_runtime_var(&key, context)?;
-    Ok(JsValue::undefined())
-}
-
-fn bag_clear(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    clear_runtime_vars(context)?;
-    Ok(JsValue::undefined())
-}
-
-fn bag_to_object(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let scope = bag_scope(this)?;
-    let map = state_rc(context)?.borrow().to_object_map(scope);
-    Ok(map_to_js_object(&map, context).into())
-}
-
-fn bag_replace_in(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = arg_str(args.get_or_undefined(0), context)?;
-    let rendered = crate::shared::replace_in_with_shared(&text, context)?;
-    Ok(JsValue::from(js_string!(rendered.as_str())))
-}
-
-fn build_cookies(context: &mut Context) -> JsObject {
-    ObjectInitializer::new(context)
-        .function(NativeFunction::from_fn_ptr(cookies_get), js_string!("get"), 1)
-        .function(NativeFunction::from_fn_ptr(cookies_has), js_string!("has"), 1)
-        .function(
-            NativeFunction::from_fn_ptr(cookies_to_object),
-            js_string!("toObject"),
-            0,
-        )
-        .function(NativeFunction::from_fn_ptr(cookies_jar_trap), js_string!("jar"), 0)
-        .build()
-}
-
-fn cookies_get(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let name = arg_str(args.get_or_undefined(0), context)?;
-    let rc = state_rc(context)?;
-    let state = rc.borrow();
-    Ok(state
-        .cookies
-        .get(&name)
-        .map_or(JsValue::undefined(), |v| JsValue::from(js_string!(v.as_str()))))
-}
-
-fn cookies_has(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let name = arg_str(args.get_or_undefined(0), context)?;
-    let rc = state_rc(context)?;
-    let has = rc.borrow().cookies.contains_key(&name);
-    Ok(JsValue::from(has))
-}
-
-fn cookies_to_object(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let map = state_rc(context)?.borrow().cookies.clone();
-    Ok(map_to_js_object(&map, context).into())
-}
-
-fn cookies_jar_trap(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Err(forbidden(
-        "pm.cookies.jar is disabled; use pm.request.headers or server Set-Cookie headers",
-    ))
-}
-
-fn build_info(context: &mut Context) -> JsResult<JsObject> {
-    let info = state_rc(context)?.borrow().info.clone();
-    Ok(ObjectInitializer::new(context)
-        .property(
-            js_string!("eventName"),
-            js_string!(info.event_name.as_str()),
-            Attribute::READONLY,
-        )
-        .property(
-            js_string!("requestName"),
-            js_string!(info.request_name.as_str()),
-            Attribute::READONLY,
-        )
-        .property(
-            js_string!("requestId"),
-            js_string!(info.request_id.as_str()),
-            Attribute::READONLY,
-        )
-        .property(js_string!("iteration"), info.iteration, Attribute::READONLY)
-        .property(js_string!("iterationCount"), info.iteration_count, Attribute::READONLY)
-        .build())
-}
-
-fn pm_response_getter(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let resp = require_post_phase(context)?;
-    let headers_obj = ObjectInitializer::new(context)
-        .function(NativeFunction::from_fn_ptr(resp_hdr_get), js_string!("get"), 1)
-        .function(NativeFunction::from_fn_ptr(resp_hdr_has), js_string!("has"), 2)
-        .function(
-            NativeFunction::from_fn_ptr(resp_hdr_to_object),
-            js_string!("toObject"),
-            0,
-        )
-        .function(NativeFunction::from_fn_ptr(resp_hdr_each), js_string!("each"), 1)
-        .build();
-
-    let obj = ObjectInitializer::new(context)
-        .property(
-            js_string!("code"),
-            resp.status,
-            Attribute::READONLY | Attribute::ENUMERABLE,
-        )
-        .property(
-            js_string!("status"),
-            js_string!(resp.status_text.as_str()),
-            Attribute::READONLY | Attribute::ENUMERABLE,
-        )
-        .property(
-            js_string!("responseTime"),
-            resp.latency_ms as f64,
-            Attribute::READONLY | Attribute::ENUMERABLE,
-        )
-        .property(
-            js_string!("responseSize"),
-            resp.body_size as f64,
-            Attribute::READONLY | Attribute::ENUMERABLE,
-        )
-        .property(
-            js_string!("headers"),
-            headers_obj,
-            Attribute::READONLY | Attribute::ENUMERABLE,
-        )
-        .function(NativeFunction::from_fn_ptr(resp_text), js_string!("text"), 0)
-        .function(NativeFunction::from_fn_ptr(resp_json), js_string!("json"), 0)
-        .build();
-
-    let to_chain = build_response_to(JsValue::from(obj.clone()), context);
-    obj.set(js_string!("to"), to_chain, false, context)?;
-    Ok(obj.into())
-}
-
-fn resp_hdr_get(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let resp = require_post_phase(context)?;
-    let name = arg_str(args.get_or_undefined(0), context)?;
-    let found = resp
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(&name))
-        .map(|(_, v)| v.as_str());
-    Ok(found.map_or(JsValue::undefined(), |v| JsValue::from(js_string!(v))))
-}
-
-fn resp_hdr_has(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let resp = require_post_phase(context)?;
-    let name = arg_str(args.get_or_undefined(0), context)?;
-    let expected = args
-        .get(1)
-        .filter(|v| !v.is_undefined() && !v.is_null())
-        .map(|v| arg_str(v, context))
-        .transpose()?;
-    let found = resp
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(&name))
-        .map(|(_, v)| v.as_str());
-    let ok = match (found, expected) {
-        (None, _) => false,
-        (Some(_), None) => true,
-        (Some(actual), Some(exp)) => actual == exp,
-    };
-    Ok(JsValue::from(ok))
-}
-
-fn resp_hdr_to_object(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let resp = require_post_phase(context)?;
-    let mut map = std::collections::BTreeMap::new();
-    for (k, v) in resp.headers {
-        map.insert(k, v);
-    }
-    Ok(map_to_js_object(&map, context).into())
-}
-
-fn resp_hdr_each(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let resp = require_post_phase(context)?;
-    let cb = args
-        .get_or_undefined(0)
-        .as_callable()
-        .ok_or_else(|| JsNativeError::typ().with_message("each requires a callback function"))?;
-    for (k, v) in resp.headers {
-        let entry = ObjectInitializer::new(context)
-            .property(js_string!("key"), js_string!(k.as_str()), Attribute::all())
-            .property(js_string!("value"), js_string!(v.as_str()), Attribute::all())
-            .build();
-        cb.call(&JsValue::undefined(), &[entry.into()], context)?;
-    }
-    Ok(JsValue::undefined())
-}
-
-pub(crate) fn resp_text(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let resp = require_post_phase(context)?;
-    if resp.body_omitted_for_script {
-        return Err(JsNativeError::typ()
-            .with_message("response body exceeds 2 MiB bridge script limit")
-            .into());
-    }
-    let text = String::from_utf8_lossy(&resp.body);
-    Ok(JsValue::from(js_string!(text.as_ref())))
-}
-
-pub(crate) fn parse_response_json_result(context: &mut Context) -> JsResult<Value> {
-    let rc = state_rc(context)?;
+pub(crate) fn parse_response_json_result<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<JsonValue> {
     {
-        let state = rc.borrow();
-        if let Some(cached) = &state.cached_response_json {
+        let borrowed = state.borrow();
+        if let Some(cached) = &borrowed.cached_response_json {
             return match cached {
                 Ok(v) => Ok(v.clone()),
-                Err(msg) => Err(JsNativeError::syntax().with_message(msg.clone()).into()),
+                Err(msg) => Err(throw_syntax(ctx, msg)),
             };
         }
     }
-    let resp = require_post_phase(context)?;
+    let resp = require_post_phase(ctx, state)?;
     if resp.body_omitted_for_script {
-        return Err(JsNativeError::typ()
-            .with_message("response body exceeds 2 MiB bridge script limit")
-            .into());
+        return Err(throw_type(ctx, "response body exceeds 2 MiB bridge script limit"));
     }
-    let parsed: Result<Value, String> = serde_json::from_slice(&resp.body).map_err(|err| err.to_string());
-    rc.borrow_mut().cached_response_json = Some(parsed.clone());
+    let parsed: std::result::Result<JsonValue, String> =
+        serde_json::from_slice(&resp.body).map_err(|err| err.to_string());
+    state.borrow_mut().cached_response_json = Some(parsed.clone());
     match parsed {
         Ok(val) => Ok(val),
-        Err(msg) => Err(JsNativeError::syntax().with_message(msg).into()),
+        Err(msg) => Err(throw_syntax(ctx, &msg)),
     }
-}
-
-fn resp_json(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let val = parse_response_json_result(context)?;
-    json_to_js(&val, context)
 }
