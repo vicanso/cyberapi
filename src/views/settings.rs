@@ -26,18 +26,19 @@ use cyberapi_core::prefs::{
 use cyberapi_core::proxy::{ProxyMode, ProxyPrefs};
 use cyberapi_core::redirect::MAX_REDIRECTS;
 use cyberapi_core::response::{DISPLAY_MIB, DISPLAY_SIZES, HISTORY_LIMIT, HISTORY_SIZES};
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window, div, px,
-    rems, size,
+    IntoElement, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, point, px, rems, size,
 };
 use rust_i18n::t;
 use std::ops::RangeInclusive;
@@ -281,6 +282,12 @@ pub struct SettingsView {
     pending: Option<Task<()>>,
     /// What the Data section is asking to confirm.
     confirming: Option<Clearing>,
+    /// Scroll state for `settings-rows`, used by `ScrollBounce` and to bring
+    /// newly opened inline confirmations cleanly into view.
+    scroll: ScrollHandle,
+    /// Deadline until which an opening confirmation continues scrolling into
+    /// view as its `MotionReveal` height expands.
+    confirm_scroll_until: Option<web_time::Instant>,
     /// The desktop's bridge (`docs/server-sync.md` step 5).
     server: Option<Entity<ServerSection>>,
     /// H3: desktop-local AI provider settings.
@@ -620,6 +627,8 @@ impl SettingsView {
             height,
             pending: None,
             confirming: None,
+            scroll: ScrollHandle::default(),
+            confirm_scroll_until: None,
             server,
             ai,
             update_note: None,
@@ -946,13 +955,15 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.section = section;
                         this.confirming = None;
+                        this.confirm_scroll_until = None;
+                        this.scroll.set_offset(point(px(0.), px(0.)));
                         this.focus_handle.focus(window, cx);
                         cx.notify();
                     }))
             }))
     }
 
-    fn render_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&self, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<usize>) {
         let prefs = AppStore::global(cx).state().read(cx).prefs().clone();
         match self.section {
             // The text size first: each step makes the rows above it
@@ -1021,7 +1032,7 @@ impl SettingsView {
                         cx,
                     ));
                 }
-                rows
+                (rows, None)
             }
             Section::Editor => {
                 let mut rows = vec![setting_row(
@@ -1097,99 +1108,110 @@ impl SettingsView {
                         cx,
                     ),
                 ]);
-                rows
+                (rows, None)
             }
-            Section::Requests => vec![
-                setting_row(
-                    t!("settings.http_version").to_string(),
-                    Some(t!("settings.http_version_desc").to_string()),
-                    Select::new(&self.http_version).small(),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.timeout_connect").to_string(),
-                    Some(t!("settings.timeout_connect_desc", default = Timeouts::DEFAULT_CONNECT).to_string()),
-                    Input::new(&self.connect).small(),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.timeout_write").to_string(),
-                    Some(t!("settings.timeout_write_desc", default = Timeouts::DEFAULT_WRITE).to_string()),
-                    Input::new(&self.write).small(),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.timeout_read").to_string(),
-                    Some(t!("settings.timeout_read_desc", default = Timeouts::DEFAULT_READ).to_string()),
-                    Input::new(&self.read).small(),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.follow_redirects").to_string(),
-                    Some(t!("settings.follow_redirects_desc", count = MAX_REDIRECTS).to_string()),
-                    Switch::new("settings-redirects")
-                        .checked(prefs.sending.follow_redirects)
-                        .on_click(set_sending(|sending, on| sending.follow_redirects = on)),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.verify_certs").to_string(),
-                    Some(t!("settings.verify_certs_desc").to_string()),
-                    Switch::new("settings-certs")
-                        .checked(!prefs.sending.accept_invalid_certs)
-                        .on_click(set_sending(|sending, on| sending.accept_invalid_certs = !on)),
-                    cx,
-                ),
-            ]
-            .into_iter()
-            .chain(self.proxy_rows(&prefs.sending.proxy, cx))
-            // C5: certificates are files, which a page reads none of.
-            .chain(match this_build::reads_files() {
-                true => certificates::rows(&prefs.sending.certificates, cx),
-                false => Vec::new(),
-            })
-            .collect(),
-            Section::Window => vec![
-                setting_row(
-                    t!("settings.maximized").to_string(),
-                    Some(t!("settings.maximized_desc").to_string()),
-                    Switch::new("settings-maximized")
-                        .checked(prefs.window.maximized)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_maximized(*checked, cx))),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.width").to_string(),
-                    Some(t!("settings.width_desc", min = WindowPrefs::MIN_WIDTH).to_string()),
-                    Input::new(&self.width).small(),
-                    cx,
-                ),
-                setting_row(
-                    t!("settings.height").to_string(),
-                    Some(t!("settings.height_desc", min = WindowPrefs::MIN_HEIGHT).to_string()),
-                    Input::new(&self.height).small(),
-                    cx,
-                ),
-            ],
-            Section::Server => self
-                .server
-                .clone()
-                .map(|server| server.into_any_element())
+            Section::Requests => (
+                vec![
+                    setting_row(
+                        t!("settings.http_version").to_string(),
+                        Some(t!("settings.http_version_desc").to_string()),
+                        Select::new(&self.http_version).small(),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.timeout_connect").to_string(),
+                        Some(t!("settings.timeout_connect_desc", default = Timeouts::DEFAULT_CONNECT).to_string()),
+                        Input::new(&self.connect).small(),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.timeout_write").to_string(),
+                        Some(t!("settings.timeout_write_desc", default = Timeouts::DEFAULT_WRITE).to_string()),
+                        Input::new(&self.write).small(),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.timeout_read").to_string(),
+                        Some(t!("settings.timeout_read_desc", default = Timeouts::DEFAULT_READ).to_string()),
+                        Input::new(&self.read).small(),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.follow_redirects").to_string(),
+                        Some(t!("settings.follow_redirects_desc", count = MAX_REDIRECTS).to_string()),
+                        Switch::new("settings-redirects")
+                            .checked(prefs.sending.follow_redirects)
+                            .on_click(set_sending(|sending, on| sending.follow_redirects = on)),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.verify_certs").to_string(),
+                        Some(t!("settings.verify_certs_desc").to_string()),
+                        Switch::new("settings-certs")
+                            .checked(!prefs.sending.accept_invalid_certs)
+                            .on_click(set_sending(|sending, on| sending.accept_invalid_certs = !on)),
+                        cx,
+                    ),
+                ]
                 .into_iter()
+                .chain(self.proxy_rows(&prefs.sending.proxy, cx))
+                // C5: certificates are files, which a page reads none of.
+                .chain(match this_build::reads_files() {
+                    true => certificates::rows(&prefs.sending.certificates, cx),
+                    false => Vec::new(),
+                })
                 .collect(),
-            Section::Ai => self.ai.clone().map(|ai| ai.into_any_element()).into_iter().collect(),
+                None,
+            ),
+            Section::Window => (
+                vec![
+                    setting_row(
+                        t!("settings.maximized").to_string(),
+                        Some(t!("settings.maximized_desc").to_string()),
+                        Switch::new("settings-maximized")
+                            .checked(prefs.window.maximized)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_maximized(*checked, cx))),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.width").to_string(),
+                        Some(t!("settings.width_desc", min = WindowPrefs::MIN_WIDTH).to_string()),
+                        Input::new(&self.width).small(),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("settings.height").to_string(),
+                        Some(t!("settings.height_desc", min = WindowPrefs::MIN_HEIGHT).to_string()),
+                        Input::new(&self.height).small(),
+                        cx,
+                    ),
+                ],
+                None,
+            ),
+            Section::Server => (
+                self.server
+                    .clone()
+                    .map(|server| server.into_any_element())
+                    .into_iter()
+                    .collect(),
+                None,
+            ),
+            Section::Ai => (
+                self.ai.clone().map(|ai| ai.into_any_element()).into_iter().collect(),
+                None,
+            ),
             Section::Data => self.render_data(cx),
             Section::About => {
                 let mut rows = self.render_updates(cx);
                 rows.push(self.render_about(cx));
-                rows
+                (rows, None)
             }
         }
     }
 
     /// F15.3: where the data is, and what of the reader's own can be
     /// cleared. Each asks first, under its row.
-    fn render_data(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_data(&self, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<usize>) {
         let mut rows = vec![setting_row(
             t!("settings.data").to_string(),
             Some(this_build::data_location()),
@@ -1264,6 +1286,7 @@ impl SettingsView {
             NumberInput::new(&self.display_mib).small(),
             cx,
         ));
+        let mut confirm_ix = None;
         for (clearing, id, label, description, action) in [
             (
                 Clearing::History,
@@ -1296,13 +1319,22 @@ impl SettingsView {
                     .label(action.to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirming = Some(clearing);
+                        let span = if cx.reduce_motion() {
+                            Duration::ZERO
+                        } else {
+                            Duration::from_millis(320)
+                        };
+                        this.confirm_scroll_until = Some(cx.background_executor().now() + span);
                         cx.notify();
                     })),
                 cx,
             ));
-            rows.extend(self.render_confirm(clearing, cx));
+            if let Some(confirm) = self.render_confirm(clearing, cx) {
+                confirm_ix = Some(rows.len());
+                rows.push(confirm);
+            }
         }
-        rows
+        (rows, confirm_ix)
     }
 
     fn render_confirm(&self, clearing: Clearing, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1329,36 +1361,42 @@ impl SettingsView {
         let cancel = cx.entity().downgrade();
         let view = cancel.clone();
         Some(
-            inline_confirm(
-                title.to_string(),
-                description.to_string(),
-                None,
-                ok.to_string(),
-                move |_, cx| {
-                    let _ = cancel.update(cx, |this, cx| {
-                        this.confirming = None;
-                        cx.notify();
-                    });
-                },
-                move |window, cx| {
-                    let app = AppStore::global(cx).state().clone();
-                    app.update(cx, |app, cx| match clearing {
-                        Clearing::History => app.clear_history(cx),
-                        Clearing::Workspaces => app.clear_workspaces(cx),
-                        Clearing::Settings => app.reset_prefs(cx),
-                    });
-                    let _ = view.update(cx, |this, cx| {
-                        this.confirming = None;
-                        // Every field shows the default now.
-                        if clearing == Clearing::Settings {
-                            this.rebuild(window, cx);
-                        }
-                        cx.notify();
-                    });
-                },
-                cx,
-            )
-            .into_any_element(),
+            div()
+                .id(("settings-confirm", clearing as usize))
+                .w_full()
+                .pb_2()
+                .child(inline_confirm(
+                    title.to_string(),
+                    description.to_string(),
+                    None,
+                    ok.to_string(),
+                    move |_, cx| {
+                        let _ = cancel.update(cx, |this, cx| {
+                            this.confirming = None;
+                            this.confirm_scroll_until = None;
+                            cx.notify();
+                        });
+                    },
+                    move |window, cx| {
+                        let app = AppStore::global(cx).state().clone();
+                        app.update(cx, |app, cx| match clearing {
+                            Clearing::History => app.clear_history(cx),
+                            Clearing::Workspaces => app.clear_workspaces(cx),
+                            Clearing::Settings => app.reset_prefs(cx),
+                        });
+                        let _ = view.update(cx, |this, cx| {
+                            this.confirming = None;
+                            this.confirm_scroll_until = None;
+                            // Every field shows the default now.
+                            if clearing == Clearing::Settings {
+                                this.rebuild(window, cx);
+                            }
+                            cx.notify();
+                        });
+                    },
+                    cx,
+                ))
+                .into_any_element(),
         )
     }
 
@@ -1539,29 +1577,50 @@ impl Render for SettingsView {
         }
         let muted = cx.theme().muted_foreground;
         let header = v_flex()
+            .flex_none()
             .gap_1()
             .pt_5()
             .pb_4()
             .child(div().text_sm().font_bold().child(self.section.title()))
             .child(div().text_xs().text_color(muted).child(self.section.description()));
+        let (rows, confirm_ix) = self.render_rows(cx);
+        if let (Some(until), Some(ix)) = (self.confirm_scroll_until, confirm_ix) {
+            self.scroll.scroll_to_item(1 + ix);
+            if cx.background_executor().now() >= until {
+                self.confirm_scroll_until = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        let list = v_flex()
+            .id("settings-rows")
+            .size_full()
+            .px_6()
+            .overflow_y_scroll()
+            .lock_scroll_axis()
+            .track_scroll(&self.scroll)
+            .child(header)
+            .children(rows.into_iter().map(|row| div().w_full().flex_none().child(row)))
+            .child(div().h_4().flex_none());
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .child(gpui_kit::base::ScrollBounce::new(
+                "settings-rows-bounce",
+                &self.scroll,
+                list,
+            ))
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll)));
         let view = h_flex()
             .track_focus(&self.focus_handle)
             .size_full()
             .items_start()
             .child(self.render_nav(cx))
-            .child(
-                v_flex()
-                    .id("settings-rows")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .bg(cx.theme().background)
-                    .px_6()
-                    .pb_4()
-                    .child(header)
-                    .children(self.render_rows(cx))
-                    .overflow_y_scrollbar(),
-            );
+            .child(content);
         fixed_rem(self.rem, view)
     }
 }
@@ -1745,7 +1804,9 @@ mod tests {
         enter(cx, handle, &connect, "30");
         assert_eq!(prefs(cx).timeouts.connect, 30);
 
-        click(cx, handle, &["settings-data", "settings-reset", "inline-ok"]);
+        click(cx, handle, &["settings-data", "settings-reset"]);
+        cx.executor().advance_clock(Duration::from_millis(350));
+        click(cx, handle, &["inline-ok"]);
         assert_eq!(prefs(cx).theme, ThemeMode::System);
         assert_eq!(prefs(cx).motion, MotionPreference::System);
         assert!(prefs(cx).translucent_materials);
@@ -1851,8 +1912,81 @@ mod tests {
             editor_selector.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some("Fira Code".into()))));
         });
         cx.run_until_parked();
-        click(cx, handle, &["settings-data", "settings-reset", "inline-ok"]);
+        click(cx, handle, &["settings-data", "settings-reset"]);
+        cx.executor().advance_clock(Duration::from_millis(350));
+        click(cx, handle, &["inline-ok"]);
         assert_eq!(prefs(cx).text.ui_font, "");
         assert_eq!(prefs(cx).text.editor_font, "");
+    }
+
+    #[gpui_kit::test]
+    async fn confirming_data_clear_in_short_window_scrolls_confirm_into_view(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::init(
+                store.storage(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                Extras::default(),
+                cx,
+            );
+        });
+        let mut view = None;
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(760.), px(520.)), |window, cx| {
+                let settings = cx.new(|cx| SettingsView::new(None, window, cx));
+                view = Some(settings.clone());
+                Root::new(settings, window, cx)
+            })
+            .into();
+        let view = view.expect("settings built");
+
+        click(cx, handle, &["settings-data"]);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // Scroll to reveal the Clear button near the fold in a short window,
+            // just as a real user does on the Local data section.
+            let scroll = view.read(cx).scroll.clone();
+            let max = scroll.max_offset();
+            assert!(max.y > px(0.));
+            scroll.set_offset(point(px(0.), -max.y));
+            window.render_frame(cx);
+            window.click("settings-clear-history", cx);
+        })
+        .expect("clicked clear history");
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = view.read(cx).scroll.bounds();
+            let ok = window.find("inline-ok");
+            let cancel = window.find("inline-cancel");
+            assert!(ok.visible());
+            assert!(cancel.visible());
+            assert!(
+                ok.bounds().right() >= viewport.right() - px(64.),
+                "confirm card ok button {:?} should span to right edge of {:?}",
+                ok.bounds(),
+                viewport
+            );
+            assert!(
+                ok.bounds().bottom() <= viewport.bottom() + px(1.),
+                "ok button {:?} must stay inside viewport {:?}",
+                ok.bounds(),
+                viewport
+            );
+        })
+        .expect("confirm scrolled into view");
+
+        // Under reduced motion, confirmation still exposes its buttons immediately.
+        click(cx, handle, &["inline-cancel"]);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        click(cx, handle, &["settings-clear-history"]);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("inline-ok").visible());
+        })
+        .expect("reduced motion confirm visible");
     }
 }

@@ -344,27 +344,30 @@ impl VariablesEditor {
             let (view, keep) = (cx.entity().downgrade(), cx.entity().downgrade());
             let id = deleting.clone();
             Some(
-                inline_confirm(
-                    t!("variables.delete_environment_title", name = environment.name).to_string(),
-                    t!("variables.delete_environment_hint").to_string(),
-                    None,
-                    t!("common.delete").to_string(),
-                    move |_, cx| {
-                        let _ = keep.update(cx, |this, cx| {
-                            this.deleting = None;
-                            cx.notify();
-                        });
-                    },
-                    move |_, cx| {
-                        let id = id.clone();
-                        let _ = view.update(cx, |this, cx| {
-                            this.deleting = None;
-                            this.state.update(cx, |state, cx| state.delete_environment(id, cx));
-                        });
-                    },
-                    cx,
-                )
-                .into_any_element(),
+                div()
+                    .id(format!("env-delete-confirm-{id}"))
+                    .w_full()
+                    .child(inline_confirm(
+                        t!("variables.delete_environment_title", name = environment.name).to_string(),
+                        t!("variables.delete_environment_hint").to_string(),
+                        None,
+                        t!("common.delete").to_string(),
+                        move |_, cx| {
+                            let _ = keep.update(cx, |this, cx| {
+                                this.deleting = None;
+                                cx.notify();
+                            });
+                        },
+                        move |_, cx| {
+                            let id = id.clone();
+                            let _ = view.update(cx, |this, cx| {
+                                this.deleting = None;
+                                this.state.update(cx, |state, cx| state.delete_environment(id, cx));
+                            });
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
             )
         } else if let (Some(environment), true) = (&shown, editable) {
             let (rename, delete) = (environment.id.clone(), environment.id.clone());
