@@ -89,6 +89,15 @@ fn enforces_source_size_loop_recursion_buffer_and_console_limits() {
     ));
     assert_eq!(out_loop.error.map(|e| e.kind), Some(ScriptErrorKind::RuntimeLimit));
 
+    let out_regex_loop = run_phase_in_process(layers_input(
+        ScriptPhase::PreRequest,
+        vec![(ScriptScope::Project, r#"while (true) { /a/.test("a"); }"#)],
+    ));
+    assert_eq!(
+        out_regex_loop.error.map(|e| e.kind),
+        Some(ScriptErrorKind::RuntimeLimit)
+    );
+
     let out_rec = run_phase_in_process(layers_input(
         ScriptPhase::PreRequest,
         vec![(ScriptScope::Project, "function f(n){ return f(n+1); } f(0);")],
@@ -121,6 +130,12 @@ fn threaded_runner_aborts_catastrophic_regex_within_timeout() {
     );
     let out = futures::executor::block_on(runner.run_phase(input));
     assert_eq!(out.error.map(|e| e.kind), Some(ScriptErrorKind::Timeout));
+
+    let replace_out = run_phase_in_process(layers_input(
+        ScriptPhase::PreRequest,
+        vec![(ScriptScope::Project, "('a'.repeat(32) + '!').replace(/^(a+)+$/g, '')")],
+    ));
+    assert_eq!(replace_out.error.map(|e| e.kind), Some(ScriptErrorKind::Timeout));
 }
 
 #[test]
@@ -147,8 +162,22 @@ fn memory_bomb_string_doubling_and_typed_array_caps() {
         "new Uint8Array(1024).buffer.transfer(16 * 1024 * 1024);",
     ] {
         let out = run_phase_in_process(layers_input(ScriptPhase::PreRequest, vec![(ScriptScope::Project, src)]));
-        assert_eq!(out.error.map(|e| e.kind), Some(ScriptErrorKind::MemoryLimit), "{src}");
+        assert_eq!(
+            out.error.as_ref().map(|e| e.kind),
+            Some(ScriptErrorKind::MemoryLimit),
+            "{src}: {:?}",
+            out.error
+        );
     }
+
+    let thrown_null = run_phase_in_process(layers_input(
+        ScriptPhase::PreRequest,
+        vec![(ScriptScope::Project, "throw null;")],
+    ));
+    assert_eq!(
+        thrown_null.error.map(|e| e.kind),
+        Some(ScriptErrorKind::UncaughtException)
+    );
 }
 
 #[test]
@@ -184,6 +213,8 @@ fn gc_cycles_on_globals_and_builtins_free_runtime_cleanly() {
         globalThis.cycle = globalThis;
         CryptoJS.cycle = cycle;
         pm.variables.cycle = pm;
+        RegExp.prototype.cycle = cycle;
+        if (!/a/.test("abc")) throw new Error("re");
         const u = new URL("https://example.com/a?b=1");
         u.self = u;
         pm.variables.set("u", u.searchParams.get("b"));

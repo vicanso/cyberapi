@@ -9,11 +9,12 @@ use cyberapi_core::script::{
 };
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
-use rquickjs::{Context, Ctx, Error, FromJs, Runtime, String as JsString, Value};
+use rquickjs::function::{Opt, This};
+use rquickjs::{Context, Ctx, Error, FromJs, Function, Runtime, String as JsString, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -22,14 +23,24 @@ const MAX_STACK_BYTES: usize = 256 * 1024;
 // 800 ms keeps QuickJS inside the 1,000 ms host runner / worker watchdog so
 // hung regex loops abort cleanly inside the VM instead of abandoning threads.
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(800);
-// QuickJS polls ~58x/ms on empty loops (~480 ms at 28,000 polls) vs ~4-19x/ms
-// during backtracking regexes, so spin loops fail as `RuntimeLimit` while
-// catastrophic regexes hit `SCRIPT_TIMEOUT` (`Timeout`) across debug/release.
-const MAX_INTERRUPT_POLLS: u64 = 28_000;
+// QuickJS polls `interrupt_handler` every 10,000 bytecode jumps (`JS_INTERRUPT_COUNTER_INIT`).
+// 200 bytecode polls (~2M jumps, 20x the old 100k Boa loop budget) plus 1 poll per 50
+// `RegExp.prototype.exec` calls (~10k regex invocations) terminates spin loops in ~1-15 ms
+// (well inside `SCRIPT_TIMEOUT` even on slow `-O0` CI). Backtracking polls *inside*
+// `RegExp.prototype.exec` (`libregexp`) are excluded via `regexp_depth` so single
+// catastrophic regexes always run up to `SCRIPT_TIMEOUT` (`ScriptErrorKind::Timeout`).
+const MAX_BYTECODE_POLLS: u64 = 200;
+const REGEXP_CALLS_PER_POLL: u64 = 50;
+const OOM_PROBE: &str = match std::str::from_utf8(&[b' '; 64 * 1024]) {
+    Ok(s) => s,
+    Err(_) => "",
+};
 
 #[derive(Default)]
 pub(crate) struct InterruptState {
-    pub polls: AtomicU64,
+    pub bytecode_polls: AtomicU64,
+    pub regexp_calls: AtomicU64,
+    pub regexp_depth: AtomicU32,
     pub timed_out: AtomicBool,
     pub op_budget_exceeded: AtomicBool,
 }
@@ -197,14 +208,16 @@ fn new_sandbox_runtime(
     let interrupt_cb = Arc::clone(&interrupt);
     let started = Instant::now();
     rt.set_interrupt_handler(Some(Box::new(move || {
-        let polls = interrupt_cb.polls.fetch_add(1, Ordering::Relaxed) + 1;
         if started.elapsed() >= SCRIPT_TIMEOUT {
             interrupt_cb.timed_out.store(true, Ordering::Relaxed);
             return true;
         }
-        if polls >= MAX_INTERRUPT_POLLS {
-            interrupt_cb.op_budget_exceeded.store(true, Ordering::Relaxed);
-            return true;
+        if interrupt_cb.regexp_depth.load(Ordering::Relaxed) == 0 {
+            let polls = interrupt_cb.bytecode_polls.fetch_add(1, Ordering::Relaxed) + 1;
+            if polls >= MAX_BYTECODE_POLLS {
+                interrupt_cb.op_budget_exceeded.store(true, Ordering::Relaxed);
+                return true;
+            }
         }
         false
     })));
@@ -213,14 +226,59 @@ fn new_sandbox_runtime(
     Ok((rt, ctx, interrupt))
 }
 
+struct RegexpDepthGuard<'a>(&'a AtomicU32);
+
+impl Drop for RegexpDepthGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn install_regexp_guard<'js>(ctx: &Ctx<'js>, interrupt: &Arc<InterruptState>) -> rquickjs::Result<()> {
+    let interrupt_guard = Arc::clone(interrupt);
+    let guard_fn = Function::new(
+        ctx.clone(),
+        move |orig: Function<'js>, this_val: Value<'js>, input: Opt<Value<'js>>| {
+            let calls = interrupt_guard.regexp_calls.fetch_add(1, Ordering::Relaxed) + 1;
+            if calls.is_multiple_of(REGEXP_CALLS_PER_POLL) {
+                interrupt_guard.bytecode_polls.fetch_add(1, Ordering::Relaxed);
+            }
+            interrupt_guard.regexp_depth.fetch_add(1, Ordering::Relaxed);
+            let _guard = RegexpDepthGuard(&interrupt_guard.regexp_depth);
+            match input.0 {
+                Some(arg) => orig.call::<_, Value<'js>>((This(this_val), arg)),
+                None => orig.call::<_, Value<'js>>((This(this_val),)),
+            }
+        },
+    )?;
+    let installer: Function = ctx.eval(
+        r#"(function(guardCall) {
+            const origExec = RegExp.prototype.exec;
+            if (typeof origExec !== "function") return;
+            Object.defineProperty(RegExp.prototype, "exec", {
+                value: function exec(string) {
+                    return arguments.length === 0
+                        ? guardCall(origExec, this)
+                        : guardCall(origExec, this, string);
+                },
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            });
+        })"#,
+    )?;
+    installer.call::<_, ()>((guard_fn,))
+}
+
 fn install_sandbox<'js>(
     ctx: &Ctx<'js>,
     scope: &ScriptScope,
     shared_layers: &[ScriptLayer],
     state: &SharedState,
     shared_ref: &SharedExportsRef<'js>,
-    interrupt: &InterruptState,
+    interrupt: &Arc<InterruptState>,
 ) -> std::result::Result<(), Box<ScriptError>> {
+    install_regexp_guard(ctx, interrupt).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
     crate::web_globals::install(ctx, state).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
     crate::pm::install(ctx, state, shared_ref).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
     crate::bruno::install(ctx, state, shared_ref).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
@@ -400,6 +458,21 @@ pub(crate) fn classify_error<'js>(
     }
 
     let exc = ctx.catch();
+    // When the heap is within ~200 bytes of `MAX_MEMORY_BYTES`, QuickJS's
+    // `JS_ThrowOutOfMemory` fails to allocate `InternalError("out of memory")`
+    // itself and falls back to throwing `JS_NULL` (`JS_ThrowError2`). Probe a
+    // 64 KiB QuickJS string to distinguish OOM `JS_NULL` from `throw null;`.
+    if exc.is_null() && JsString::from_str(ctx.clone(), OOM_PROBE).is_err() {
+        let _ = ctx.catch();
+        return ScriptError {
+            kind: ScriptErrorKind::MemoryLimit,
+            scope: scope.clone(),
+            message: "out of memory".to_string(),
+            line: None,
+            column: None,
+            stack: None,
+        };
+    }
     let uncatchable = exc.is_uncatchable_error();
 
     if let Some(obj) = exc.as_object() {
