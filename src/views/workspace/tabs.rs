@@ -647,6 +647,7 @@ impl Render for TabsBar {
             .children(row)
             // Continues the bottom 1px boundary across unused trough width.
             .child(div().flex_1().h_full().border_b_1().border_color(border));
+        let (fade_left, fade_right) = crate::views::design::horizontal_edge_fades(&self.scroll, self.overflowing);
 
         h_flex()
             .flex_none()
@@ -663,7 +664,13 @@ impl Render for TabsBar {
                     .h_full()
                     .items_center()
                     .child(pills)
-                    .child(ScrollableMask::vertical_wheel(&self.scroll)),
+                    .child(ScrollableMask::vertical_wheel(&self.scroll))
+                    .when(fade_left, |strip| {
+                        strip.child(crate::views::design::edge_fade_mask(tab_bar_bg, true, px(20.)))
+                    })
+                    .when(fade_right, |strip| {
+                        strip.child(crate::views::design::edge_fade_mask(tab_bar_bg, false, px(20.)))
+                    }),
             )
             .when_some(all, |bar, all| {
                 bar.child(

@@ -130,6 +130,7 @@ impl Render for PinsBar {
             secondary_foreground,
             muted_foreground,
             radius,
+            title_bar,
         ) = {
             let theme = cx.theme();
             (
@@ -143,7 +144,13 @@ impl Render for PinsBar {
                 theme.secondary_foreground,
                 theme.muted_foreground,
                 theme.radius,
+                theme.title_bar,
             )
+        };
+        let fade_edge = if crate::views::design::translucent_active(cx) {
+            title_bar.opacity(0.96)
+        } else {
+            title_bar
         };
         let pin_count = pinned.len();
         let drop_gap = self.drop_target.as_ref().and_then(|(target_id, after)| {
@@ -341,6 +348,7 @@ impl Render for PinsBar {
                     })
             })
             .collect();
+        let (fade_left, fade_right) = crate::views::design::horizontal_edge_fades(&self.scroll, self.overflowing);
         let row = h_flex()
             .id("pins")
             .flex_1()
@@ -351,6 +359,19 @@ impl Render for PinsBar {
             .overflow_x_scroll()
             .track_scroll(&self.scroll)
             .children(tags);
+        let scroller = h_flex()
+            .relative()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .items_center()
+            .child(row)
+            .when(fade_left, |strip| {
+                strip.child(crate::views::design::edge_fade_mask(fade_edge, true, px(18.)))
+            })
+            .when(fade_right, |strip| {
+                strip.child(crate::views::design::edge_fade_mask(fade_edge, false, px(18.)))
+            });
         h_flex()
             .flex_1()
             .flex_basis(px(0.))
@@ -367,7 +388,7 @@ impl Render for PinsBar {
                             .text_color(muted_foreground),
                     )
             })
-            .child(row)
+            .child(scroller)
             .when_some(all, |bar, all| {
                 bar.child(crate::views::stop_titlebar_drag("pins-all-container", all))
             })

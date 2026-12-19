@@ -11,7 +11,8 @@ use gpui_kit::base::{ReduceMotionPreference, Spring, set_reduce_motion_preferenc
 use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme};
 use gpui_kit::{
-    App, BoxShadow, FontFeatures, Hsla, Pixels, SharedString, Window, WindowBackgroundAppearance, hsla, px, rems,
+    App, BoxShadow, Div, FontFeatures, Hsla, Pixels, ScrollHandle, SharedString, Styled as _, Window,
+    WindowBackgroundAppearance, div, hsla, linear_color_stop, linear_gradient, px, rems,
 };
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -266,6 +267,34 @@ pub(crate) fn drag_part_offsets(
     (before, after)
 }
 
+/// Computes `(fade_left, fade_right)` flags for a horizontal scroll container.
+pub(crate) fn horizontal_edge_fade_flags(offset_x: Pixels, max_x: Pixels, overflowing: bool) -> (bool, bool) {
+    let fade_left = offset_x < px(-0.5);
+    let fade_right = (overflowing || max_x > px(0.5)) && (max_x + offset_x > px(0.5));
+    (fade_left, fade_right)
+}
+
+/// Returns `(fade_left, fade_right)` by reading `scroll` offsets (recording
+/// dependency invalidation on scroll).
+pub(crate) fn horizontal_edge_fades(scroll: &ScrollHandle, overflowing: bool) -> (bool, bool) {
+    horizontal_edge_fade_flags(scroll.offset().x, scroll.max_offset().x, overflowing)
+}
+
+/// Non-interactive gradient mask softening clipped edges on horizontal scroll rows.
+pub(crate) fn edge_fade_mask(edge_color: Hsla, leading: bool, width: Pixels) -> Div {
+    let (from, to) = if leading {
+        (edge_color, edge_color.opacity(0.))
+    } else {
+        (edge_color.opacity(0.), edge_color)
+    };
+    let overlay = div().absolute().top_0().bottom_0().w(width).bg(linear_gradient(
+        90.,
+        linear_color_stop(from, 0.),
+        linear_color_stop(to, 1.),
+    ));
+    if leading { overlay.left_0() } else { overlay.right_0() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +310,13 @@ mod tests {
         assert_eq!(drag_part_targets(2, 3, Some(1)), (px(0.), px(0.)));
 
         assert_eq!(drag_part_targets(2, 3, Some(3)), (px(0.), px(10.)));
+    }
+
+    #[test]
+    fn horizontal_edge_fade_flags_cover_all_scroll_positions() {
+        assert_eq!(horizontal_edge_fade_flags(px(0.), px(0.), false), (false, false));
+        assert_eq!(horizontal_edge_fade_flags(px(0.), px(120.), true), (false, true));
+        assert_eq!(horizontal_edge_fade_flags(px(-60.), px(120.), true), (true, true));
+        assert_eq!(horizontal_edge_fade_flags(px(-120.), px(120.), true), (true, false));
     }
 }
