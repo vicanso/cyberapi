@@ -329,14 +329,28 @@ const PAGE_SCRIPT: &str = r##"(function () {
   var navToggle = document.getElementById('nav-toggle');
   var sidebar = document.querySelector('.sidebar');
   if (navToggle && sidebar) {
+    var closeNav = function () {
+      if (!sidebar.classList.contains('nav-open')) return;
+      sidebar.classList.remove('nav-open');
+      navToggle.setAttribute('aria-expanded', 'false');
+    };
     navToggle.addEventListener('click', function () {
       var open = sidebar.classList.toggle('nav-open');
       navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
     sidebar.addEventListener('click', function (event) {
       if (event.target.closest && event.target.closest('a.nav-item')) {
-        sidebar.classList.remove('nav-open');
-        navToggle.setAttribute('aria-expanded', 'false');
+        closeNav();
+      }
+    });
+    document.addEventListener('click', function (event) {
+      if (!sidebar.contains(event.target)) {
+        closeNav();
+      }
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        closeNav();
       }
     });
   }
@@ -518,7 +532,7 @@ fn render_scope(
 html {{ font-size: 14px; }}
 body {{
   margin: 0;
-  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "IBM Plex Sans", sans-serif;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
@@ -566,8 +580,12 @@ body {{
 }}
 .search::placeholder {{ color: var(--muted); }}
 .search:focus {{
-  outline: none;
   border-color: var(--muted);
+}}
+.search:focus-visible {{
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+  border-color: var(--fg);
 }}
 .nav-folder {{
   font-size: 12px;
@@ -585,8 +603,13 @@ body {{
   color: var(--fg);
   font-size: 13px;
   line-height: 1.35;
+  transition: background-color 0.14s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
 }}
 .nav-item:hover {{ background: var(--hover); color: var(--fg); }}
+.nav-item:active {{
+  background: var(--hover);
+  transform: scale(0.985);
+}}
 .nav-name {{
   min-width: 0;
   text-wrap: pretty;
@@ -911,11 +934,23 @@ tr.folded {{ display: none; }}
     }}
   }}
   .nav-toggle {{ display: inline-flex; align-items: center; }}
-  .sidebar:not(.nav-open) #doc-nav {{ display: none; }}
+  .sidebar #doc-nav {{
+    max-height: 0;
+    opacity: 0;
+    margin-top: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+    transition: max-height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, margin-top 0.2s ease, visibility 0s linear 0.2s;
+  }}
   .sidebar.nav-open #doc-nav {{
     max-height: 55vh;
+    opacity: 1;
     overflow-y: auto;
     margin-top: 8px;
+    visibility: visible;
+    pointer-events: auto;
+    transition: max-height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, margin-top 0.2s ease, visibility 0s linear 0s;
   }}
   .content {{
     padding: 16px;
@@ -930,10 +965,10 @@ tr.folded {{ display: none; }}
   .api-head {{ flex-wrap: wrap; }}
 }}
 @media (prefers-reduced-motion: reduce) {{
-  .nav-tools button, .copy, .show-fields, .tab-btn, .nav-toggle {{
+  .nav-tools button, .copy, .show-fields, .tab-btn, .nav-toggle, .nav-item, .sidebar #doc-nav, .sidebar.nav-open #doc-nav {{
     transition: none;
   }}
-  .nav-tools button:active, .copy:active, .show-fields:active, .tab-btn:active, .nav-toggle:active {{
+  .nav-tools button:active, .copy:active, .show-fields:active, .tab-btn:active, .nav-toggle:active, .nav-item:active {{
     transform: none;
   }}
 }}
@@ -2556,6 +2591,11 @@ mod tests {
         assert!(!html.contains("&nbsp;&nbsp;"));
         assert!(html.contains("@media (max-width: 860px)"));
         assert!(html.contains("id=\"nav-toggle\""));
+        assert!(html.contains("font-family: system-ui, -apple-system, BlinkMacSystemFont"));
+        assert!(html.contains(".search:focus-visible"));
+        assert!(html.contains(".nav-item:active"));
+        assert!(html.contains(".sidebar #doc-nav, .sidebar.nav-open #doc-nav"));
+        assert!(html.contains("sidebar.contains(event.target)"));
     }
 
     #[test]
