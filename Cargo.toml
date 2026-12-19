@@ -22,8 +22,9 @@ path = "src/main.rs"
 
 [workspace]
 members = ["crates/*", "cyberapi-bridge", "cyberapi-web"]
-# Patched copies of dependencies ([patch.crates-io] below), not ours to lint.
-exclude = ["patches/accesskit_macos"]
+# Patched copies of dependencies ([patch.crates-io] below), not ours to lint,
+# plus the standalone WASI script worker (`wasm32-wasip1`, `wasm-vm` feature).
+exclude = ["patches/accesskit_macos", "crates/cyberapi-script-worker"]
 # A bare `cargo build` builds the desktop binary only. `cyberapi-web` is built
 # from its own directory, where its `rust-toolchain.toml` selects the nightly
 # its wasm target needs.

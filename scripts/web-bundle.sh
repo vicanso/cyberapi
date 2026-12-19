@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# The browser bundle: the kit's icons copied beside the page, then the wasm
-# built by wasm-pack into cyberapi-web/www/wasm — the directory
-# `make web-serve` serves.
+# The browser bundle: the kit's icons copied beside the page, the main UI wasm
+# built by wasm-pack, and the lazy WASI QuickJS script worker built into
+# cyberapi-web/www/wasm — the directory `make web-serve` serves.
 #
 #   scripts/web-bundle.sh            the iteration build: `--profile web`, the
 #                                    name section kept for readable panics, no
 #                                    wasm-opt
 #   scripts/web-bundle.sh --release  the shipped form: `--profile web-release`
 #                                    (fat LTO, one codegen unit, stripped),
-#                                    then `wasm-opt -Oz`, and the module also
-#                                    gzipped, which the bridge sends to a
-#                                    browser that accepts gzip
+#                                    then `wasm-opt -Oz`, and both modules also
+#                                    gzipped and zstd-compressed, which the
+#                                    bridge sends to browsers that accept them
 #
-# wasm-pack runs from cyberapi-web/ so rustup reads the `rust-toolchain.toml`
-# there and selects the nightly the browser backend needs.
+# Both `cyberapi-web` and `cyberapi-script-worker` build under
+# `cyberapi-web/rust-toolchain.toml` so they share the pinned nightly toolchain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,6 +36,12 @@ fi
 if [ "$mode" = release ] && ! command -v wasm-opt >/dev/null 2>&1; then
   echo "wasm-opt is required for --release: brew install binaryen, or cargo install wasm-opt" >&2
   exit 1
+fi
+
+# On macOS, `huacnlee/cargo` + `rust-lld` needs `libLLVM.dylib` from the
+# active toolchain's `lib/` directory.
+if [ "$(uname -s)" = Darwin ] && [ -z "${DYLD_FALLBACK_LIBRARY_PATH:-}" ]; then
+  export DYLD_FALLBACK_LIBRARY_PATH="$(cd cyberapi-web && rustc --print sysroot)/lib"
 fi
 
 # The kit's icons are fetched by the page (`/assets/icons/<name>.svg`), not
@@ -87,6 +93,47 @@ if [ "$(uname -s)" = Darwin ] && [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
   export AR_wasm32_unknown_unknown="$llvm_ar"
 fi
 
+# WASI SDK used by `rquickjs-sys` when compiling QuickJS C sources to
+# `wasm32-wasip1`. Honor explicit `WASI_SDK` / `WASI_SDK_PATH` or `/opt/wasi-sdk`,
+# and otherwise cache under `~/.cache/wasi-sdk` (never inside the repo).
+WASI_SDK_VERSION="${WASI_SDK_VERSION:-35.0}"
+WASI_SDK_TAG="wasi-sdk-${WASI_SDK_VERSION%%.*}"
+if [ -z "${WASI_SDK:-}" ]; then
+  if [ -n "${WASI_SDK_PATH:-}" ]; then
+    export WASI_SDK="$WASI_SDK_PATH"
+  elif [ -x /opt/wasi-sdk/bin/clang ]; then
+    export WASI_SDK=/opt/wasi-sdk
+  else
+    export WASI_SDK="${HOME}/.cache/wasi-sdk/${WASI_SDK_VERSION}"
+  fi
+fi
+
+if [ ! -x "$WASI_SDK/bin/clang" ] || [ ! -x "$WASI_SDK/bin/ar" ] || [ ! -d "$WASI_SDK/share/wasi-sysroot" ]; then
+  case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64) wasi_suffix=arm64-macos ;;
+    Darwin/x86_64) wasi_suffix=x86_64-macos ;;
+    Linux/x86_64) wasi_suffix=x86_64-linux ;;
+    Linux/aarch64) wasi_suffix=arm64-linux ;;
+    *)
+      echo "unsupported host for automatic wasi-sdk download ($(uname -s)/$(uname -m)); set WASI_SDK manually" >&2
+      exit 1
+      ;;
+  esac
+  wasi_url="https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_TAG}/wasi-sdk-${WASI_SDK_VERSION}-${wasi_suffix}.tar.gz"
+  echo "downloading wasi-sdk ${WASI_SDK_VERSION} to ${WASI_SDK}..."
+  mkdir -p "$WASI_SDK"
+  tmp_tar=$(mktemp)
+  trap 'rm -f "$tmp_tar"' EXIT
+  curl -fsSL "$wasi_url" -o "$tmp_tar"
+  tar -xzf "$tmp_tar" -C "$WASI_SDK" --strip-components=1
+  rm -f "$tmp_tar"
+  trap - EXIT
+fi
+
+if ! (cd cyberapi-web && rustup target list --installed | grep -qx wasm32-wasip1); then
+  (cd cyberapi-web && rustup target add wasm32-wasip1)
+fi
+
 profile=web
 if [ "$mode" = release ]; then
   profile=web-release
@@ -98,9 +145,47 @@ fi
   wasm-pack build . --target web --profile "$profile" --no-opt --out-dir www/wasm --out-name cyberapi_web
 )
 
+# Build the standalone WASI QuickJS worker under the same pinned toolchain as
+# `cyberapi-web`, then copy it and `script_worker.js` into `www/wasm/`.
+worker_locked=()
+if [ -f crates/cyberapi-script-worker/Cargo.lock ]; then
+  worker_locked=(--locked)
+fi
+worker_wasm_built=$(
+  cd cyberapi-web && \
+    cargo build \
+      --manifest-path ../crates/cyberapi-script-worker/Cargo.toml \
+      --target wasm32-wasip1 \
+      --profile "$profile" \
+      "${worker_locked[@]}" \
+      --message-format=json-render-diagnostics \
+    | python3 -c '
+import json, sys
+path = ""
+for line in sys.stdin:
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    msg = json.loads(line)
+    if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "cyberapi_script_worker":
+        for f in msg.get("filenames", []):
+            if f.endswith(".wasm"):
+                path = f
+if not path:
+    sys.exit(1)
+print(path)
+'
+)
+
 wasm=cyberapi-web/www/wasm/cyberapi_web_bg.wasm
+worker_wasm=cyberapi-web/www/wasm/cyberapi_script_worker.wasm
+worker_js=cyberapi-web/www/wasm/script_worker.js
+cp "$worker_wasm_built" "$worker_wasm"
+cp cyberapi-web/script_worker.js "$worker_js"
+
 size() { wc -c < "$1" | tr -d ' '; }
 mib() { awk -v b="$1" 'BEGIN { printf "%.1f MiB", b / 1048576 }'; }
+kib() { awk -v b="$1" 'BEGIN { printf "%.1f KiB", b / 1024 }'; }
 
 if [ "$mode" = release ]; then
   before=$(size "$wasm")
@@ -122,16 +207,37 @@ if [ "$mode" = release ]; then
   )
   wasm-opt -Oz --strip-debug --strip-producers "${features[@]}" -o "$wasm.opt" "$wasm"
   mv "$wasm.opt" "$wasm"
-  echo "wasm-opt -Oz: $(mib "$before") -> $(mib "$(size "$wasm")")"
+  echo "wasm-opt -Oz (web): $(mib "$before") -> $(mib "$(size "$wasm")")"
   gzip -9 -k -f "$wasm"
-  echo "gzip: $(mib "$(size "$wasm.gz")")"
+  echo "gzip (web): $(mib "$(size "$wasm.gz")")"
   if command -v zstd >/dev/null 2>&1; then
     zstd -19 -k -f -q "$wasm"
-    echo "zstd: $(mib "$(size "$wasm.zst")")"
+    echo "zstd (web): $(mib "$(size "$wasm.zst")")"
+  fi
+
+  worker_before=$(size "$worker_wasm")
+  worker_features=(
+    --enable-bulk-memory
+    --enable-mutable-globals
+    --enable-sign-ext
+    --enable-nontrapping-float-to-int
+    --enable-multivalue
+    --enable-reference-types
+    --enable-simd
+  )
+  wasm-opt -Oz --strip-debug --strip-producers "${worker_features[@]}" -o "$worker_wasm.opt" "$worker_wasm"
+  mv "$worker_wasm.opt" "$worker_wasm"
+  echo "wasm-opt -Oz (worker): $(kib "$worker_before") -> $(kib "$(size "$worker_wasm")")"
+  gzip -9 -k -f "$worker_wasm"
+  echo "gzip (worker): $(kib "$(size "$worker_wasm.gz")")"
+  if command -v zstd >/dev/null 2>&1; then
+    zstd -19 -k -f -q "$worker_wasm"
+    echo "zstd (worker): $(kib "$(size "$worker_wasm.zst")")"
   fi
 else
   # A pre-compressed module left by a release build would be sent in place of this module.
-  rm -f "$wasm.gz" "$wasm.zst"
+  rm -f "$wasm.gz" "$wasm.zst" "$worker_wasm.gz" "$worker_wasm.zst" "$worker_js.gz" "$worker_js.zst"
 fi
 
 echo "wasm ($mode): $(mib "$(size "$wasm")")"
+echo "worker wasm ($mode): $(kib "$(size "$worker_wasm")")"

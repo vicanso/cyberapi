@@ -1,0 +1,43 @@
+[package]
+name = "cyberapi-script-worker"
+version = "0.8.0"
+edition = "2024"
+authors = ["Tree Xie <tree.xie@outlook.com>"]
+license = "Apache-2.0"
+description = "WASI QuickJS script worker module for CyberAPI's browser build."
+publish = false
+
+# Independent Cargo root (excluded from the main workspace so `wasm-vm` and
+# `rquickjs` C compilation never leak into `cyberapi-web`'s
+# `wasm32-unknown-unknown` dependency graph).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cyberapi-core = { path = "../cyberapi-core" }
+cyberapi-script = { path = "../cyberapi-script", features = ["wasm-vm"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = "none"
+
+[profile.web]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+opt-level = "s"
+strip = "none"
+
+[profile.web-release]
+inherits = "release"
+opt-level = "z"
+strip = "none"
+
+[lints.clippy]
+unwrap_used = "deny"

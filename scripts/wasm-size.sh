@@ -1,42 +1,67 @@
 #!/usr/bin/env bash
-# Enforces the shipped browser wasm size budget (PERF-17).
+# Enforces the shipped browser wasm size budgets (PERF-17 + lazy QuickJS worker).
 #
 # Usage: scripts/wasm-size.sh [wasm-dir]
 #
-# Checks the compressed `.wasm.zst` produced by `scripts/web-bundle.sh --release`
-# against `BUDGET_ZST_BYTES`. Run after `make web-release` or `scripts/web-dist.sh`.
+# Checks the compressed `.wasm.zst` bundles produced by
+# `scripts/web-bundle.sh --release` against `BUDGET_WEB_ZST_BYTES` and
+# `BUDGET_WORKER_ZST_BYTES`. Run after `make web-release` or `scripts/web-dist.sh`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Baseline (2026-12-06, v0.7.0 + #102): 7,841,059 bytes. Adjusted to 9.20 MiB
-# in A5 (`docs/scripts-design.md` §1.5) to accommodate `boa_engine` (+708 KiB),
-# B12/G7/R16a, A5 script bindings/UI, and headroom for A13/H3.
-BUDGET_ZST_BYTES=9646899
+# Main UI bundle (pure Rust without JS engine; moved QuickJS to lazy WASI Worker).
+# Measured baseline: 8,576,122 bytes (8.18 MiB); budget 8.60 MiB (~431 KiB headroom).
+BUDGET_WEB_ZST_BYTES=9017753     # 8.60 MiB
+# Lazy-loaded WASI QuickJS worker (`cyberapi_script_worker.wasm.zst`, includes
+# rquickjs + cyberapi-core + jsonschema). Measured baseline: 1,031,909 bytes (1007.72 KiB).
+BUDGET_WORKER_ZST_BYTES=1105920  # 1080 KiB (1.05 MiB)
 
 DIR=${1:-cyberapi-web/www/wasm}
-WASM="$DIR/cyberapi_web_bg.wasm"
-ZST="$DIR/cyberapi_web_bg.wasm.zst"
+WEB_WASM="$DIR/cyberapi_web_bg.wasm"
+WEB_ZST="$DIR/cyberapi_web_bg.wasm.zst"
+WORKER_WASM="$DIR/cyberapi_script_worker.wasm"
+WORKER_ZST="$DIR/cyberapi_script_worker.wasm.zst"
+WORKER_JS="$DIR/script_worker.js"
 
-if [ ! -f "$WASM" ] || [ ! -f "$ZST" ]; then
-  echo "missing release wasm artifacts in $DIR (expected cyberapi_web_bg.wasm and .wasm.zst; run scripts/web-bundle.sh --release with zstd installed)" >&2
-  exit 1
-fi
+for required in "$WEB_WASM" "$WEB_ZST" "$WORKER_WASM" "$WORKER_ZST" "$WORKER_JS"; do
+  if [ ! -f "$required" ]; then
+    echo "missing release wasm artifact $required (run scripts/web-bundle.sh --release with zstd installed)" >&2
+    exit 1
+  fi
+done
 
 size() { wc -c < "$1" | tr -d ' '; }
 mib() { awk -v b="$1" 'BEGIN { printf "%.2f MiB", b / 1048576 }'; }
+kib() { awk -v b="$1" 'BEGIN { printf "%.2f KiB", b / 1024 }'; }
 
-wasm_bytes=$(size "$WASM")
-zst_bytes=$(size "$ZST")
+web_wasm_bytes=$(size "$WEB_WASM")
+web_zst_bytes=$(size "$WEB_ZST")
+worker_wasm_bytes=$(size "$WORKER_WASM")
+worker_zst_bytes=$(size "$WORKER_ZST")
 
-echo "wasm:   $wasm_bytes bytes ($(mib "$wasm_bytes"))"
-echo "zstd:   $zst_bytes bytes ($(mib "$zst_bytes"))"
-echo "budget: $BUDGET_ZST_BYTES bytes ($(mib "$BUDGET_ZST_BYTES"))"
+echo "web wasm:       $web_wasm_bytes bytes ($(mib "$web_wasm_bytes"))"
+echo "web zstd:       $web_zst_bytes bytes ($(mib "$web_zst_bytes"))"
+echo "web budget:     $BUDGET_WEB_ZST_BYTES bytes ($(mib "$BUDGET_WEB_ZST_BYTES"))"
+echo "worker wasm:    $worker_wasm_bytes bytes ($(kib "$worker_wasm_bytes"))"
+echo "worker zstd:    $worker_zst_bytes bytes ($(kib "$worker_zst_bytes"))"
+echo "worker budget:  $BUDGET_WORKER_ZST_BYTES bytes ($(kib "$BUDGET_WORKER_ZST_BYTES"))"
 
-if [ "$zst_bytes" -gt "$BUDGET_ZST_BYTES" ]; then
-  over=$((zst_bytes - BUDGET_ZST_BYTES))
-  echo "error: cyberapi_web_bg.wasm.zst ($zst_bytes bytes) exceeds budget ($BUDGET_ZST_BYTES bytes) by $over bytes" >&2
+failed=0
+if [ "$web_zst_bytes" -gt "$BUDGET_WEB_ZST_BYTES" ]; then
+  over=$((web_zst_bytes - BUDGET_WEB_ZST_BYTES))
+  echo "error: cyberapi_web_bg.wasm.zst ($web_zst_bytes bytes) exceeds budget ($BUDGET_WEB_ZST_BYTES bytes) by $over bytes" >&2
+  failed=1
+fi
+if [ "$worker_zst_bytes" -gt "$BUDGET_WORKER_ZST_BYTES" ]; then
+  over=$((worker_zst_bytes - BUDGET_WORKER_ZST_BYTES))
+  echo "error: cyberapi_script_worker.wasm.zst ($worker_zst_bytes bytes) exceeds budget ($BUDGET_WORKER_ZST_BYTES bytes) by $over bytes" >&2
+  failed=1
+fi
+
+if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 
-headroom=$((BUDGET_ZST_BYTES - zst_bytes))
-echo "ok: within budget ($headroom bytes headroom)"
+web_headroom=$((BUDGET_WEB_ZST_BYTES - web_zst_bytes))
+worker_headroom=$((BUDGET_WORKER_ZST_BYTES - worker_zst_bytes))
+echo "ok: within budget (web headroom: $web_headroom bytes, worker headroom: $worker_headroom bytes)"

@@ -33,6 +33,11 @@ web-time = { workspace = true }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rquickjs = { workspace = true, features = ["loader"] }
 
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+web-sys = { version = "0.3.106", features = ["ErrorEvent", "MessageEvent", "Window", "Worker"] }
+
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 
