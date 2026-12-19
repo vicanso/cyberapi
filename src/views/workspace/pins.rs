@@ -147,7 +147,7 @@ impl Render for PinsBar {
                 })
                 .flex_none()
                 .max_w(px(200.))
-                .h(px(22.))
+                .h(rems(1.57))
                 .pl_2p5()
                 .pr_1()
                 .gap_0p5()

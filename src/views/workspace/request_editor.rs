@@ -2378,7 +2378,20 @@ impl RequestEditor {
             .px_2()
             .selected_index(tabs.iter().position(|t| *t == tab).unwrap_or(0))
             .children(labels.into_iter().map(|label| Tab::new().label(label)))
-            .suffix(div().flex_none().pl_1().child(presets))
+            .suffix(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .ml_1()
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(rems(0.85))
+                            .mr_1()
+                            .bg(crate::views::design::subtle_hairline(cx)),
+                    )
+                    .child(presets),
+            )
             .on_click(move |index, _, cx| {
                 if let Some(tab) = owned.get(*index) {
                     let _ = workspace.update(cx, |workspace, cx| workspace.set_tab(&api, *tab, cx));

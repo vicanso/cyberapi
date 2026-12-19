@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, div, px,
+    WeakEntity, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::rc::Rc;
@@ -417,7 +417,8 @@ impl PaletteView {
                 let path = (!found.path.is_empty() && found.path != found.name).then(|| found.path.clone());
                 (
                     div()
-                        .w(px(40.))
+                        .w(rems(2.85))
+                        .whitespace_nowrap()
                         .text_xs()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .text_color(method_color(found.method, cx))
@@ -482,7 +483,7 @@ impl PaletteView {
                 let wash = crate::views::design::active_wash(cx);
                 move |style| style.bg(wash)
             })
-            .child(div().w(px(40.)).flex_none().flex().justify_center().child(lead))
+            .child(div().w(rems(2.85)).flex_none().flex().justify_center().child(lead))
             .child(middle)
             .when(!note.is_empty(), |row| {
                 row.child(

@@ -44,7 +44,16 @@ use std::rc::Rc;
 
 /// How far each level of the tree is indented.
 const INDENT: f32 = 14.;
-const ROW_HEIGHT: f32 = 28.;
+
+/// Tree row height scaled from `theme.font_size` (`28px` at `14px`, `36px` at
+/// `18px`), shared by row rendering, `end_at`, and drag-drop hit testing.
+fn row_height_for_font(font_size: Pixels) -> f32 {
+    (f32::from(font_size) * 2.0).round().max(24.)
+}
+
+fn row_height(cx: &App) -> f32 {
+    row_height_for_font(cx.theme().font_size)
+}
 
 gpui_kit::actions!(tree, [Previous, Next, Close, Open, Toggle, Rename, Remove, Duplicate]);
 
@@ -365,7 +374,7 @@ impl TreePanel {
     }
 
     /// The target under the pointer, if dropping there moves `moving`. Rows
-    /// are all [`ROW_HEIGHT`] tall, so the row is the pointer's offset into
+    /// are all [`row_height`] tall, so the row is the pointer's offset into
     /// the scrolled list. A folder's middle half means into it; the edges,
     /// and an API's halves, mean beside.
     fn drop_target_at(
@@ -379,7 +388,7 @@ impl TreePanel {
             return None;
         }
         let scrolled = self.scroll.0.borrow().base_handle.offset().y;
-        let y = f32::from(position.y - bounds.origin.y - scrolled) / ROW_HEIGHT;
+        let y = f32::from(position.y - bounds.origin.y - scrolled) / row_height(cx);
         let target = match self.drawn.get(y.max(0.).floor() as usize) {
             None => DropTarget::End,
             Some(row) => {
@@ -667,7 +676,7 @@ impl TreePanel {
             .relative()
             // A uniform list lays each row out alone: the width is said.
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(px(row_height(cx)))
             .pl(px(8. + INDENT * row.depth as f32))
             .pr_2()
             .gap_1p5()
@@ -946,7 +955,7 @@ impl TreePanel {
                 let end = self.drop_target == Some(DropTarget::End);
                 let primary = cx.theme().primary;
                 // Below the last row, where it was a row of its own.
-                let end_at = px(count as f32 * ROW_HEIGHT) + self.scroll.0.borrow().base_handle.offset().y;
+                let end_at = px(count as f32 * row_height(cx)) + self.scroll.0.borrow().base_handle.offset().y;
                 let (state, editable) = (self.state.downgrade(), self.state.read(cx).editable());
                 // The list keeps its own handle (a drop is placed by its
                 // offset), so its scrollbar is laid over it rather than the
@@ -1691,5 +1700,18 @@ impl Render for TreePanel {
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_here(ItemKind::Folder, window, cx)))
             .child(self.render_header(cx))
             .child(self.render_body(focused, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_height_for_font;
+    use gpui_kit::px;
+
+    #[test]
+    fn row_height_scales_with_theme_font_size() {
+        assert_eq!(row_height_for_font(px(12.)), 24.);
+        assert_eq!(row_height_for_font(px(14.)), 28.);
+        assert_eq!(row_height_for_font(px(18.)), 36.);
     }
 }
