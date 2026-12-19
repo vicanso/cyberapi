@@ -487,15 +487,20 @@ impl DashboardView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let shortcut = Kbd::binding_for_action(&FocusSearch, Some(KEY_CONTEXT), window);
+        let translucent = crate::views::design::translucent_active(cx);
+        let toolbar_bg = crate::views::design::titlebar_bg(cx);
+        let hairline = crate::views::design::subtle_hairline(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
+        let bg = theme.background;
         h_flex()
             .px_6()
             .py_4()
             .gap_3()
             .items_center()
+            .bg(if translucent { toolbar_bg } else { bg })
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(hairline)
             .child(div().text_lg().font_semibold().child(t!("dashboard.title").to_string()))
             .child(
                 div()
@@ -1194,16 +1199,23 @@ impl Render for DashboardView {
                 .map(|group| group.collections.len())
                 .sum()
         });
+        let body_bg = crate::views::design::dashboard_surface(cx);
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.search.focus_handle(cx).focus(window, cx);
             }))
             .child(self.render_toolbar(sort, total, shown, window, cx))
-            .child(self.render_body(sort, window, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(body_bg)
+                    .child(self.render_body(sort, window, cx)),
+            )
     }
 }
 

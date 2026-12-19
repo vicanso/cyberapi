@@ -93,6 +93,35 @@ pub(crate) fn subtle_hairline(cx: &App) -> Hsla {
     theme.foreground.opacity(if theme.is_dark() { 0.09 } else { 0.08 })
 }
 
+/// Translucent-aware canvas fill for the dashboard project grid so native
+/// window vibrancy remains visible behind cards without double-blending.
+pub(crate) fn dashboard_surface(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if translucent_active(cx) {
+        theme.background.opacity(if theme.is_dark() { 0.64 } else { 0.72 })
+    } else {
+        theme.background
+    }
+}
+
+/// Elevated floating surface for right-side drawers, ensuring dark themes lift
+/// cleanly above `theme.background` even when `theme.popover == theme.background`.
+/// Kept opaque so underlying sharp workspace text never bleeds through without
+/// per-layer backdrop blur.
+pub(crate) fn drawer_surface(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let bg = theme.background;
+    if theme.is_dark() {
+        if (theme.popover.l - bg.l).abs() >= 0.03 {
+            theme.popover
+        } else {
+            bg.lighten(1.25)
+        }
+    } else {
+        theme.popover
+    }
+}
+
 /// Resting fill for dashboard project cards.
 pub(crate) fn card_surface(cx: &App) -> Hsla {
     let theme = cx.theme();

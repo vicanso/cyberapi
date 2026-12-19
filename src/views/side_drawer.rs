@@ -329,13 +329,9 @@ impl Render for AppleShellPlugin {
             travel * (1. - progress)
         };
 
-        let theme = cx.theme();
-        let dark = theme.is_dark();
-        let border = if dark {
-            gpui_kit::white().opacity(0.11)
-        } else {
-            theme.border
-        };
+        let foreground = cx.theme().foreground;
+        let border = design::overlay_border(cx);
+        let surface = design::drawer_surface(cx);
         let scrim = design::drawer_scrim(cx).opacity(progress);
         let closing = active.closing;
 
@@ -348,8 +344,8 @@ impl Render for AppleShellPlugin {
             .right(-offset_x)
             .bottom_0()
             .w(width)
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(surface)
+            .text_color(foreground)
             .border_l_1()
             .border_color(border)
             .shadow(design::drawer_shadow(progress.powi(3), cx))
