@@ -43,13 +43,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS aarch64, os: macos-latest }
-          - { name: macOS x86_64, os: macos-15-intel }
+          - { name: macOS aarch64, os: macos-latest, artifact: macos-aarch64 }
+          - { name: macOS x86_64, os: macos-latest, target: x86_64-apple-darwin, artifact: macos-x86_64 }
           # 22.04, not the newest: its glibc (2.35) is the oldest the
           # desktop GUI binary then asks for (cyberapi-cli uses glibc 2.28).
-          - { name: Linux x86_64, os: ubuntu-22.04 }
-          - { name: Linux aarch64, os: ubuntu-22.04-arm }
-          - { name: Windows x86_64, os: windows-latest }
+          - { name: Linux x86_64, os: ubuntu-22.04, artifact: ubuntu-22.04 }
+          - { name: Linux aarch64, os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm }
+          - { name: Windows x86_64, os: windows-latest, artifact: windows-latest }
     steps:
       - uses: actions/checkout@v7
       - name: commit
@@ -57,6 +57,19 @@ jobs:
         run: |
           echo "CYBERAPI_COMMIT=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           echo "CYBERAPI_BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M:%S UTC")" >> "$GITHUB_ENV"
+      - name: free disk space
+        if: runner.os == 'macOS'
+        run: |
+          df -h /
+          ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer.*||')
+          ACTIVE_XCODE=$(cd "$ACTIVE_XCODE" 2>/dev/null && pwd -P || echo "$ACTIVE_XCODE")
+          for xcode in /Applications/Xcode*.app; do
+            if [ -d "$xcode" ] && [ "$(cd "$xcode" && pwd -P)" != "$ACTIVE_XCODE" ]; then
+              sudo rm -rf "$xcode"
+            fi
+          done
+          sudo rm -rf /Users/runner/Library/Android /Library/Developer/CoreSimulator/Images
+          df -h /
       - name: system libraries
         if: runner.os == 'Linux'
         run: |
@@ -71,10 +84,16 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libssl-dev
       - name: toolchain
         shell: bash
-        run: rustup show active-toolchain || rustup toolchain install
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ -n "$TARGET" ]; then
+            rustup target add "$TARGET"
+          fi
       - uses: Swatinem/rust-cache@v2
         with:
-          key: package-${{ matrix.os }}
+          key: package-${{ matrix.artifact }}
       - name: cargo-bundle
         if: runner.os != 'Windows'
         # Pinned and locked: 0.12 reads [package.metadata.bundle]
@@ -108,6 +127,7 @@ jobs:
           # The C runtime linked in, so the Windows zip needs no Visual C++
           # redistributable on the machine it is unpacked on.
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+          CYBERAPI_TARGET: ${{ matrix.target || '' }}
           CYBERAPI_SIGN_IDENTITY: ${{ steps.certificate.outputs.imported == 'true' && secrets.MACOS_CERTIFICATE_NAME || '' }}
           CYBERAPI_NOTARY_APPLE_ID: ${{ secrets.AC_USERNAME }}
           CYBERAPI_NOTARY_PASSWORD: ${{ secrets.AC_PASSWORD }}
@@ -141,7 +161,7 @@ jobs:
           [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 1 ]
       - uses: actions/upload-artifact@v7
         with:
-          name: package-desktop-${{ matrix.os }}
+          name: package-desktop-${{ matrix.artifact }}
           path: |
             target/desktop-dist/*.dmg
             target/desktop-dist/*.deb

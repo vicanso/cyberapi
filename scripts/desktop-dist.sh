@@ -16,6 +16,9 @@
 # On Linux, setting CYBERAPI_LINUX_GLIBC228=1 builds cyberapi-cli inside an
 # AlmaLinux 8 (glibc 2.28) container via scripts/linux-glibc228-build.sh.
 #
+# Setting CYBERAPI_TARGET builds and names packages for that Rust target triple
+# instead of the host triple (e.g. x86_64-apple-darwin on Apple Silicon).
+#
 # On macOS the app is ad-hoc signed unless these name a Developer ID:
 #
 #   CYBERAPI_SIGN_IDENTITY   a codesign identity in the keychain, e.g.
@@ -30,13 +33,21 @@ cd "$(dirname "$0")/.."
 
 CARGO_VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 VERSION=${CYBERAPI_VERSION:-$CARGO_VERSION}
-TARGET=$(rustc -vV | sed -n 's/^host: //p')
+HOST_TARGET=$(rustc -vV | sed -n 's/^host: //p')
+TARGET=${CYBERAPI_TARGET:-$HOST_TARGET}
 NAME="cyberapi-${VERSION}-${TARGET}"
 CLI_NAME="cyberapi-cli-${VERSION}-${TARGET}"
 # CARGO_TARGET_DIR when set (CI sets it), else asked of cargo, never
 # assumed: `build.target-dir` may move it.
 TARGET_DIR="${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')}"
+CARGO_BUILD_ARGS=(--release)
+if [ -n "${CYBERAPI_TARGET:-}" ]; then
+  RELEASE_DIR="$TARGET_DIR/$CYBERAPI_TARGET/release"
+  CARGO_BUILD_ARGS+=(--target "$CYBERAPI_TARGET")
+else
+  RELEASE_DIR="$TARGET_DIR/release"
+fi
 OUT_DIR="$TARGET_DIR/desktop-dist"
 mkdir -p "$OUT_DIR"
 
@@ -60,17 +71,22 @@ case "$(uname -s)" in
   Darwin)
     # The .app (scripts/bundle.sh), then the disk image around it.
     scripts/bundle.sh
-    APP="$TARGET_DIR/release/bundle/osx/CyberAPI.app"
+    APP="$RELEASE_DIR/bundle/osx/CyberAPI.app"
     STAGE=$(mktemp -d)
     trap 'rm -rf "$STAGE"' EXIT
     cp -R "$APP" "$STAGE/"
     ln -s /Applications "$STAGE/Applications"
-    # macOS CI runners intermittently fail hdiutil create (e.g. Resource busy
-    # from Spotlight/diskimages); keep stderr visible and retry.
+    STAGE_MB=$(du -sm "$STAGE" | awk '{print $1 + 64}')
+    # macOS CI runners intermittently fail hdiutil create (ENOSPC inside the
+    # temporary volume or Resource busy from Spotlight/diskimages); force HFS+
+    # with headroom, clear stale mounts, keep stderr visible, and retry.
     for attempt in 1 2 3 4 5; do
-      if hdiutil create -volname "CyberAPI" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DIR/$NAME.dmg"; then
+      hdiutil detach "/Volumes/CyberAPI" -force >/dev/null 2>&1 || true
+      rm -f "$OUT_DIR/$NAME.dmg"
+      if hdiutil create -volname "CyberAPI" -srcfolder "$STAGE" -fs HFS+ -megabytes "$STAGE_MB" -ov -format UDZO "$OUT_DIR/$NAME.dmg"; then
         break
       fi
+      df -h / >&2 || true
       [ "$attempt" -eq 5 ] && { echo "hdiutil create kept failing" >&2; exit 1; }
       echo "hdiutil create attempt $attempt failed; retrying in 10s" >&2
       sleep 10
@@ -91,16 +107,16 @@ case "$(uname -s)" in
       done
     fi
     checksum "$NAME.dmg"
-    cargo build --release -p cyberapi-cli
+    cargo build "${CARGO_BUILD_ARGS[@]}" -p cyberapi-cli
     if [ -n "${CYBERAPI_SIGN_IDENTITY:-}" ]; then
-      codesign --force --options runtime --timestamp --sign "$CYBERAPI_SIGN_IDENTITY" "$TARGET_DIR/release/cyberapi-cli"
+      codesign --force --options runtime --timestamp --sign "$CYBERAPI_SIGN_IDENTITY" "$RELEASE_DIR/cyberapi-cli"
     else
-      codesign --force --sign - "$TARGET_DIR/release/cyberapi-cli"
+      codesign --force --sign - "$RELEASE_DIR/cyberapi-cli"
     fi
     CLI_STAGE="$OUT_DIR/$CLI_NAME"
     rm -rf "$CLI_STAGE"
     mkdir -p "$CLI_STAGE"
-    cp "$TARGET_DIR/release/cyberapi-cli" LICENSE "$CLI_STAGE/"
+    cp "$RELEASE_DIR/cyberapi-cli" LICENSE "$CLI_STAGE/"
     tar -czf "$OUT_DIR/$CLI_NAME.tar.gz" -C "$OUT_DIR" "$CLI_NAME"
     rm -rf "$CLI_STAGE"
     checksum "$CLI_NAME.tar.gz"

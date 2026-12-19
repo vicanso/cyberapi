@@ -4,9 +4,9 @@
 # (`cargo install --locked cargo-bundle@0.11.0`; 0.12 reads
 # [package.metadata.bundle] differently).
 #
-# Writes CyberAPI.app to <cargo target dir>/release/bundle/osx/ and prints
-# that path. Ad-hoc signed unless CYBERAPI_SIGN_IDENTITY names a Developer
-# ID, in which case the hardened runtime and Entitlements.plist are used.
+# Writes CyberAPI.app to <cargo target dir>/[<CYBERAPI_TARGET>/]release/bundle/osx/
+# and prints that path. Ad-hoc signed unless CYBERAPI_SIGN_IDENTITY names a
+# Developer ID, in which case the hardened runtime and Entitlements.plist are used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,11 +24,17 @@ fi
 # assumed: `build.target-dir` may move it.
 TARGET_DIR="${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')}"
-APP="$TARGET_DIR/release/bundle/osx/CyberAPI.app"
+BUNDLE_ARGS=(--release --format osx)
+if [ -n "${CYBERAPI_TARGET:-}" ]; then
+  APP="$TARGET_DIR/$CYBERAPI_TARGET/release/bundle/osx/CyberAPI.app"
+  BUNDLE_ARGS+=(--target "$CYBERAPI_TARGET")
+else
+  APP="$TARGET_DIR/release/bundle/osx/CyberAPI.app"
+fi
 
 # No `--bin`: with it cargo-bundle ignores [package.metadata.bundle].
 # `--format osx` builds only the .app and skips cargo-bundle's unused DMG.
-cargo bundle --release --format osx
+cargo bundle "${BUNDLE_ARGS[@]}"
 
 if [ -n "${CYBERAPI_SIGN_IDENTITY:-}" ]; then
   # The hardened runtime and a secure timestamp are what notarization
