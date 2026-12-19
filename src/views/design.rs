@@ -155,9 +155,11 @@ pub(crate) fn drawer_scrim(cx: &App) -> Hsla {
     hsla(0., 0., 0., if cx.theme().is_dark() { 0.24 } else { 0.16 })
 }
 
-/// Horizontal drop shadow separating right-side drawers from workspace content.
-pub(crate) fn drawer_shadow(cx: &App) -> Vec<BoxShadow> {
-    let alpha = if cx.theme().is_dark() { 0.42 } else { 0.14 };
+/// Horizontal drop shadow separating right-side drawers from workspace content,
+/// attenuated by `opacity` (pass `progress.powi(3)` on translucent frames so
+/// uncomposited shadows do not bleed through while fading).
+pub(crate) fn drawer_shadow(opacity: f32, cx: &App) -> Vec<BoxShadow> {
+    let alpha = (if cx.theme().is_dark() { 0.42 } else { 0.14 }) * opacity.clamp(0., 1.);
     vec![BoxShadow::new(px(-8.), px(0.), gpui_kit::black().opacity(alpha)).blur_radius(px(28.))]
 }
 
