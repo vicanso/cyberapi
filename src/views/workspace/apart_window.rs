@@ -410,15 +410,18 @@ impl Render for ApartView {
                 TitleBar::new().bg(titlebar_bg).border_color(hairline).child(
                     h_flex()
                         .flex_1()
+                        .flex_basis(px(0.))
+                        .min_w_0()
+                        .overflow_hidden()
                         .justify_center()
                         .items_center()
                         .gap_2()
                         .text_sm()
-                        .child(name)
-                        .child(crate::views::stop_titlebar_drag(
+                        .child(div().min_w_0().truncate().child(name))
+                        .child(div().flex_none().child(crate::views::stop_titlebar_drag(
                             "apart-env-container",
                             self.environment_switch(cx),
-                        )),
+                        ))),
                 ),
             )
             .child(

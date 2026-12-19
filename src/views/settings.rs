@@ -941,6 +941,7 @@ impl SettingsView {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let wash = crate::views::design::active_wash(cx);
         let selected_active = crate::views::design::active_selected_bg(cx);
+        let radius = cx.theme().radius;
         v_flex()
             .flex_none()
             .w(rems(11.))
@@ -954,6 +955,8 @@ impl SettingsView {
                 let selected = section == self.section;
                 let active_bg = if selected { selected_active } else { wash };
                 ListItem::new(section.id())
+                    .rounded(radius)
+                    .overflow_hidden()
                     .selected(selected)
                     .active(move |style| style.bg(active_bg))
                     .child(div().text_sm().child(section.title()))
@@ -1586,7 +1589,13 @@ impl Render for SettingsView {
             .gap_1()
             .pt_5()
             .pb_4()
-            .child(div().text_sm().font_bold().child(self.section.title()))
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .line_height(rems(1.3))
+                    .child(self.section.title()),
+            )
             .child(div().text_xs().text_color(muted).child(self.section.description()));
         let (rows, confirm_ix) = self.render_rows(cx);
         if let (Some(until), Some(ix)) = (self.confirm_scroll_until, confirm_ix) {
