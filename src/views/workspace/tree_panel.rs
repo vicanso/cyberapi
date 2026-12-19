@@ -1616,6 +1616,7 @@ fn item_menu(
         PopupMenuItem::new(t!("common.delete").to_string())
             .icon(Icons::Trash)
             .action(Box::new(Remove))
+            .danger()
             .on_click(move |_, window, cx| {
                 confirm_delete(&delete_state, delete_id.clone(), &delete_name, kind, window, cx)
             }),

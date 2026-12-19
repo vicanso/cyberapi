@@ -799,9 +799,11 @@ impl ResponsePanel {
                     }),
                 )
                 .item(
-                    PopupMenuItem::new(t!("response.clear_history").to_string()).on_click(move |_, _, cx| {
-                        let _ = clear.update(cx, |this, cx| this.api.update(cx, |api, cx| api.clear_history(cx)));
-                    }),
+                    PopupMenuItem::new(t!("response.clear_history").to_string())
+                        .danger()
+                        .on_click(move |_, _, cx| {
+                            let _ = clear.update(cx, |this, cx| this.api.update(cx, |api, cx| api.clear_history(cx)));
+                        }),
                 )
         };
         let status: AnyElement = match (sending, response) {

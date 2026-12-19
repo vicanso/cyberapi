@@ -2,10 +2,10 @@
 //! environment marked as production — once, or not again in this project
 //! until the app quits.
 
-use crate::views::name_dialog::ok_button;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
@@ -46,7 +46,16 @@ pub fn confirm_production(
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label(t!("common.cancel").to_string())))
-                    .child(ok_button("production-send", t!("production.send").to_string(), go)),
+                    .child(
+                        div().size_full().child(
+                            Button::new("production-send")
+                                .with_variant(ButtonVariant::Danger)
+                                .label(t!("production.send").to_string())
+                                .on_click(move |event, window, cx| {
+                                    let _ = go(event, window, cx);
+                                }),
+                        ),
+                    ),
             )
             // Enter does not send it: the reader is to mean it.
             .on_ok(|_, _, _| false)
@@ -76,13 +85,15 @@ impl Render for Asking {
                     .child(self.what.clone()),
             )
             .child(
-                Checkbox::new("production-stop")
-                    .checked(self.stop)
-                    .label(t!("production.stop_asking").to_string())
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.stop = *checked;
-                        cx.notify();
-                    })),
+                h_flex().self_start().items_center().child(
+                    Checkbox::new("production-stop")
+                        .checked(self.stop)
+                        .label(t!("production.stop_asking").to_string())
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.stop = *checked;
+                            cx.notify();
+                        })),
+                ),
             )
     }
 }
@@ -91,7 +102,6 @@ impl Render for Asking {
 mod tests {
     use super::*;
     use gpui_kit::component::Root;
-    use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext, size};
     use std::cell::Cell;
@@ -142,6 +152,12 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            let checkbox = window.find("production-stop");
+            assert!(
+                checkbox.bounds().size.width < px(465.),
+                "checkbox {:?} should hug its label instead of stretching across the 520px dialog",
+                checkbox.bounds()
+            );
             window.click("production-send", cx);
         })
         .expect("the window is open");

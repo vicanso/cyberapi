@@ -580,6 +580,7 @@ fn discard_item(menu: PopupMenu, workspace: WeakEntity<WorkspaceState>, cx: &App
     menu.separator().item(
         PopupMenuItem::new(t!("sync.discard").to_string())
             .icon(Icons::Undo2)
+            .danger()
             .on_click(move |_, window, cx| {
                 let Some(workspace) = workspace.upgrade() else { return };
                 window.open_alert_dialog(cx, move |alert, _, cx| {

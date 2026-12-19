@@ -1065,6 +1065,7 @@ fn card_menu(menu: PopupMenu, actions: &CardActions) -> PopupMenu {
             .item(
                 PopupMenuItem::new(t!("sync.discard").to_string())
                     .icon(Icons::Undo2)
+                    .danger()
                     .on_click(move |_, window, cx| {
                         let _ = discard_view.update(cx, |this, cx| this.confirm_discard(discarded.clone(), window, cx));
                     }),
@@ -1127,6 +1128,7 @@ fn card_menu(menu: PopupMenu, actions: &CardActions) -> PopupMenu {
         menu = menu.separator().item(
             PopupMenuItem::new(t!("common.delete").to_string())
                 .icon(Icons::Trash)
+                .danger()
                 .on_click(move |_, window, cx| {
                     let _ = delete_view.update(cx, |this, cx| this.confirm_delete(deleted.clone(), window, cx));
                 }),
