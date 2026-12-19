@@ -306,6 +306,7 @@ impl ApartView {
                     }
                 };
                 let follow_label = workspace_env_label.clone();
+                let follow_text = t!("environments.follow_workspace", name = follow_label.clone()).to_string();
                 let menu = menu
                     .item(
                         PopupMenuItem::element(move |_, cx| {
@@ -315,6 +316,7 @@ impl ApartView {
                                 cx,
                             )
                         })
+                        .accessibility_label(follow_text)
                         .checked(override_env.is_none())
                         .on_click(pick(None)),
                     )
@@ -335,9 +337,11 @@ impl ApartView {
                                 name += &t!("environments.production_mark");
                             }
                             let color = *color;
+                            let a11y_label = name.clone();
                             let checked = override_env.as_ref() == Some(&Some(environment.id.clone()));
                             menu.item(
                                 PopupMenuItem::element(move |_, cx| env_menu_row(name.clone(), color, cx))
+                                    .accessibility_label(a11y_label)
                                     .checked(checked)
                                     .on_click(pick(Some(Some(environment.id.clone())))),
                             )

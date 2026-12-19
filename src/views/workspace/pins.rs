@@ -426,6 +426,7 @@ impl PinsBar {
                     .fold(menu, |menu, (index, (id, method, name))| {
                         let (state, scroll) = (state.clone(), scroll.clone());
                         let checked = opened.as_ref() == Some(&id);
+                        let a11y_label = format!("{} {} {name}", index + 1, method.as_str());
                         let item = PopupMenuItem::element(move |_, cx| {
                             h_flex()
                                 .gap_1p5()
@@ -445,7 +446,8 @@ impl PinsBar {
                                         .child(method_label(method)),
                                 )
                                 .child(div().min_w_0().truncate().child(name.clone()))
-                        });
+                        })
+                        .accessibility_label(a11y_label);
                         menu.item(item.checked(checked).on_click(move |_, _, cx| {
                             scroll.scroll_to_item(index);
                             let _ = state.update(cx, |state, cx| state.open_pin(&id, cx));

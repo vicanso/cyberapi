@@ -98,6 +98,18 @@ impl HistoryRow {
         }
     }
 
+    /// Plain-text summary for assistive technologies when used inside `PopupMenuItem::element`.
+    pub(super) fn accessibility_label(&self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.status,
+            self.measures,
+            self.method.as_str(),
+            self.path,
+            self.when
+        )
+    }
+
     /// Two lines: the answer, then what it sent; `name` before the path,
     /// the API it was of, where that is not plain.
     pub(super) fn render(&self, name: Option<&str>, width: Option<f32>, cx: &App) -> impl IntoElement + use<> {
@@ -751,9 +763,11 @@ impl ResponsePanel {
             let menu = menu.label(t!("response.history_restores").to_string());
             let menu = entries.iter().fold(menu, |menu, row| {
                 let (this, id) = (this.clone(), row.id.clone());
+                let a11y_label = row.accessibility_label();
                 let row = row.clone();
                 menu.item(
                     PopupMenuItem::element(move |_, cx| row.render(None, Some(300.), cx))
+                        .accessibility_label(a11y_label)
                         .checked(shown_id.as_deref() == Some(id.as_str()))
                         .on_click(move |_, _, cx| {
                             let _ = this.update(cx, |this, cx| {

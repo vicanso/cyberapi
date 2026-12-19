@@ -1968,7 +1968,8 @@ impl RequestEditor {
                             .font_bold()
                             .text_color(method_color(method, cx))
                             .child(method.as_str())
-                    });
+                    })
+                    .accessibility_label(method.as_str());
                     menu.item(item.checked(method == current).on_click(move |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
                             this.api.update(cx, |api, cx| api.set_method(method, cx));
@@ -2005,6 +2006,11 @@ impl RequestEditor {
                     .fold(menu, |menu, (name, value)| {
                         let (this, chosen) = (this.clone(), name.clone());
                         let (label, address) = (name.clone(), value.clone());
+                        let a11y_label = if value.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{name} {value}")
+                        };
                         // The name, and the address it stands for in grey.
                         let item = PopupMenuItem::element(move |_, cx| {
                             h_flex()
@@ -2018,7 +2024,8 @@ impl RequestEditor {
                                         .text_color(cx.theme().muted_foreground)
                                         .child(address.clone()),
                                 )
-                        });
+                        })
+                        .accessibility_label(a11y_label);
                         menu.item(item.checked(env_now.as_ref() == Some(name)).on_click(move |_, _, cx| {
                             let chosen = chosen.clone();
                             let _ = this.update(cx, |this, cx| this.set_environment(Some(chosen), cx));

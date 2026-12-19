@@ -14,6 +14,7 @@ use cyberapi_core::model::VariableCategory;
 use cyberapi_core::prefs::{MonitorPlacement, fills_monitor};
 use cyberapi_core::prefs::{MotionPreference, TextPrefs, ThemeMode};
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::base::motion::{MotionStatus, Transition, TransitionState};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -73,6 +74,7 @@ enum Page {
 
 pub struct CyberApi {
     page: Page,
+    route_fade: Option<TransitionState<f32>>,
     /// The settings the window was last drawn with, to see what changed.
     theme: ThemeMode,
     text: TextPrefs,
@@ -147,6 +149,7 @@ impl CyberApi {
         let prefs = state.read(cx).prefs().clone();
         let root = Self {
             page,
+            route_fade: None,
             theme: prefs.theme,
             text: prefs.text,
             language: prefs.language,
@@ -340,9 +343,21 @@ impl CyberApi {
         };
         if !current {
             self.page = Self::page_for(route, window, cx);
+            self.begin_route_fade(window, cx);
             self.set_title(window, cx);
             cx.notify();
         }
+    }
+
+    fn begin_route_fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            self.route_fade = None;
+            return;
+        }
+        let policy = Transition::new(cx.theme().motion.duration_fast);
+        let fade = TransitionState::default();
+        let _ = fade.sample(0.0_f32, policy, window, cx);
+        self.route_fade = Some(fade);
     }
 
     /// F1.5: the project list is the app's name; a workspace names the
@@ -715,7 +730,16 @@ impl Render for CyberApi {
                 }
             });
         }
-        let _ = window;
+        let page_opacity = if let Some(fade) = &self.route_fade {
+            let policy = Transition::new(cx.theme().motion.duration_fast);
+            let sample = fade.sample(1.0_f32, policy, window, cx);
+            if !matches!(sample.status, MotionStatus::Delayed | MotionStatus::Running) {
+                self.route_fade = None;
+            }
+            sample.value.clamp(0., 1.)
+        } else {
+            1.0
+        };
         let page = match &self.page {
             Page::Dashboard(view) => view.clone().into_any_element(),
             Page::Workspace(view) => view.clone().into_any_element(),
@@ -777,6 +801,12 @@ impl Render for CyberApi {
                             ),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(page))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(page_opacity < 1.0, |this| this.opacity(page_opacity))
+                    .child(page),
+            )
     }
 }

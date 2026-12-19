@@ -118,8 +118,10 @@ impl ProjectTitle {
                                 name += &t!("environments.production_mark");
                             }
                             let color = *color;
+                            let a11y_label = name.clone();
                             menu.item(
                                 PopupMenuItem::element(move |_, cx| env_menu_row(name.clone(), color, cx))
+                                    .accessibility_label(a11y_label)
                                     .checked(current.as_ref() == Some(&environment.id))
                                     .on_click(pick(Some(environment.id.clone()))),
                             )

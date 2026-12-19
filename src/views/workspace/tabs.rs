@@ -190,6 +190,10 @@ impl TabsBar {
                                     path
                                 }
                             });
+                            let a11y_label = match &disambiguate {
+                                Some(folder) => format!("{} {name} ({folder})", method.as_str()),
+                                None => format!("{} {name}", method.as_str()),
+                            };
                             let item = PopupMenuItem::element(move |_, cx| {
                                 let muted = cx.theme().muted_foreground;
                                 h_flex()
@@ -216,7 +220,8 @@ impl TabsBar {
                                                 .child(folder),
                                         )
                                     })
-                            });
+                            })
+                            .accessibility_label(a11y_label);
                             menu.item(item.checked(checked).on_click(move |_, _, cx| {
                                 scroll.scroll_to_item(index);
                                 let _ = state.update(cx, |state, cx| state.select_tab(&id, cx));
