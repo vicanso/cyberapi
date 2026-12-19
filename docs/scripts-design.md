@@ -1,8 +1,8 @@
 # 前置 / 后置脚本设计规范（A5 & A5b）
 
-> 状态：待维护者审阅确认（`A5-spike` 原型实测已于 2026-12-06 完成；确认后进入第 3 批 `A5` 与 `A5b` 代码实现）。
+> 状态：已定案并实施（2026-12-06 完成 `A5-spike` 与初代 Boa 落地；2026-12-19 完成向 QuickJS `rquickjs 0.15.0` + 懒加载 `wasm32-wasip1` Web Worker 迁移）。
 >
-> 依据：[ADR 0002（脚本只做计算，引擎用 Boa）](./adr/0002-scripts-are-pure-computation.md)、[ADR 0003（脚本写的变量只进会话级运行时变量）](./adr/0003-script-variable-writes-go-to-runtime-layer.md)、[issue-plan.md](./issue-plan.md#a5-前置--后置脚本)、[CONTEXT.md](../CONTEXT.md)、[architecture-and-storage.md](../.agents/rules/architecture-and-storage.md) 与 [web-wasm-and-gates.md](../.agents/rules/web-wasm-and-gates.md)。
+> 依据：[ADR 0002（脚本只做计算，引擎用 QuickJS（rquickjs））](./adr/0002-scripts-are-pure-computation.md)、[ADR 0003（脚本写的变量只进会话级运行时变量）](./adr/0003-script-variable-writes-go-to-runtime-layer.md)、[issue-plan.md](./issue-plan.md#a5-前置--后置脚本)、[CONTEXT.md](../CONTEXT.md)、[architecture-and-storage.md](../.agents/rules/architecture-and-storage.md) 与 [web-wasm-and-gates.md](../.agents/rules/web-wasm-and-gates.md)。
 
 ## 术语对齐（依据 `CONTEXT.md`）
 
@@ -18,73 +18,37 @@
 
 ---
 
-## 1. `A5-spike`：Boa 原型验证实测结果与体积预算
+## 1. 引擎迁移：从 Boa 到 QuickJS（`rquickjs`）与双 Wasm 体积画像
 
-验证目标：`boa_engine = "0.22.0"`（`default-features = false, features = ["js"]`，不启用 `intl` 与 `temporal`）在主仓库 `nightly-2026-10-07` `wasm32-unknown-unknown` 与 macOS 原生 `--release` 下的体积、耗时、沙箱可控性及 `CryptoJS` 兼容度。
+### 1.1 初代 Boa 选型回顾与迁移原因
 
-### 1.1 第 1 项：网页版 `.wasm.zst` 真实体积增量
+2026-12-06 的 `A5-spike` 曾采用纯 Rust 的 `boa_engine = "0.22.0"`（`default-features = false, features = ["js"]`）单包编入 `cyberapi_web_bg.wasm`；随后的实测与正式落地暴露出两项硬伤：
 
-将原型（含 `ContextBuilder`、`HostHooks`、`FixedClock`、`RuntimeLimits` 与 `CryptoJS` 垫片）临时接入 `cyberapi-web`，使用 `scripts/web-bundle.sh --release`（`--profile web-release` + `wasm-opt -Oz --strip-debug --strip-producers` + `zstd -19`）实测：
+1. **沙箱边界不完整**：Boa 的 `RuntimeLimits` 与 `HostHooks::max_buffer_size` 仅按字节码/调用帧与 `ArrayBuffer` 计数，既**无法打断单条灾难性正则回溯**（`/^(a+)+$/` 在原生端阻塞 `283.91 ms`、wasm 端阻塞 `707.23 ms`），也**无法拦住普通 JS 字符串/对象堆分配**（`22` 次 `s = s + s` 倍增即可突破限制，28 次耗尽内存），只能靠外部线程或单包阻塞承受风险。
+2. **重复 ICU 表与主包膨胀**：`boa_engine 0.22.0` 强依赖 `icu_normalizer ~2.3.0`（与工作区 `icu_* 2.4.0` 并存两套数据表），使 `cyberapi_web_bg.wasm.zst` 净增 **`+725,178` bytes（`+708.18 KiB`）**，合入 `A5` 后达 `8,885,765` bytes，被迫将主包预算放宽到 `9,646,899` bytes（`9.20 MiB`）。
 
-| 指标 | PERF-17 基线（无 Boa） | 接入 Boa 0.22.0 + CryptoJS 后 | 增量 | 相对基线 |
-|---|---:|---:|---:|---:|
-| `cyberapi_web_bg.wasm`（`wasm-opt -Oz` 后） | `26,423,819` bytes（25.20 MiB） | `29,779,685` bytes（28.40 MiB） | `+3,355,866` bytes（+3.20 MiB） | `+12.70%` |
-| `cyberapi_web_bg.wasm.gz` | `10,612,633` bytes（10.12 MiB） | `~11.2 MiB` | — | — |
-| `cyberapi_web_bg.wasm.zst` | `7,841,059` bytes（7.48 MiB） | `8,566,237` bytes（8.17 MiB） | **`+725,178` bytes（+708.18 KiB）** | **`+9.25%`** |
+### 1.2 现行方案：QuickJS（`rquickjs 0.15.0`）+ 懒加载 WASI Web Worker 体积画像
 
-关键结论与预警：
+2026-12-19 迁移至 **`rquickjs = "0.15.0"`**（QuickJS-ng），并按目标平台拆分编译边界：
 
-- **可编译性**：`boa_engine 0.22.0`（`features = ["js"]`）与 `cyberapi-web` 的 `nightly-2026-10-07` 及 `gpui-fast-web` 锁定的依赖树**兼容，零构建冲突**。
-- **预算余量**：`PERF-17` 设定的预算为 `8,625,164` bytes（余量 `784,105` bytes）。仅引擎与 `CryptoJS` 垫片已消耗掉 **92.5%** 的余量，仅剩 **`58,927` bytes（约 57.5 KiB）** 空间。第 3 批正式实现 `A5`（`pm.*`/`bru.*` 完整桥接 + 界面编辑器 + console 面板）及后续 `A13`、`H3` 时，**极有可能超出当前 10% 预算上限**，届时需由维护者拍板调高 `scripts/wasm-size.sh` 预算（或考虑进一步裁剪特性 / 分离 Web Worker 独立包）。
-- **重复 ICU 依赖观察**：`boa_engine 0.22.0` 强依赖 `icu_normalizer ~2.3.0`（含 `icu_normalizer_data 2.3.0` 与 `icu_properties_data 2.3.0`），与工作区 `Cargo.lock` 中现有的 `icu_* 2.4.0` 会并存两套数据表。若第 3 批时升级 `boa_engine` 至支持 `icu 2.4` 的版本（或对齐 `icu`），有望省回部分体积。
+- **原生端（桌面、`cyberapi-cli`、`cyberapi-bridge --script-worker`）**：通过 `rquickjs`（预生成 Rust 绑定，关闭 `bindgen`，不依赖 `clang`/`libclang`）直接由 `cc` 编译 QuickJS C11 源码（macOS 统一对齐 `SDKROOT` 与 `MACOSX_DEPLOYMENT_TARGET=11.0`；Linux `almalinux:8` 容器由 GCC 8.5 + binutils 编译；Windows 兼容 `+crt-static` `/MT`）。
+- **网页主包（`cyberapi-web`，`wasm32-unknown-unknown` 不启用 `wasm-vm`）**：**零 C 代码、零 JS 引擎依赖**，彻底移除 `boa_engine` 及重复的 `icu_* 2.3` 数据表；只保留轻量的 `WasmScriptRunner` Worker 桥接。
+- **网页脚本 Worker（`crates/cyberapi-script-worker`，`wasm32-wasip1` 开启 `cyberapi-script/wasm-vm`）**：使用固定的 **`wasi-sdk 35.0`**（`WASI_SDK` / `WASI_SDK_PATH`，默认 `/opt/wasi-sdk` 或 `$HOME/.cache/wasi-sdk/35.0`）与 `cyberapi-web` 同一 `nightly-2026-10-07` 工具链编译为独立 `cyberapi_script_worker.wasm`，经 `opt-level = "z"` + `lto = true` + `wasm-opt -Oz` 裁剪并以 `script_worker.js` 在浏览器 Web Worker 中**按需懒加载**。
 
-### 1.2 第 2 项：105 行脚本执行耗时
+实测 release 体积（`scripts/web-bundle.sh --release` + `scripts/wasm-size.sh`，`2026-12-19`）：
 
-测试脚本包含 20 条数组元素的遍历聚合、字段校验、3 次 `pm.test` / `pm.expect` 断言、`pm.environment.get/set` 读写、以及规范化查询串 + `CryptoJS.SHA256` / `CryptoJS.HmacSHA256`（Hex 与 Base64 输出）+ `CryptoJS.MD5` 计算。各预热后连续新建 `Context` 并执行 200 次：
+| 产物 | `wasm-opt -Oz` 后原始字节 | `.wasm.zst` 压缩字节 | `scripts/wasm-size.sh` 预算 | 余量 | 加载时机 |
+|---|---:|---:|---:|---:|---|
+| `cyberapi_web_bg.wasm` / `.zst`（纯 Rust UI，无 JS 引擎） | `29,553,936` B（`28.18 MiB`） | **`8,576,122` B（`8.18 MiB`）** | **`9,017,753` B（`8.60 MiB`）** | `441,631` B | 首屏加载 |
+| `cyberapi_script_worker.wasm` / `.zst`（QuickJS + `cyberapi-core` + `jsonschema`） | `3,429,300` B（`3,348.93 KiB`） | **`1,031,909` B（`1,007.72 KiB`）** | **`1,105,920` B（`1,080.00 KiB`）** | `74,011` B | **仅在执行非空脚本或 `{{shared.*}}` 时懒加载** |
 
-| 运行环境 | 新建 `Context` + 注入全局环境（平均 / P95） | 编译并执行 105 行脚本（平均 / P95） | 单次总计（平均） |
-|---|---:|---:|---:|
-| macOS 原生 `--release` | `0.443 ms` / `0.825 ms` | `0.353 ms` / `0.372 ms` | `~0.80 ms` |
-| `wasm32-unknown-unknown`（Node v24） | `1.036 ms` / `2.625 ms` | `0.880 ms` / `1.064 ms` | `~1.92 ms` |
+### 1.3 `CryptoJS` 兼容层（零新增外部加密依赖）
 
-结论：每次发送新建一个干净的 `Context`（无跨请求状态泄漏）的开销在原生端不到 1 ms、在 wasm 端约 2 ms，完全满足实时请求发送、运行器、压测和批量场景。
-
-### 1.3 第 3 项：沙箱限制（时间、内存与逃逸面实测）
-
-针对 Boa `0.22.0` 内置限制机制做了 7 项边界实测：
-
-| 测试场景 | 实测结果 | 结论与风险 |
-|---|---|---|
-| `while (true) {}` | `Err(RuntimeLimitError::LoopIteration)` | **可拦** |
-| `'x'.repeat(10_000_000)` | `Err(RuntimeLimitError::LoopIteration)` | **可拦**（`String.prototype.repeat` 接入了循环计数） |
-| 无限递归 `f(n + 1)` | `Err(RuntimeLimitError::Recursion)` | **可拦** |
-| 跨帧循环放大（`loop_limit = 1000, recursion = 64` 时递归内各跑 900 次循环） | `Ok("54900")` | **存在绕过**：`RuntimeLimits::loop_iteration_limit` 按**单个调用帧**计数，未做全局累计（最坏可放大 `recursion_limit × loop_iteration_limit` 倍） |
-| `new ArrayBuffer(16 MiB)`（`HostHooks::max_buffer_size` 返回 `8 MiB`） | `Err(RangeError)`（`1 MiB` 返回 `Ok`） | **可拦 Buffer**（注：源码实际按**字节**而非文档注释的比特数比较） |
-| 字符串倍增（仅 22 次循环：`s = s + s`） | `Ok("33554432")`（单串占 32 MiB+） | **无法靠 `RuntimeLimits` 拦住**：普通 JS 字符串 / 对象 / 数组堆分配不受 `RuntimeLimits` 或 `max_buffer_size` 限制，28 次循环即可耗尽进程或 wasm 内存 |
-| 灾难性正则回溯 `/^(a+)+$/.test('a'.repeat(24) + '!')` | 阻塞并 `Ok("false")`，原生 `283.91 ms` / wasm `707.23 ms` | **无法靠 `RuntimeLimits` 拦住**：单条正则执行期间不触发 VM 字节码循环计数 |
-
-另外核实了 `boa_engine 0.22.0` 源码中的可选项：
-
-- `fuzz` feature 在 `Context::execute_one` 中对**每条字节码指令**扣减全局 `instructions_remaining`（`ContextBuilder::instructions_remaining(n)`），一旦归零即返回不可恢复的 `EngineError::NoInstructionsRemain`，能够从根本上堵住“跨帧循环放大”和 `try { while(true){} } catch {}`（但会引入 `arbitrary` dev/fuzz 传递依赖，需在正式设计阶段决定是否开启，或只给 `cyberapi-core` 按需开启）。
-- 但是，**无论是否开启 `fuzz`，Boa 在单个原生函数/正则调用内都不会被字节码计数器打断，也不统计普通 JS 字符串和对象堆字节数。**
-
-### 1.4 第 4 项：`CryptoJS` 兼容层验证
-
-采用 Rust `NativeFunction`（底层复用工作区已有的 `md-5`、`sha1`、`sha2`、`hmac`、`base64`，**不新增加密库依赖**）+ 轻量 JS `WordArray` / `enc` 包装，已通过标准测试向量验证：
+`CryptoJS` 通过 QuickJS 原生绑定复用工作区既有的 `md-5`、`sha1`、`sha2`、`hmac`、`base64`（不引入额外加密库）配合轻量 `WordArray` / `enc` 包装，全部通过标准测试向量：
 
 - `CryptoJS.HmacSHA256("message", "secret").toString(CryptoJS.enc.Hex)` → `8b5f48702995c1598c573db1e21866a9b825d4a794d169d7060a03605796360b`
 - `CryptoJS.HmacSHA256("message", "secret").toString(CryptoJS.enc.Base64)` → `i19IcCmVwVmMVz2x4hhmqbgl1KeU0WnXBgoDYFeWNgs=`
-- `CryptoJS.HmacSHA256("message", "secret").toString()`（默认 Hex）一致
-- `CryptoJS.HmacSHA256(CryptoJS.enc.Utf8.parse("message"), CryptoJS.enc.Utf8.parse("secret")).toString(CryptoJS.enc.Hex)` 一致
-- `CryptoJS.MD5`、`CryptoJS.SHA1`、`CryptoJS.SHA256`、`CryptoJS.SHA512`（及对应的 `Hmac*`）均按相同模式支持。
-
-### 1.5 网页版 `.wasm.zst` 体积演进与预算调整方案（`scripts/wasm-size.sh`）
-
-1. **基线变化**：`PERF-17` 设定 `BUDGET_ZST_BYTES=8625164`（`8.23 MiB`）时尚未合并第 1 批（`B12` 已使 `cyberapi_web_bg.wasm.zst` 升至 `7,971,433` bytes）和第 2 批（`A12`、`G7`、`R16a` 界面及逻辑）。在此之上接入 `boa_engine 0.22.0`（`+725,178` bytes）与 `A5` 完整桥接 / 编辑器 UI（预计 `+60–100 KiB`），release 包总大小将达到 **`~8.75–8.85 MiB`**。
-2. **正式定案规则**：
-   - 将 `boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }` 加入根 `Cargo.toml` 的 `[workspace.dependencies]`（加依赖前先检查是否存在与工作区 `icu_* 2.4.0` 对齐的 `boa_engine` 修订版；严禁全量运行 `cargo update`，确保不破坏 `gpui-fast-web` 锁定的 `unicode-properties =0.1.3`）。
-   - 将 `scripts/wasm-size.sh` 中的 `BUDGET_ZST_BYTES` 从 `8625164` 上调至 **`9646899`（`9.20 MiB`）**，并更新注释说明原因，同时为第 4 批（`A13` 共享脚本）与第 5 批（`H3` AI 动作）预留约 `350–450 KiB` 空间。
-   - **必须保持单包构建**：网页版不引入独立 Worker wasm 二进制，避免将两份 `cyberapi_web_bg.wasm` 打包进发布镜像与 `cyberapi-bridge` 内嵌静态资源。
+- `CryptoJS.MD5`、`CryptoJS.SHA1`、`CryptoJS.SHA256`、`CryptoJS.SHA512`、对应 `Hmac*` 及 `enc.{Hex, Base64, Base64url, Utf8, Latin1}` 均按同一模式支持。
 
 ---
 
@@ -93,9 +57,10 @@
 严格遵守 `.agents/rules/architecture-and-storage.md` 的五层单向依赖（`L0 Domain` → `L1 Infrastructure` → `L2 Services` → `L3 State` → `L4 View`）与文件复杂度门禁（新增模块目标 `<= 600` 行、单函数目标 `<= 80` 行、不向既有超大文件继续追加大块系统）。
 
 ```text
-L0  crates/cyberapi-core          纯模型、继承链、RuntimeValues、B12/M3/Postman/MCP/RunRecord 规则（无 Boa、无 IO、无时钟）
+L0  crates/cyberapi-core          纯模型、继承链、RuntimeValues、B12/M3/Postman/MCP/RunRecord 规则（无 QuickJS、无 IO、无时钟）
         ▲
-L1  crates/cyberapi-script        Boa 0.22.0 引擎、SandboxHooks、pm.*/bru.*/CryptoJS/Chai expect、ThreadedRunner / WasmRunner
+L1  crates/cyberapi-script        QuickJS (`rquickjs 0.15.0`) 沙箱、pm.*/bru.*/CryptoJS/Chai expect、ThreadedRunner / WasmRunner
+L1  crates/cyberapi-script-worker 独立 WASI (`wasm32-wasip1`) 模块，开启 `cyberapi-script/wasm-vm` + `cyberapi-web/script_worker.js`
 L1  crates/cyberapi-store*        PrefStore::{runtime_values, set_runtime_values} + Call::PrefsRuntimeValues / PrefsSetRuntimeValues
         ▲
 L2  crates/cyberapi-service       Sender.scripts 管线、run/load/mcp 统一编排、SendFailure::PreScript
@@ -106,7 +71,7 @@ L3  src/states/                   WorkspaceState / ApiState / RunState / LoadSta
 L4  src/views/workspace/          scripts_editor.rs（独立子模块）、console_panel.rs（独立子模块）、variables_dialog.rs（清空运行时层）
 ```
 
-### 2.1 L0：`crates/cyberapi-core`（零 `boa_engine`、零时钟、零随机数）
+### 2.1 L0：`crates/cyberapi-core`（零 JS 引擎、零时钟、零随机数）
 
 1. **新增模块 `crates/cyberapi-core/src/script.rs`**（同步在 `crates/cyberapi-core/src/lib.rs` 导出 `pub mod script;`）：
    - `MAX_SCRIPT_SOURCE_BYTES: usize = 64 * 1024`（单层脚本文本上限 64 KiB）
@@ -159,23 +124,24 @@ L4  src/views/workspace/          scripts_editor.rs（独立子模块）、conso
    - `crates/cyberapi-core/src/run.rs` 与 `crates/cyberapi-core/src/run_record.rs`：
      - `crates/cyberapi-core/src/run_record.rs:73` 已预留 `CheckKind::ScriptTest`；从 `ScriptTestResult` 转换为 `CheckRecord`（经 `sanitize_text` 打码并截断至 `1 KB`）及 `run::Case`（进入 CLI 与运行记录的 JUnit XML / HTML 导出，详见第 5 / 7 节）。
 
-### 2.2 L1：`crates/cyberapi-script`（新增工作区 Crate，原生与 `wasm32` 同源）
+### 2.2 L1：`crates/cyberapi-script` 与独立 WASI Worker `crates/cyberapi-script-worker`
 
-为避免把 `boa_engine` 编译开销和时钟/随机数能力带入纯逻辑 `L0 cyberapi-core`，新增工作区 crate `crates/cyberapi-script`，加入根 `Cargo.toml` 的 `[workspace.dependencies]`（`cyberapi-script = { path = "crates/cyberapi-script" }`），支持全端编译（原生 + `wasm32-unknown-unknown`）。
+为避免把 `rquickjs` C 编译开销和时钟/随机数能力带入纯逻辑 `L0 cyberapi-core`，同时保持浏览器主包（`wasm32-unknown-unknown`）零 C / 零 JS 引擎依赖：
 
-依赖清单全部复用工作区既有 crate + `boa_engine`：
-`cyberapi-core`, `boa_engine = { version = "0.22.0", default-features = false, features = ["js"] }`, `md-5`, `sha1`, `sha2`, `hmac`, `base64`, `url`, `percent-encoding`, `jsonschema`, `serde`, `serde_json`, `getrandom`, `web-time`, `futures`。
+- **`crates/cyberapi-script`**（工作区 Crate）：将 `rquickjs = "0.15.0"` 放在 `[target.'cfg(not(target_family = "wasm"))'.dependencies]`，并设置可选 feature `wasm-vm = ["dep:rquickjs"]`（供 `wasm32-wasip1` Worker 开启）。其余公共依赖复用工作区：`cyberapi-core`, `md-5`, `sha1`, `sha2`, `hmac`, `base64`, `url`, `percent-encoding`, `jsonschema`, `serde`, `serde_json`, `getrandom`, `web-time`, `futures`。
+- **`crates/cyberapi-script-worker`**（独立 Crate，列入根 `[workspace] exclude` 并自带 `Cargo.lock`）：依赖 `cyberapi-core`、`cyberapi-script`（`features = ["wasm-vm"]`）与 `serde_json`，以 `#![no_main]` `cdylib` 编译到 `wasm32-wasip1`，导出 `cyberapi_alloc`、`cyberapi_dealloc` 与 `cyberapi_run_phase`（经 `(out_ptr << 32) | out_len` 返回 `ScriptPhaseOutput` JSON）。
 
-内部文件拆分为职责单一的小模块（每个文件控制在 `600` 行以内）：
+`crates/cyberapi-script` 内部文件拆分为职责单一的小模块（每个文件控制在 `600` 行以内）：
 
-- `src/lib.rs`：导出 `ScriptFuture`、`ScriptRunner` trait、`run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput` 及跨端 `default_runner() -> Arc<dyn ScriptRunner>`。
-- `src/vm.rs`：`SandboxHooks`（实现 `boa_engine::context::HostHooks`）、`RuntimeLimits` 配置、逐层循环执行（**每层单独新建干净的 `Context`，互不污染局部 `let/const`/全局变量**，上一层对 `ScriptRequestDraft` 与 `RuntimeValues` 的修改立即传入下一层）、以及源码大小 / 异常堆栈提取 / 为第 4 批 `A13` 共享脚本预留的模块注入挂点。
-- `src/pm.rs`：注入 `pm.variables`、`pm.environment`、`pm.collectionVariables`、`pm.globals`、`pm.request`、`pm.cookies`、`pm.response`、`pm.info` 与 Bruno 兼容对象 `bru`、`req`、`res`。
-- `src/expect.rs`：实现 `pm.test` / `test`、`pm.expect` / `expect`（Chai BDD 断言链）及 `pm.response.to.have.*` / `pm.response.to.be.*`（其中 `jsonSchema` 通过 Rust `NativeFunction` 复用无网络 `jsonschema` crate）。
+- `src/lib.rs`：导出 `ScriptFuture`、`ScriptRunner` trait、条件编译（`not(wasm)` 或 `wasm-vm`）的 `run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput` 及跨端 `default_runner() -> Arc<dyn ScriptRunner>`。
+- `src/vm.rs`：`rquickjs::Runtime` / `Context` 初始化、精确 `64 MiB` 堆上限（`set_memory_limit`）、栈深上限（`set_max_stack_size`）、`set_interrupt_handler` 墙钟与操作步数中断、逐层循环执行（**每层单独新建干净的 `Context`，互不污染局部 `let/const`/全局变量**，上一层对 `ScriptRequestDraft` 与 `RuntimeValues` 的修改立即传入下一层）及异常行列/堆栈提取。
+- `src/state.rs` / `src/draft.rs` / `src/pm.rs` / `src/pm_request.rs` / `src/bruno.rs`：注入 `pm.*`（`variables`、`environment`、`collectionVariables`、`globals`、`request`、`cookies`、`response`、`info`）与 Bruno 兼容对象 `bru`、`req`、`res`。
+- `src/expect.rs` / `src/expect_chai.rs` / `src/expect_methods.rs` / `src/expect_response.rs`：实现 `pm.test` / `test`、`pm.expect` / `expect`（Chai BDD 断言链）及 `pm.response.to.have.*` / `pm.response.to.be.*`（其中 `jsonSchema` 通过 Rust 回调复用无网络 `jsonschema` crate）。
 - `src/crypto_js.rs`：实现 `CryptoJS`（`MD5`、`SHA1`、`SHA256`、`SHA512`、`HmacMD5`、`HmacSHA1`、`HmacSHA256`、`HmacSHA512`、`WordArray`、`enc.{Hex, Base64, Base64url, Utf8, Latin1}`）。
-- `src/web_globals.rs`：注入 `console.{log, info, warn, error, debug}`、`atob` / `btoa`、`URL` / `URLSearchParams`、`require('crypto-js')` 别名及禁用接口陷阱。
-- `src/runner_native.rs`（`#[cfg(not(target_family = "wasm"))]`）：`ThreadedScriptRunner`（桌面 / CLI 使用，详见第 4 节）。
-- `src/runner_wasm.rs`（`#[cfg(target_family = "wasm")]`）：`WasmScriptRunner`（浏览器页内运行，封装为 `Send` 的就绪 Future，确保 `!Send` 的 `boa_engine::Context` 从不跨越 `.await` 边界）。
+- `src/url_globals.rs` / `src/web_globals.rs`：注入 `console.{log, info, warn, error, debug}`、`atob` / `btoa`、`URL` / `URLSearchParams`、`require('crypto-js')` 别名及禁用接口陷阱。
+- `src/shared.rs`：A13 共享脚本 ES 模块 `Resolver` + `Loader`（受保护全局对象隔离、循环依赖检测与 `{{shared.fn(...)}}` 模板调用求值）。
+- `src/lazy.rs` / `src/runner_native.rs`（`#[cfg(all(not(target_family = "wasm"), not(feature = "wasm-vm")))]`）：`ThreadedScriptRunner`（桌面 / CLI 使用，详见第 4 节）。
+- `src/runner_wasm.rs`（`#[cfg(all(target_family = "wasm", not(feature = "wasm-vm")))]`）：`WasmScriptRunner`（主包 `wasm32-unknown-unknown` 使用，懒加载 `./wasm/script_worker.js` Web Worker，详见第 4 节）。
 
 ---
 
@@ -327,39 +293,46 @@ L4  src/views/workspace/          scripts_editor.rs（独立子模块）、conso
 
 ---
 
-## 4. 沙箱限制与四端硬隔离实现（`A5` + `A5b`）
+## 4. 沙箱限制与四端硬隔离实现（`A5` + `A5b` + QuickJS 迁移）
 
-根据 `A5-spike` §1.3 实测结论，Boa 的 `RuntimeLimits` 与 `HostHooks::max_buffer_size` **不能**单独拦住跨帧循环放大、JS 字符串倍增爆内存（22 次 `s = s + s`）或灾难性正则回溯。本设计采用**两级联防**：
+迁移到 QuickJS（`rquickjs 0.15.0`）后，VM 自身即具备硬堆上限与跨字节码/正则引擎的精确中断回调，再与分端进程/线程/Worker 隔离组成**两级硬边界**：
 
-### 4.1 第一级：VM 内置限额（所有 4 个运行端共用）
+### 4.1 第一级：QuickJS VM 内置硬限额（原生与 WASI Worker 共用）
 
-- **快速跳过**：当 `input.layers.is_empty()`（或全为空白注释前已检查无非空脚本）时，零开销直接返回原请求草稿，**不起线程、不起子进程、不初始化 Boa `Context`**。
+- **快速路径跳过（Zero-Cost Fast Path）**：当 `input.layers` 全部为空白且无 `template_calls` 时，直接在发送线程返回 `empty_output`，**不起 OS 线程、不起子进程、不加载或实例化浏览器 Web Worker 与 `.wasm` 模块**（Node E2E 实测耗时 `~0.07 ms`）。
 - **源码体积上限**：单层脚本字节数 `<= 64 KiB`（`MAX_SCRIPT_SOURCE_BYTES`），超出直接在执行前返回 `ScriptErrorKind::TooLarge`。
-- **VM 限制参数**：
-  - `RuntimeLimits::set_recursion_limit(64)`
-  - `RuntimeLimits::set_loop_iteration_limit(100_000)`
-  - `RuntimeLimits::set_stack_size_limit(1024)`
-  - `HostHooks::max_buffer_size() -> 8 * 1024 * 1024`（`8 MiB`）
-- **不启用 Boa `fuzz` feature**：避免在生产依赖引入 `arbitrary`。跨帧循环放大由第二级 `1,000 ms` 墙钟超时兜底硬杀。
-- **时钟与随机数位置**：`SandboxHooks::utc_now` 经 `web_time::SystemTime`、`Math.random` 经 `getrandom` 在 `L1 crates/cyberapi-script` 中实现，**严禁进入 `L0 cyberapi-core`**。
+- **精确 `64 MiB` 堆内存上限**：通过 `rt.set_memory_limit(64 * 1024 * 1024)` 直接限制 QuickJS 运行时总堆字节数，精确涵盖普通 JS 字符串拼接（如 `28` 次 `s = s + s` 内存炸弹）、数组/对象暴涨与字节码分配；超限后在 VM 内干净触发分配失败并返回 `ScriptErrorKind::MemoryLimit` / `RuntimeLimit`，**绝不 panic 或崩溃宿主机/Worker**。
+- **栈深与 `ArrayBuffer` 限额**：`rt.set_max_stack_size(...)` 阻止无限递归；`new ArrayBuffer(...)` 大小校验拦截超过 `8 MiB` 的缓冲区分配。
+- **中断处理器（`rt.set_interrupt_handler(...)`）**：在 QuickJS 字节码循环与 `libregexp` 正则回溯路径上同步轮询 **`1,000 ms` 墙钟截止时间与操作步数预算**——不仅能中断 `while (true) {}` 与跨帧循环放大，也能在 **`< 1 s` 内干净打断灾难性正则回溯（`/^(a+)+$/`）**，保证原生 OS 工作线程正常退出（`0` 泄漏/挂起线程），并在浏览器 Worker 内直接返回错误而无需丢弃状态。
+- **时钟与随机数位置**：`web_time::SystemTime` 与 `getrandom` 保留在 `L1 crates/cyberapi-script`（WASI 端映射到受控纯计算 `wasi_snapshot_preview1` 的 `clock_time_get` / `random_get`），**严禁进入 `L0 cyberapi-core`**。
 
-### 4.2 第二级：分端硬超时与内存上限
+### 4.2 第二级：分端硬超时、内存上限与零浏览器 IO 逃逸边界
 
-| 运行端 | 执行器 | 超时机制 | 内存边界 | 多租户风险与说明 |
+| 运行端 | 执行器 | 超时机制 | 内存边界 | 隔离与安全边界 |
 |---|---|---|---|---|
-| **桌面端 & `cyberapi-cli`** | `ThreadedScriptRunner` | 独立 OS 工作线程（`2 MiB` 栈）+ `futures::channel::oneshot` + **`1,000 ms` 墙钟超时**；挂起正则线程受并发上限 `4` 的信号量保护 | 第一级 `8 MiB` Buffer + 单线程瞬时超时中止 | 本机仅当前读者自己使用；独立线程保证正则回溯永不卡死 GPUI 主 UI 线程 |
-| **网页版（`wasm32`）** | `WasmScriptRunner` | 浏览器单包同步 `run_phase_in_process` + 第一级 VM 限额 | 浏览器 Tab 自身 Wasm 线性内存 | 脚本在读者自己的浏览器标签页执行，零多账号服务器风险；不拆第二份 Worker wasm 包以守住 `.wasm` 体积预算（未来若确有死正则需求，可再评估独立轻量脚本 Worker） |
-| **`cyberapi-bridge`（`A5b`：监控 + HTTP `/v1/mcp` `send_api`）** | `SubprocessScriptRunner` | **`cyberapi-bridge --script-worker` 短生命周期沙箱子进程**：`tokio::time::timeout(1_000 ms)` + `kill_on_drop(true)`（超时立即 `SIGKILL`） | **`CapAllocator<System>` `64 MiB` 硬堆内存上限** + stdin/stdout 单次荷载 `<= 4 MiB` | **高危多账号隔离面**；完整设计与不变量见 §4.3 |
-| **桌面本地 MCP（`H2`）** | `ThreadedScriptRunner` | 同桌面端（`1,000 ms` 工作线程） | 同桌面端 | 仅监听 `127.0.0.1` 回环且跑当前读者本地项目 |
+| **桌面端 & `cyberapi-cli`** | `ThreadedScriptRunner` | 独立 OS 工作线程（`2 MiB` 栈）+ `futures::channel::oneshot` + QuickJS `1,000 ms` `interrupt_handler`；信号量限制并发 `4` | QuickJS VM **`64 MiB` 精确堆上限** + `8 MiB` Buffer 上限 | 中断处理器确保死循环与正则回溯均按时返回，`0` 挂起线程，永不卡死 GPUI 主 UI 线程 |
+| **网页版（`wasm32-unknown-unknown` → `wasm32-wasip1` Worker）** | `WasmScriptRunner` + `script_worker.js` | QuickJS `interrupt_handler` + Worker 外层 **`1,000 ms` `worker.terminate()` 硬强杀**（清掉旧 Worker，下次重建） | QuickJS VM **`64 MiB` 精确堆上限** + `8 MiB` 线性内存/Buffer 上限 | **懒加载 + 零浏览器 IO 逃逸边界**（见 §4.3） |
+| **`cyberapi-bridge`（`A5b`：监控 + HTTP `/v1/mcp` `send_api`）** | `SubprocessScriptRunner` | **`cyberapi-bridge --script-worker` 短生命周期沙箱子进程**：`tokio::time::timeout(1_000 ms)` + `kill_on_drop(true)`（`SIGKILL`） | **`CapAllocator<System>` `64 MiB` 进程硬堆上限** + QuickJS `64 MiB` VM 上限 + stdin/stdout `<= 4 MiB` | **多账号隔离面**；完整设计与不变量见 §4.4 |
+| **桌面本地 MCP（`H2`）** | `ThreadedScriptRunner` | 同桌面端（`1,000 ms` 工作线程 + `interrupt_handler`） | 同桌面端（`64 MiB` VM 堆上限） | 仅监听 `127.0.0.1` 回环且跑当前读者本地项目 |
 
-### 4.3 `cyberapi-bridge --script-worker` 与 `CapAllocator` 硬隔离细节（`A5b`）
+### 4.3 网页端懒加载 WASI Web Worker 与零浏览器 IO 逃逸边界
+
+1. **按需懒加载与相对路径兼容性**：
+   - `WasmScriptRunner`（`crates/cyberapi-script/src/runner_wasm.rs`）在首次遇到非空脚本或 `template_calls` 时，以相对 URL `new Worker("./wasm/script_worker.js")`（兼容 `--base-path /sub/` 子路径部署）启动单一共享 Worker 并通过消息队列按 `{ id, input }` / `{ id, output }` 串行调度。
+   - 若单次调用触发 `1,000 ms` 外层超时，`runner_wasm.rs` 立即执行 `worker.terminate()`、清空缓存句柄并返回 `ScriptErrorKind::Timeout`；下次有脚本执行时自动拉起全新 Worker（若偶发 Wasm trap，`script_worker.js` 也会从已编译的 `WebAssembly.Module` 重新实例化）。
+2. **零浏览器 IO 逃逸边界（`cyberapi-web/script_worker.js`）**：
+   - **启动期不可逆封锁宿主全局接口**：Worker 启动时先捕获本地绑定的 `fetch` 引用，**仅用于拉取同源 `./cyberapi_script_worker.wasm` 一次**（编译缓存为 `WebAssembly.Module`）；在编译/执行任何脚本之前，立即通过 `Object.defineProperty(self, name, { value: undefined, writable: false, configurable: false })` 不可逆地封死 `fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`、`importScripts`、`BroadcastChannel`、`caches` 与 `indexedDB`。
+   - **禁用动态代码求值**：`script_worker.js` 与 WASI 导入层绝不使用 `eval` 或 `new Function`。
+   - **最小纯计算 `wasi_snapshot_preview1` 导入**：仅向 `cyberapi_script_worker.wasm` 提供 `clock_time_get`、`random_get`、`environ_sizes_get`、`environ_get`、`args_sizes_get`、`args_get`、`fd_write`（仅捕获 stdout/stderr 诊断）、`fd_close`、`fd_seek`、`fd_fdstat_get` 与 `proc_exit`——**不实现任何文件系统目录遍历、文件打开/写入或网络套接字 WASI 调用**（其余均返回 `ENOSYS`）。
+
+### 4.4 `cyberapi-bridge --script-worker` 与 `CapAllocator` 硬隔离细节（`A5b`）
 
 1. **自举入口**：在 `cyberapi-bridge/src/main.rs` 的 `main()` 最顶部（初始化 Tokio 运行时、解析数据库与主服务参数之前）检查 `std::env::args().nth(1).as_deref() == Some("--script-worker")`。命中则：
    - 将全局计数分配器上限切换为 **`64 * 1024 * 1024`（`64 MiB`）**；
    - 同步从 `stdin` 读取受限长度（`<= 4 MiB`）的 `ScriptPhaseInput` JSON；
-   - 调用 `cyberapi_script::run_phase_in_process(input)`；
+   - 调用 `cyberapi_script::run_phase_in_process(input)`（内部 QuickJS 同样带有 `64 MiB` 堆限额与 `1,000 ms` 中断处理器）；
    - 将 `ScriptPhaseOutput` JSON 写回 `stdout` 并立刻 `exit(0)`（子进程天然销毁全部 VM / 堆，**绝对没有跨租户或跨运行的状态残留**）。
-2. **跨平台硬堆限制 `CapAllocator<System>`**（解决 `A5-spike` §1.3 提到的 Linux `distroless` / macOS / Windows 上 `RLIMIT_AS` 不可靠问题）：
+2. **跨平台硬堆限制 `CapAllocator<System>`**（解决 Linux `distroless` / macOS / Windows 上 `RLIMIT_AS` 不可靠的问题）：
    - 仅定义在 `cyberapi-bridge` 二进制（或仅供 `cyberapi-bridge` 使用的小模块）：内部维护 `ALLOCATED: AtomicUsize` 与 `LIMIT: AtomicUsize`（默认值 `usize::MAX`，因此常规主 server 进程几乎零开销，只多一次 Relaxed 原子加减，绝不阻塞、绝不限制主 server）；
    - 当 `--script-worker` 激活后，先把 `LIMIT` 设为 `64 MiB`（`alloc`/`realloc` 超限直接返回 `null_mut()`）；配合 `set_oom_hook` 或子进程异常退出码：一旦恶意脚本写出 `28` 次 `s = s + s` 字符串倍增，子进程在 `64 MiB` 处**立即中止且只杀掉该子进程本身**，父进程 `SubprocessScriptRunner` 将其转换为干净的 `ScriptErrorKind::MemoryLimit` 返回给调用方。
 3. **子进程环境与并发受控**：
@@ -484,7 +457,7 @@ L4  src/views/workspace/          scripts_editor.rs（独立子模块）、conso
 flowchart TD
     S0["1. 组装层级链: 项目 -> 外层目录 -> 内层目录 -> 接口"] --> S1["2. 克隆为 ScriptRequestDraft 与 RuntimeValues 工作副本"]
     S1 --> S2{"有前置脚本?"}
-    S2 -->|有| S3["3. 逐层执行前置脚本（每层全新 Boa Context）"]
+    S2 -->|有| S3["3. 逐层执行前置脚本（每层全新 QuickJS Context）"]
     S2 -->|无| S4
     S3 -->|抛错 / 超限 / 超时| E1["中止发送: 返回 SendFailure::PreScript（回滚 RuntimeValues, 保留已输出日志并打码, 不入历史）"]
     S3 -->|成功| S4["4. 应用请求草稿修改与 RuntimeValues -> 模板求值 -> R19 Cookie -> Auth 签名"]
@@ -526,23 +499,23 @@ flowchart TD
    - 新建 **`src/views/workspace/console_panel.rs`**：按时间顺序展示 `ScriptLogEntry`（含级别色标 `LOG` / `INFO` / `WARN` / `ERROR` / `DEBUG`、来源层级标签如 `项目` / `目录 Auth` / `接口`、相对耗时 `+4ms` 及已打码日志内容），支持按级别过滤（全部 / 警告+错误）、复制全部、清空当前显示。
    - **断言结果聚合**：响应面板现有的断言列表与 `A12` 运行记录统一展示 `Assertion`（`CheckKind::Assertion`）与 `ScriptTestResult`（`CheckKind::ScriptTest`），通过/失败统计合并计算。
 
-### 7.3 实施阶段强制验证门禁（供第 3 批编码 Agent 逐项验收）
+### 7.3 实施与迁移验证门禁
 
-第 3 批 `A5` 与 `A5b` 编码完成提交前，必须全部通过：
-
-1. 静态与全量单测：`cargo fmt --check`、`make lint`、`cargo test --all`（含 `crates/cyberapi-script` 全套 JS API、沙箱绕过攻击向量、Chai 断言、CryptoJS 测试向量，以及 `M3` / `B12` / `G8` / `Postman` 导出单测）。
-2. 数据库与一致性：`crates/cyberapi-store` 一致性测试（含 `MemoryStore` 临时改坏验证并还原核对）、`make db-up && make test-sql && make db-down`（覆盖 `SqlStore` 新增 `runtime_values` 与 `cyberapi-bridge` `--script-worker` 超时 / 64 MiB 堆溢 / 环境变量隔离 / 监控 & MCP 集成测试）。
-3. 浏览器 Wasm 端验证（不得与 `make lint` 并行）：`make check-web`、`make web-release` 与 `./scripts/wasm-size.sh`（核实实际 `.wasm.zst` 处于调整后的预算 `9,646,899` bytes 以内）。
-4. 双语与 UI 实测：补齐 `locales/zh-CN.toml` 与 `locales/en.toml`、双语用户文档（`docs/FEATURES*.md`、`docs/CHECKS*.md`、`docs/IMPORT*.md`、`docs/DEPLOY*.md`），并按 `.agents/rules/ui-inspection.md` 在 `/tmp` 隔离环境下拉起桌面版与网页版实拍 Retina 双主题中英文截图（覆盖脚本编辑器、继承条、前置报错态、Console 面板、变量弹窗运行时变量管理与窄窗表现）。
+1. 静态与全量单测：`cargo fmt --check`、`make lint`、`cargo test --all`（含 `crates/cyberapi-script` 全套 QuickJS JS API、内存炸弹 / 灾难性正则中断、Chai 断言、CryptoJS、A13 共享脚本，以及 `M3` / `B12` / `G8` / `Postman` 导出单测）。
+2. 数据库与一致性：`crates/cyberapi-store` 一致性测试、`make db-up && make test-sql`（覆盖 `SqlStore` `runtime_values` 与 `cyberapi-bridge` `--script-worker` 超时 / 64 MiB 堆溢 / 环境变量隔离 / 监控 & MCP 集成测试）。
+3. 浏览器 Wasm 端与工作流验证（不得与 `make lint` 并行）：
+   - `make check-web`（`wasm32-unknown-unknown` 纯 Rust 主包检查）与 `cyberapi-script-worker` 的 `wasm32-wasip1 --locked` clippy/check（使用 `WASI_SDK_VERSION=35.0`）；
+   - `scripts/web-bundle.sh --release` 与 `./scripts/wasm-size.sh`（核实 `cyberapi_web_bg.wasm.zst <= 9,017,753` B 且 `cyberapi_script_worker.wasm.zst <= 1,105,920` B）；
+   - `node scripts/test-script-worker.mjs`（验证 0 ms 快速路径、Worker 全局网络/存储封锁、`pm.*`/`CryptoJS`/`expect`/`jsonSchema`/`shared`、64 MiB 内存炸弹恢复及 1,000 ms 正则超时 `worker.terminate()` 后恢复）；
+   - `actionlint .github/workflows/*`。
+4. 双语与 UI 实测：补齐 `locales/zh-CN.toml` 与 `locales/en.toml`、双语用户文档（`docs/FEATURES*.md`、`docs/CHECKS*.md`、`docs/IMPORT*.md`、`docs/DEPLOY*.md`），并按 `.agents/rules/ui-inspection.md` 在 `/tmp` 隔离环境下实拍截图验证。
 
 ---
 
-## 8. 待维护者确认事项（拍板后即刻进入 `A5` / `A5b` 编码）
+## 8. 架构与预算拍板记录（含 QuickJS + WASI Worker 迁移更新）
 
-以下 5 项涉及预算调整、安全边界与接口策略的关键设计，请维护者审阅确认：
-
-1. **网页版 `.wasm.zst` 体积预算**：同意将 `scripts/wasm-size.sh` 的 `BUDGET_ZST_BYTES` 从 `8,625,164`（`8.23 MiB`）调整为 **`9,646,899`（`9.20 MiB`）**，覆盖 `boa_engine 0.22.0`（`+708 KiB`）、`A5` 全量实现及为 `A13` / `H3` 预留空间；不拆第二个 Worker wasm 包。
-2. **四端沙箱硬隔离机制**：桌面端与 CLI 采用工作线程 + `1,000 ms` 超时；网页端在浏览器标签内运行；`cyberapi-bridge`（`A5b`）采用自举子进程 `cyberapi-bridge --script-worker` + `env_clear()` + `1,000 ms` `SIGKILL` 超时 + 跨平台 `CapAllocator` **`64 MiB`** 硬堆内存上限。
-3. **`require('crypto-js')` 纯内存兼容别名**：严格禁止任意动态 `require(...)`，但允许 `require('crypto-js')` 直接返回内置全局 `CryptoJS`（零文件/网络 IO），让存量 Postman / Bruno HMAC 签名脚本无需手动删改即可运行。（若需“零例外”禁止包括 `require('crypto-js')` 在内的一切 `require`，请明确指出。）
-4. **L1 独立 Crate `crates/cyberapi-script`**：将 Boa 引擎、原生线程与 wasm 运行器封装在 L1 `crates/cyberapi-script`，使 L0 `crates/cyberapi-core` 保持纯数据类型、无时钟、无随机数和极速编译。
+1. **网页版双 Wasm 包与体积预算（2026-12-19 更新）**：从单包 Boa（`9,646,899` B 预算）拆分为纯 Rust 主包 `cyberapi_web_bg.wasm.zst`（预算 **`9,017,753` B / `8.60 MiB`**，实测 `8,576,122` B）+ 懒加载 WASI 脚本 Worker `cyberapi_script_worker.wasm.zst`（预算 **`1,105,920` B / `1,080.00 KiB`**，实测 `1,031,909` B），构建固定 `wasi-sdk 35.0`（`WASI_SDK` / `WASI_SDK_PATH`）。
+2. **四端沙箱硬隔离机制**：全部基于 QuickJS `64 MiB` VM 堆上限与 `1,000 ms` `interrupt_handler`；桌面端与 CLI 采用 OS 工作线程 + `1,000 ms` 超时；网页端采用懒加载 `wasm32-wasip1` Web Worker + 宿主全局网络/存储不可逆封锁 + `worker.terminate()` 硬强杀；`cyberapi-bridge`（`A5b`）采用 `--script-worker` + `env_clear()` + `CapAllocator` `64 MiB` 进程硬堆上限 + `SIGKILL`。
+3. **`require('crypto-js')` 纯内存兼容别名**：严格禁止任意动态 `require(...)`，仅允许 `require('crypto-js')` 直接返回内置全局 `CryptoJS`（零文件/网络 IO），让存量 Postman / Bruno HMAC 签名脚本无需手动删改即可运行。
+4. **L1 独立 Crate `crates/cyberapi-script`**：将 QuickJS 引擎、原生线程与 WASI Worker 桥接封装在 L1 `crates/cyberapi-script`（`wasm-vm` feature 隔离），使 L0 `crates/cyberapi-core` 保持纯数据类型、无时钟、无随机数和极速编译，且主页面 `wasm32-unknown-unknown` 保持零 C 依赖。
 5. **压测与“复制为代码”的边界**：压测在有前置脚本时每次虚拟请求基于初始 `RuntimeValues` 只读副本执行前置脚本且**不回写**存储、**不执行**后置脚本；“复制为代码”直接按当前 `RuntimeValues` 与模板求值，**不触发**前置脚本执行。

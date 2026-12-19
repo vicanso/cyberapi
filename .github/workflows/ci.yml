@@ -97,13 +97,51 @@ jobs:
           done
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev
-      # cyberapi-web/rust-toolchain.toml: nightly with the wasm32 target.
+      # cyberapi-web/rust-toolchain.toml: nightly with both browser targets
+      # (pure-Rust UI on wasm32-unknown-unknown + WASI QuickJS worker on wasm32-wasip1).
       - name: toolchain
         working-directory: cyberapi-web
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-wasip1
+      - name: cache wasi-sdk
+        id: wasi-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasi-sdk/35.0
+          key: wasi-sdk-35.0-${{ runner.os }}-${{ runner.arch }}
+      - name: install wasi-sdk
+        run: |
+          WASI_SDK_VERSION=35.0
+          WASI_TAG="wasi-sdk-${WASI_SDK_VERSION%%.*}"
+          SDK_CACHE="$HOME/.cache/wasi-sdk/${WASI_SDK_VERSION}"
+          if [ "${{ steps.wasi-sdk.outputs.cache-hit }}" != "true" ]; then
+            case "$(uname -m)" in
+              x86_64) wasi_arch="x86_64" ;;
+              aarch64) wasi_arch="arm64" ;;
+              *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+            esac
+            rm -rf "$SDK_CACHE"
+            mkdir -p "$SDK_CACHE"
+            curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_TAG}/wasi-sdk-${WASI_SDK_VERSION}-${wasi_arch}-linux.tar.gz" \
+              | tar -xz -C "$SDK_CACHE" --strip-components=1
+          fi
+          sudo ln -sfn "$SDK_CACHE" /opt/wasi-sdk
+          /opt/wasi-sdk/bin/clang --version
+          {
+            echo "WASI_SDK=/opt/wasi-sdk"
+            echo "WASI_SDK_PATH=/opt/wasi-sdk"
+          } >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ". -> target"
+          workspaces: |
+            . -> target
+            crates/cyberapi-script-worker -> target
           key: wasm
       - name: check every crate the page links
         run: make check-web
+      - name: check WASI QuickJS worker
+        working-directory: cyberapi-web
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo check --manifest-path ../crates/cyberapi-script-worker/Cargo.toml --target wasm32-wasip1 --locked

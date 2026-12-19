@@ -20,13 +20,17 @@ BASE_IMAGE="${CYBERAPI_GLIBC228_IMAGE:-almalinux:8}"
 case "$PACKAGE" in
   cyberapi-cli)
     IMAGE="cyberapi-glibc228-cli"
+    # gcc + binutils also compile `rquickjs-sys` (QuickJS C11 via bundled
+    # bindings; `bindgen` is disabled so no clang/libclang is needed).
     PKGS="gcc binutils ca-certificates"
     ;;
   cyberapi-bridge)
     IMAGE="cyberapi-glibc228-bridge"
     # perl-core is required on AlmaLinux 8 for vendored OpenSSL's Configure
-    # (FindBin, IPC::Cmd, File::Compare). Omit *-devel packages so nothing
-    # dynamically links distro libraries.
+    # (FindBin, IPC::Cmd, File::Compare). gcc + binutils compile native
+    # `rquickjs-sys` (bundled bindings); wasm assets in `cyberapi-web/www/`
+    # are prebuilt on the host before invoking this script. Omit *-devel
+    # packages so nothing dynamically links distro libraries.
     PKGS="gcc make perl-core pkgconf-pkg-config binutils diffutils findutils which ca-certificates"
     ;;
   *)

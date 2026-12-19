@@ -22,10 +22,14 @@ ARG WASM_PACK_VERSION=0.15.0
 # From GitHub, not apt: Debian's binaryen is older than the wasm a current
 # rustc emits, and `wasm-opt` refuses what it cannot parse.
 ARG BINARYEN_VERSION=version_132
+# Pinned WASI SDK for compiling `cyberapi-script-worker` (QuickJS C sources
+# via `rquickjs-sys`) to `wasm32-wasip1`.
+ARG WASI_SDK_VERSION=35.0
 
-# clang/libclang: the C the page compiles to wasm, and build scripts that run
-# bindgen. perl/make/pkg-config: vendored OpenSSL and libgit2 for the bridge.
-# python3: scripts/web-bundle.sh. curl: binaryen.
+# clang/libclang: build scripts that run bindgen and wasm tooling.
+# perl/make/pkg-config: vendored OpenSSL and libgit2 for the bridge.
+# gcc (from rust:1-bookworm): native QuickJS C compilation via `rquickjs-sys`.
+# python3: scripts/web-bundle.sh. curl: binaryen and wasi-sdk.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates zstd perl make pkg-config \
     && rm -rf /var/lib/apt/lists/*
@@ -34,7 +38,20 @@ RUN arch="$(uname -m)" \
     && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-${arch}-linux.tar.gz" \
         | tar -xz -C /opt \
     && ln -s "/opt/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/wasm-opt \
-    && wasm-opt --version
+    && wasm-opt --version \
+    && case "$arch" in \
+        x86_64) wasi_arch="x86_64" ;; \
+        aarch64) wasi_arch="arm64" ;; \
+        *) echo "unsupported architecture for wasi-sdk: $arch" >&2; exit 1 ;; \
+    esac \
+    && wasi_tag="wasi-sdk-${WASI_SDK_VERSION%%.*}" \
+    && mkdir -p /opt/wasi-sdk \
+    && curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/${wasi_tag}/wasi-sdk-${WASI_SDK_VERSION}-${wasi_arch}-linux.tar.gz" \
+        | tar -xz -C /opt/wasi-sdk --strip-components=1 \
+    && /opt/wasi-sdk/bin/clang --version
+
+ENV WASI_SDK=/opt/wasi-sdk \
+    WASI_SDK_PATH=/opt/wasi-sdk
 
 # A download that stalls is retried rather than fatal, and HTTP/2
 # multiplexing is off: behind a flaky NAT it is what turns one slow stream
@@ -73,7 +90,7 @@ RUN if [ -n "$RUSTUP_DIST_SERVER" ]; then export RUSTUP_DIST_SERVER; else unset 
     && rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
         --profile minimal --no-self-update \
     && rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' cyberapi-web/rust-toolchain.toml)" \
-        --profile minimal --no-self-update --target wasm32-unknown-unknown
+        --profile minimal --no-self-update --target wasm32-unknown-unknown,wasm32-wasip1
 
 COPY . .
 
@@ -82,11 +99,14 @@ COPY . .
 ARG CYBERAPI_VERSION=""
 ARG CYBERAPI_COMMIT=""
 
-# The page first, in its release form, because the bridge embeds whatever
-# `cyberapi-web/www/` holds when it is compiled, and its `build.rs` refuses a
-# release build that would embed no module. Cargo's downloads and target
-# directory are cache mounts, kept between local builds and out of the
-# layers: the binary is copied out of them.
+ENV CARGO_TARGET_DIR=/src/target
+
+# The page first (main UI wasm + lazy WASI QuickJS worker wasm), in its
+# release form, because the bridge embeds whatever `cyberapi-web/www/` holds
+# when it is compiled, and its `build.rs` refuses a release build that would
+# embed no module. Cargo's downloads and target directory are cache mounts,
+# kept between local builds and out of the layers: the binary is copied out
+# of them.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     scripts/web-bundle.sh --release \
