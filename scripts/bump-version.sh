@@ -7,10 +7,11 @@
 #
 # Cargo.lock's entries for the workspace's own crates move with it (offline,
 # and only those: `cargo update --workspace` leaves the pinned dependencies
-# alone), so the lockfile committed with the bump matches. So do the
-# deployment guides' examples: the image tag, the tarball, the version
-# named as one in backticks (#54); and the Helm chart's version and
-# appVersion (G6).
+# alone), so the lockfile committed with the bump matches. The standalone
+# `crates/cyberapi-script-worker` workspace's manifest and lockfile move with
+# `[workspace.package]` the same way. So do the deployment guides' examples:
+# the image tag, the tarball, the version named as one in backticks (#54);
+# and the Helm chart's version and appVersion (G6).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,7 +33,9 @@ NEXT="$MAJ.$MIN.$PAT"
 # read back from Cargo.toml, so a half-applied bump would skip one on retry.
 DOCS=(docs/DEPLOY.md docs/DEPLOY_zh.md)
 CHART=deploy/helm/cyberapi/Chart.yaml
-TOUCHED=(Cargo.toml Cargo.lock "${DOCS[@]}" "$CHART")
+WORKER_TOML=crates/cyberapi-script-worker/Cargo.toml
+WORKER_LOCK=crates/cyberapi-script-worker/Cargo.lock
+TOUCHED=(Cargo.toml Cargo.lock "$WORKER_TOML" "$WORKER_LOCK" "${DOCS[@]}" "$CHART")
 SNAPSHOT=$(mktemp -d)
 # Each under its own path: two of them share a name in another directory.
 for f in "${TOUCHED[@]}"; do
@@ -56,6 +59,13 @@ CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
 grep -q "^version = \"$NEXT\"" Cargo.toml || { echo "failed to bump Cargo.toml" >&2; exit 1; }
 
 cargo update --workspace --offline --quiet
+
+CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
+  's|^version = "\Q$ENV{CURRENT}\E"|version = "$ENV{NEXT}"| && ++$done unless $done' "$WORKER_TOML"
+grep -q "^version = \"$NEXT\"" "$WORKER_TOML" || { echo "failed to bump $WORKER_TOML" >&2; exit 1; }
+
+cargo update --workspace --offline --quiet --manifest-path "$WORKER_TOML"
+cargo metadata --manifest-path "$WORKER_TOML" --format-version 1 --locked --offline >/dev/null
 
 CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
   's/(cyberapi-web[:-])\Q$ENV{CURRENT}\E(?![\d.])/$1$ENV{NEXT}/g; s/`\Q$ENV{CURRENT}\E`/`$ENV{NEXT}`/g' "${DOCS[@]}"
