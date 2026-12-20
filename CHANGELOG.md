@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.9.0](https://github.com/vicanso/cyberapi/compare/v0.8.0..v0.9.0) - 2026-12-20
+
+### ⛰️  Features
+
+- *(script)* Migrate cyberapi-script to rquickjs 0.15 and upgrade workspace deps - ([8d238ff](https://github.com/vicanso/cyberapi/commit/8d238ffeca16bae6b63516f80a18782d7d0bfbb7))
+- *(web)* Add lazy WASI QuickJS script worker and update web bundle pipeline - ([b4b7689](https://github.com/vicanso/cyberapi/commit/b4b768906c55924f063d7b5bcaace8ec48b9c501))
+- Add LLM-friendly Copy Markdown support across workspace, HTML docs, and bridge - ([dd9954b](https://github.com/vicanso/cyberapi/commit/dd9954b1ac0806033030983dff9bafb3f022fb1e))
+- Add server-side scheduled OpenAPI source auto-sync - ([1ceec0d](https://github.com/vicanso/cyberapi/commit/1ceec0d805c5d39418b8be9d22f28098b1e9c2e5))
+
+### 🐛 Bug Fixes
+
+- *(script)* Separate QuickJS bytecode op budget from RegExp backtracking - ([e6650e4](https://github.com/vicanso/cyberapi/commit/e6650e40d8d0344735452b1301470d6a764a2359))
+- *(ui)* Polish exported html docs font stack, focus-visible, and drawer (R5-12) - ([f96680d](https://github.com/vicanso/cyberapi/commit/f96680d3225280997ae89600cdddcb62bc074796))
+- *(ui)* Add accessibility labels on element menus and fast route fade (R5-11) - ([5a0e39c](https://github.com/vicanso/cyberapi/commit/5a0e39c46093aff5ad7daf92c38ae78933054c43))
+- *(ui)* Refine settings typography/radius and truncate apart titlebar (R5-10) - ([a2e55fe](https://github.com/vicanso/cyberapi/commit/a2e55fe3fceffc0bc3c51b60e4686ab4d2e6424e))
+- *(ui)* Raise vibrancy muted contrast and add selected press wash (R5-09) - ([f3837e1](https://github.com/vicanso/cyberapi/commit/f3837e1a9a19552cfc3632b6d5c18f2f5b7e9950))
+- *(ui)* Add horizontal scroll edge fade masks to tabs and pins (R5-08) - ([172dcf3](https://github.com/vicanso/cyberapi/commit/172dcf35b499ae3a15582c3330f24af5e528c24f))
+- *(ui)* Elevate dark side drawer and add dashboard vibrancy layers (R5-07) - ([2eb5b72](https://github.com/vicanso/cyberapi/commit/2eb5b72cd812cd356c4c30d4a89139203fbd1836))
+- *(ui)* Preserve drag grab offsets and part neighbors with springs (R5-06) - ([9471501](https://github.com/vicanso/cyberapi/commit/94715010c7f89be1c2c964ec6c1e891aa266a5d0))
+- *(ui)* Add ScrollBounce and palette scrollbar while preserving scroll handles (R5-05) - ([a864eff](https://github.com/vicanso/cyberapi/commit/a864eff82dac4faa2bf7310d62f48d2d55192273))
+- *(ui)* Style destructive actions and production confirm with danger semantics (R5-04) - ([a875216](https://github.com/vicanso/cyberapi/commit/a875216cfe71fe267b15f4e5962b218f532c3ab1))
+- *(ui)* Drive side drawer with interruptible spring and fade shadow (R5-03) - ([df2bde8](https://github.com/vicanso/cyberapi/commit/df2bde884b346cdd1b8473b85d40415656ebd33e))
+- *(ui)* Reveal inline confirmations smoothly and scroll settings into view (R5-02) - ([adf7b41](https://github.com/vicanso/cyberapi/commit/adf7b417e3bfd253a95d7ab0534204da78d538fe))
+- *(ui)* Scale palette, pins, and tree rows with font size (R5-01) - ([2704829](https://github.com/vicanso/cyberapi/commit/2704829bbd96309ea118151ac21e295a31e9a9a5))
+- *(ui)* Wrap workspace titlebar sync and env controls with stop_titlebar_drag ([#107](https://github.com/vicanso/cyberapi/issues/107)) - ([f0aad3c](https://github.com/vicanso/cyberapi/commit/f0aad3c08ca6bde4465437f351f4867715836c49))
+
+### 📚 Documentation
+
+- *(ui)* Record Round 5 Apple Design UI inspection log - ([6485f66](https://github.com/vicanso/cyberapi/commit/6485f66468949b6ec5735606178b2e7957e66862))
+
+### ⚡ Performance
+
+- Cut memory usage and accelerate JSON, diff, search, store, and script paths - ([9de979a](https://github.com/vicanso/cyberapi/commit/9de979a0bcf15e9f769a59be83cd42a98af8d7b3))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(ci)* Configure wasi-sdk 35.0, macOS SDK alignment, and QuickJS docs - ([16d9a62](https://github.com/vicanso/cyberapi/commit/16d9a6258b9debd385f13288ca939e1516399f11))
+- *(ci)* Free macOS disk space, pad HFS+ DMG size, and cross-compile x86_64 on macos-latest - ([6d20a56](https://github.com/vicanso/cyberapi/commit/6d20a5663613b954071c43afa666f3b1a8fdd2e3))
+- *(macos)* Skip unused cargo-bundle DMG and retry hdiutil create - ([77e20df](https://github.com/vicanso/cyberapi/commit/77e20dfe87ba48f2d0df3ee54ecfb17306b62c86))
+- Upgrade gpui-kit to 0.13.0 and update workspace dependencies - ([ca41e61](https://github.com/vicanso/cyberapi/commit/ca41e61493ccf45071b2386e11f16d9c17e21815))
+
 ## [0.8.0](https://github.com/vicanso/cyberapi/compare/v0.7.0..v0.8.0) - 2026-12-12
 
 ### ⛰️  Features
