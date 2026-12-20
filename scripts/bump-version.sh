@@ -64,8 +64,9 @@ CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
   's|^version = "\Q$ENV{CURRENT}\E"|version = "$ENV{NEXT}"| && ++$done unless $done' "$WORKER_TOML"
 grep -q "^version = \"$NEXT\"" "$WORKER_TOML" || { echo "failed to bump $WORKER_TOML" >&2; exit 1; }
 
-cargo update --workspace --offline --quiet --manifest-path "$WORKER_TOML"
-cargo metadata --manifest-path "$WORKER_TOML" --format-version 1 --locked --offline >/dev/null
+cargo update --workspace --offline --quiet --manifest-path "$WORKER_TOML" 2>/dev/null \
+  || cargo update --workspace --quiet --manifest-path "$WORKER_TOML"
+cargo metadata --manifest-path "$WORKER_TOML" --format-version 1 --locked >/dev/null
 
 CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
   's/(cyberapi-web[:-])\Q$ENV{CURRENT}\E(?![\d.])/$1$ENV{NEXT}/g; s/`\Q$ENV{CURRENT}\E`/`$ENV{NEXT}`/g' "${DOCS[@]}"

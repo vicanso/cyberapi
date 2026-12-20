@@ -119,7 +119,7 @@ bridge:
 # page links is listed: they all build for wasm.
 check-web:
 	cd cyberapi-web && cargo check --target wasm32-unknown-unknown -p cyberapi-core -p cyberapi-store -p cyberapi-store-bridge -p cyberapi-http -p cyberapi-service -p cyberapi-gui -p cyberapi-web
-	cargo metadata --manifest-path crates/cyberapi-script-worker/Cargo.toml --format-version 1 --locked --offline > /dev/null
+	cd cyberapi-web && cargo metadata --manifest-path ../crates/cyberapi-script-worker/Cargo.toml --format-version 1 --locked > /dev/null
 
 # The browser bundle (`cargo install wasm-pack` once). `web-bundle` is the
 # iteration build, `web-release` the shipped form (needs binaryen's wasm-opt).
