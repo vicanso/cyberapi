@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.1](https://github.com/vicanso/cyberapi/compare/v0.9.0..v0.9.1) - 2026-12-21
+
+### 🐛 Bug Fixes
+
+- *(windows)* Upgrade gpui-kit to 1.1.0 to resolve startup frame freeze ([#108](https://github.com/vicanso/cyberapi/issues/108)) - ([7fe9d59](https://github.com/vicanso/cyberapi/commit/7fe9d59fb1c442e348a59dc90ee6e3578bcfb6fb))
+
 ## [0.9.0](https://github.com/vicanso/cyberapi/compare/v0.8.0..v0.9.0) - 2026-12-20
 
 ### ⛰️  Features
