@@ -49,6 +49,9 @@ describe() {
     "cyberapi-web-$VERSION-"*.tar.gz) kind=web; rest=${name#"cyberapi-web-$VERSION-"}; rest=${rest%.tar.gz} ;;
     "cyberapi-cli-$VERSION-"*.tar.gz) kind=cli; rest=${name#"cyberapi-cli-$VERSION-"}; rest=${rest%.tar.gz} ;;
     "cyberapi-cli-$VERSION-"*.zip) kind=cli; rest=${name#"cyberapi-cli-$VERSION-"}; rest=${rest%.zip} ;;
+    "cyberapi-$VERSION-"*-fast.tar.gz) kind=tarball-fast; rest=${name#"cyberapi-$VERSION-"}; rest=${rest%-fast.tar.gz} ;;
+    "cyberapi-$VERSION-"*-fast.dmg) kind=dmg-fast; rest=${name#"cyberapi-$VERSION-"}; rest=${rest%-fast.dmg} ;;
+    "cyberapi-$VERSION-"*-fast.zip) kind=zip-fast; rest=${name#"cyberapi-$VERSION-"}; rest=${rest%-fast.zip} ;;
     "cyberapi-$VERSION-"*.tar.gz) kind=tarball; rest=${name#"cyberapi-$VERSION-"}; rest=${rest%.tar.gz} ;;
     "cyberapi-$VERSION-"*.dmg) kind=dmg; rest=${name#"cyberapi-$VERSION-"}; rest=${rest%.dmg} ;;
     "cyberapi-$VERSION-"*.zip) kind=zip; rest=${name#"cyberapi-$VERSION-"}; rest=${rest%.zip} ;;
@@ -57,8 +60,8 @@ describe() {
   # What is left is the target triple: aarch64-apple-darwin and so on.
   case "$rest" in
     *-apple-darwin) echo "macos ${rest%%-*} $kind" ;;
-    *-linux-*) echo "linux ${rest%%-*} $kind" ;;
-    *-windows-*) echo "windows ${rest%%-*} $kind" ;;
+    *-linux-gnu | *-linux-musl) echo "linux ${rest%%-*} $kind" ;;
+    *-windows-msvc | *-windows-gnu) echo "windows ${rest%%-*} $kind" ;;
     *) return 1 ;;
   esac
 }

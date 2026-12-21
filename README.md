@@ -55,7 +55,7 @@ Coming from Postman, Insomnia, Hoppscotch, Bruno, Yaak, Apidog or Swagger? **Imp
 
 ## Install
 
-Install with `brew install --cask vicanso/tap/cyberapi` (macOS), `winget install vicanso.CyberAPI` (Windows) or Scoop, or download for **macOS**, **Windows** or **Linux** from [Releases](https://github.com/vicanso/cyberapi/releases); the app checks for new versions itself. Which file to pick, the Scoop bucket, nightly builds, and moving over from the Tauri version: [the install notes](./docs/INSTALL.md).
+Install with `brew install --cask vicanso/tap/cyberapi` (macOS), `winget install vicanso.CyberAPI` (Windows) or Scoop, or download for **macOS**, **Windows** or **Linux** from [Releases](https://github.com/vicanso/cyberapi/releases); the app checks for new versions itself. Which file to pick, GPUI Fast builds, the Scoop bucket, nightly builds, and moving over from the Tauri version: [the install notes](./docs/INSTALL.md).
 
 ## Web version (self-hosted)
 
@@ -84,6 +84,7 @@ Rust (the version in `rust-toolchain.toml` is picked up by rustup). On Linux, fi
 ```bash
 make dev            # run the desktop app (a debug build uses its own database)
 make lint           # fmt check and clippy, as CI
+make lint-fast      # clippy and tests for the optional GPUI Fast build
 make test           # every test
 make desktop-dist   # package for this machine (cargo install --locked cargo-bundle@0.11.0)
 ```

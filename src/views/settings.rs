@@ -1484,6 +1484,10 @@ impl SettingsView {
             rows.push((t!("settings.build_time").to_string(), build_time.into()));
         }
         rows.push((
+            t!("settings.renderer").to_string(),
+            crate::BuildVariant::current().renderer().into(),
+        ));
+        rows.push((
             t!("settings.model").to_string(),
             format!("v{}", cyberapi_core::version::MODEL).into(),
         ));

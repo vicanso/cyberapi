@@ -5,8 +5,10 @@
 # [package.metadata.bundle] differently).
 #
 # Writes CyberAPI.app to <cargo target dir>/[<CYBERAPI_TARGET>/]release/bundle/osx/
-# and prints that path. Ad-hoc signed unless CYBERAPI_SIGN_IDENTITY names a
-# Developer ID, in which case the hardened runtime and Entitlements.plist are used.
+# and prints that path. CYBERAPI_VARIANT=fast builds with GPUI Fast
+# (`--no-default-features --features gpui-fast`). Ad-hoc signed unless
+# CYBERAPI_SIGN_IDENTITY names a Developer ID, in which case the hardened
+# runtime and Entitlements.plist are used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +26,16 @@ fi
 # assumed: `build.target-dir` may move it.
 TARGET_DIR="${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')}"
+VARIANT=${CYBERAPI_VARIANT:-standard}
 BUNDLE_ARGS=(--release --format osx)
+case "$VARIANT" in
+  standard | "") ;;
+  fast) BUNDLE_ARGS+=(--no-default-features --features gpui-fast) ;;
+  *)
+    echo "unknown CYBERAPI_VARIANT: $VARIANT (expected 'standard' or 'fast')" >&2
+    exit 1
+    ;;
+esac
 if [ -n "${CYBERAPI_TARGET:-}" ]; then
   APP="$TARGET_DIR/$CYBERAPI_TARGET/release/bundle/osx/CyberAPI.app"
   BUNDLE_ARGS+=(--target "$CYBERAPI_TARGET")

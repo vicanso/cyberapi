@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/297d1175-ae28-4d9b-a581-5bfd0e90b917
 
 ## 安装
 
-macOS 可通过 `brew install --cask vicanso/tap/cyberapi`，Windows 可通过 `winget install vicanso.CyberAPI` 或 Scoop 安装，也可从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载 **macOS**、**Windows** 或 **Linux** 安装包，应用会自己检查更新。选哪个文件、Scoop bucket、nightly 版、从 Tauri 版迁移，见[安装说明](./docs/INSTALL_zh.md)。
+macOS 可通过 `brew install --cask vicanso/tap/cyberapi`，Windows 可通过 `winget install vicanso.CyberAPI` 或 Scoop 安装，也可从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载 **macOS**、**Windows** 或 **Linux** 安装包，应用会自己检查更新。选哪个文件、GPUI Fast 版、Scoop bucket、nightly 版、从 Tauri 版迁移，见[安装说明](./docs/INSTALL_zh.md)。
 
 ## 网页版（自行部署）
 
@@ -84,6 +84,7 @@ docker run -p 7380:7380 \
 ```bash
 make dev            # 运行桌面版（debug 构建用自己的数据库）
 make lint           # 格式检查和 clippy，与 CI 相同
+make lint-fast      # 可选 GPUI Fast 构建的 clippy 和测试
 make test           # 全部测试
 make desktop-dist   # 为本机打包（cargo install --locked cargo-bundle@0.11.0）
 ```

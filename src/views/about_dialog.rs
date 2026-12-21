@@ -128,6 +128,11 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
         }
 
         rows.push(row(
+            t!("about.renderer").to_string(),
+            text_val(crate::BuildVariant::current().renderer().into()),
+        ));
+
+        rows.push(row(
             t!("about.platform").to_string(),
             text_val(this_build::platform().into()),
         ));
@@ -234,6 +239,7 @@ mod tests {
     fn about_metadata_is_present() {
         assert!(!cyberapi_core::version::VERSION.is_empty());
         assert!(cyberapi_core::version::BUILD_TIME.is_some());
+        assert!(!crate::BuildVariant::current().renderer().is_empty());
         assert!(!this_build::platform().is_empty());
         assert!(!env!("CARGO_PKG_LICENSE").is_empty());
         assert!(!env!("CARGO_PKG_REPOSITORY").is_empty());

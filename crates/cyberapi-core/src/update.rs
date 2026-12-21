@@ -26,7 +26,7 @@ pub struct Manifest {
 pub struct Asset {
     pub os: String,
     pub arch: String,
-    /// `dmg`, `deb`, `tarball`, `zip`, `web`.
+    /// `dmg`, `dmg-fast`, `deb`, `tarball`, `tarball-fast`, `zip`, `zip-fast`, `cli`, `web`.
     pub kind: String,
     pub name: String,
     pub url: String,
@@ -34,6 +34,14 @@ pub struct Asset {
     pub sha256: String,
     #[serde(default)]
     pub size: u64,
+}
+
+impl Asset {
+    /// Whether this asset is a macOS disk image (either standard `dmg` or
+    /// GPUI Fast `dmg-fast`), which replaces the running bundle in place.
+    pub fn is_dmg(&self) -> bool {
+        matches!(self.kind.as_str(), "dmg" | "dmg-fast")
+    }
 }
 
 /// What GitHub's API says of a release, for a release without a manifest
@@ -115,7 +123,13 @@ pub fn describe_asset(name: &str, version: &str) -> Option<(&'static str, &'stat
     }
     let prefix = format!("cyberapi-{version}-");
     let rest = name.strip_prefix(&prefix)?;
-    let (triple, kind) = if let Some(t) = rest.strip_suffix(".tar.gz") {
+    let (triple, kind) = if let Some(t) = rest.strip_suffix("-fast.tar.gz") {
+        (t, "tarball-fast")
+    } else if let Some(t) = rest.strip_suffix("-fast.dmg") {
+        (t, "dmg-fast")
+    } else if let Some(t) = rest.strip_suffix("-fast.zip") {
+        (t, "zip-fast")
+    } else if let Some(t) = rest.strip_suffix(".tar.gz") {
         (t, "tarball")
     } else if let Some(t) = rest.strip_suffix(".dmg") {
         (t, "dmg")
@@ -129,9 +143,9 @@ pub fn describe_asset(name: &str, version: &str) -> Option<(&'static str, &'stat
     };
     let os = if triple.ends_with("-apple-darwin") {
         "macos"
-    } else if triple.contains("-linux-") {
+    } else if triple.ends_with("-linux-gnu") || triple.ends_with("-linux-musl") {
         "linux"
-    } else if triple.contains("-windows-") {
+    } else if triple.ends_with("-windows-msvc") || triple.ends_with("-windows-gnu") {
         "windows"
     } else {
         return None;
@@ -450,5 +464,72 @@ mod tests {
             "## [0.6.0] - 2026-11-08\n\n- third\n\n## 0.5.0\n\n- second"
         );
         assert_eq!(notes_between(&releases, "0.5.0", "0.6.0"), "- third");
+    }
+
+    #[test]
+    fn fast_assets_are_described_and_isolated_from_standard_ones() {
+        assert_eq!(
+            describe_asset("cyberapi-0.9.1-aarch64-apple-darwin-fast.dmg", "v0.9.1"),
+            Some(("macos", "aarch64", "dmg-fast"))
+        );
+        assert_eq!(
+            describe_asset("cyberapi-0.9.1-x86_64-apple-darwin-fast.dmg", "0.9.1"),
+            Some(("macos", "x86_64", "dmg-fast"))
+        );
+        assert_eq!(
+            describe_asset("cyberapi-0.9.1-x86_64-unknown-linux-gnu-fast.tar.gz", "0.9.1"),
+            Some(("linux", "x86_64", "tarball-fast"))
+        );
+        assert_eq!(
+            describe_asset("cyberapi-0.9.1-aarch64-unknown-linux-gnu-fast.tar.gz", "0.9.1"),
+            Some(("linux", "aarch64", "tarball-fast"))
+        );
+        assert_eq!(
+            describe_asset("cyberapi-0.9.1-x86_64-pc-windows-msvc-fast.zip", "0.9.1"),
+            Some(("windows", "x86_64", "zip-fast"))
+        );
+        assert_eq!(
+            describe_asset("cyberapi-0.9.1-x86_64-pc-windows-msvc-other.zip", "0.9.1"),
+            None,
+            "unknown trailing suffix must not match a standard asset"
+        );
+
+        let mixed = vec![
+            asset("macos", "aarch64", "dmg"),
+            asset("macos", "aarch64", "dmg-fast"),
+            asset("linux", "x86_64", "deb"),
+            asset("linux", "x86_64", "tarball"),
+            asset("linux", "x86_64", "tarball-fast"),
+            asset("windows", "x86_64", "zip"),
+            asset("windows", "x86_64", "zip-fast"),
+        ];
+        assert!(mixed[0].is_dmg());
+        assert!(mixed[1].is_dmg());
+        assert!(!mixed[3].is_dmg());
+        assert!(!mixed[4].is_dmg());
+        assert!(!mixed[5].is_dmg());
+
+        assert_eq!(
+            pick_asset(&mixed, "macos", "aarch64", &["dmg"]).map(|a| a.kind.as_str()),
+            Some("dmg")
+        );
+        assert_eq!(
+            pick_asset(&mixed, "macos", "aarch64", &["dmg-fast"]).map(|a| a.kind.as_str()),
+            Some("dmg-fast")
+        );
+        assert_eq!(
+            pick_asset(&mixed, "linux", "x86_64", &["tarball-fast"]).map(|a| a.kind.as_str()),
+            Some("tarball-fast")
+        );
+        assert_eq!(
+            pick_asset(&mixed, "windows", "x86_64", &["zip-fast"]).map(|a| a.kind.as_str()),
+            Some("zip-fast")
+        );
+
+        let standard_only = vec![asset("macos", "aarch64", "dmg")];
+        assert_eq!(pick_asset(&standard_only, "macos", "aarch64", &["dmg-fast"]), None);
+
+        let fast_only = vec![asset("macos", "aarch64", "dmg-fast")];
+        assert_eq!(pick_asset(&fast_only, "macos", "aarch64", &["dmg"]), None);
     }
 }

@@ -38,6 +38,19 @@ scoop install cyberapi
 | Linux（x86_64、aarch64） | `cyberapi-<版本>-<架构>-unknown-linux-gnu.tar.gz` | 只有程序本身。需要 glibc 2.35 或更新。 |
 | 命令行（macOS、Linux、Windows） | `cyberapi-cli-<版本>-<平台>.tar.gz` / `.zip` | 终端与 CI 使用的 `cyberapi-cli`（Linux 版自 *0.7.1* 起需要 glibc 2.28 或更新）。 |
 
+### GPUI Fast 版
+
+自 *0.9.2* 起（正式版发布前可在 `nightly` 里体验），每次 [Release](https://github.com/vicanso/cyberapi/releases) 还会附带改用 `gpui-kit` 可选渲染引擎 GPUI Fast（`gpui-fast`）构建的安装包：
+
+| 平台 | 文件 | 说明 |
+|---|---|---|
+| macOS（Apple 芯片） | `cyberapi-<版本>-aarch64-apple-darwin-fast.dmg` | 已签名并公证。 |
+| macOS（Intel） | `cyberapi-<版本>-x86_64-apple-darwin-fast.dmg` | |
+| Windows（x86_64） | `cyberapi-<版本>-x86_64-pc-windows-msvc-fast.zip` | |
+| Linux（x86_64、aarch64） | `cyberapi-<版本>-<架构>-unknown-linux-gnu-fast.tar.gz` | 需要 glibc 2.35 或更新。 |
+
+Homebrew、winget、Scoop 和 `.deb` 安装的是默认 GPUI 版（`gpui-pre`）。`-fast` 版使用相同的应用名、标识符和数据目录——项目、设置和 Cookie 都会保留——之后的自动更新也会继续获取 `-fast` 版。**关于 CyberAPI** 和**设置 → 关于**中的“渲染引擎”会显示 `GPUI` 或 `GPUI Fast`；如需切回默认版，从同一发布页下载并安装普通版即可。
+
 ## 命令行
 
 `cyberapi-cli run` 不开窗口运行一个项目的接口（终端或 CI 里），和应用里的“运行…”一样。可从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载对应平台的 `cyberapi-cli-<版本>-<平台>` 预编译包，或装好 Rust 从源码构建：`cargo install --path crates/cyberapi-cli`（或 `make cli`，产物在 cargo target 目录的 `release/` 下）。

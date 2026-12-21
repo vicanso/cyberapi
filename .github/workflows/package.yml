@@ -39,17 +39,23 @@ jobs:
   desktop:
     name: desktop (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.variant == 'fast' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS aarch64, os: macos-latest, artifact: macos-aarch64 }
-          - { name: macOS x86_64, os: macos-latest, target: x86_64-apple-darwin, artifact: macos-x86_64 }
+          - { name: macOS aarch64, os: macos-latest, artifact: macos-aarch64, variant: standard }
+          - { name: macOS x86_64, os: macos-latest, target: x86_64-apple-darwin, artifact: macos-x86_64, variant: standard }
           # 22.04, not the newest: its glibc (2.35) is the oldest the
           # desktop GUI binary then asks for (cyberapi-cli uses glibc 2.28).
-          - { name: Linux x86_64, os: ubuntu-22.04, artifact: ubuntu-22.04 }
-          - { name: Linux aarch64, os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm }
-          - { name: Windows x86_64, os: windows-latest, artifact: windows-latest }
+          - { name: Linux x86_64, os: ubuntu-22.04, artifact: ubuntu-22.04, variant: standard }
+          - { name: Linux aarch64, os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm, variant: standard }
+          - { name: Windows x86_64, os: windows-latest, artifact: windows-latest, variant: standard }
+          - { name: macOS aarch64 (fast), os: macos-latest, artifact: macos-aarch64-fast, variant: fast }
+          - { name: macOS x86_64 (fast), os: macos-latest, target: x86_64-apple-darwin, artifact: macos-x86_64-fast, variant: fast }
+          - { name: Linux x86_64 (fast), os: ubuntu-22.04, artifact: ubuntu-22.04-fast, variant: fast }
+          - { name: Linux aarch64 (fast), os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm-fast, variant: fast }
+          - { name: Windows x86_64 (fast), os: windows-latest, artifact: windows-latest-fast, variant: fast }
     steps:
       - uses: actions/checkout@v7
       - name: commit
@@ -103,7 +109,7 @@ jobs:
         with:
           key: package-${{ matrix.artifact }}
       - name: cargo-bundle
-        if: runner.os != 'Windows'
+        if: runner.os == 'macOS' || (runner.os == 'Linux' && matrix.variant != 'fast')
         # Pinned and locked: 0.12 reads [package.metadata.bundle]
         # differently, and an unlocked install resolves the tool's own
         # dependencies afresh each time.
@@ -136,14 +142,17 @@ jobs:
           # redistributable on the machine it is unpacked on.
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
           CYBERAPI_TARGET: ${{ matrix.target || '' }}
+          CYBERAPI_VARIANT: ${{ matrix.variant }}
           CYBERAPI_SIGN_IDENTITY: ${{ steps.certificate.outputs.imported == 'true' && secrets.MACOS_CERTIFICATE_NAME || '' }}
           CYBERAPI_NOTARY_APPLE_ID: ${{ secrets.AC_USERNAME }}
           CYBERAPI_NOTARY_PASSWORD: ${{ secrets.AC_PASSWORD }}
           CYBERAPI_NOTARY_TEAM_ID: ${{ secrets.AC_TEAM_ID }}
-          CYBERAPI_LINUX_GLIBC228: ${{ runner.os == 'Linux' && '1' || '' }}
+          CYBERAPI_LINUX_GLIBC228: ${{ runner.os == 'Linux' && matrix.variant != 'fast' && '1' || '' }}
         run: scripts/desktop-dist.sh
       - name: verify glibc baseline
         if: runner.os == 'Linux'
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
           shopt -s nullglob
           work=$(mktemp -d)
@@ -166,7 +175,11 @@ jobs:
                 ;;
             esac
           done
-          [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 1 ]
+          if [ "$VARIANT" = "fast" ]; then
+            [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 0 ]
+          else
+            [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 1 ]
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: package-desktop-${{ matrix.artifact }}

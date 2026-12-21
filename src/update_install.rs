@@ -11,24 +11,47 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{info, warn};
 
-/// The packages of a release this machine takes, the first it has.
+/// The packages of a release `variant` takes on macOS, the first it has.
 #[cfg(target_os = "macos")]
-pub fn kinds() -> &'static [&'static str] {
-    &["dmg"]
+pub(crate) fn kinds_for(variant: crate::BuildVariant, _under_usr: bool) -> &'static [&'static str] {
+    match variant {
+        crate::BuildVariant::Standard => &["dmg"],
+        crate::BuildVariant::Fast => &["dmg-fast"],
+    }
 }
+
+/// The packages of a release `variant` takes on Windows, the first it has.
 #[cfg(target_os = "windows")]
-pub fn kinds() -> &'static [&'static str] {
-    &["zip"]
+pub(crate) fn kinds_for(variant: crate::BuildVariant, _under_usr: bool) -> &'static [&'static str] {
+    match variant {
+        crate::BuildVariant::Standard => &["zip"],
+        crate::BuildVariant::Fast => &["zip-fast"],
+    }
 }
-/// Installed from the `.deb`, the app is under `/usr`, and the next one
-/// comes the same way; unpacked from the tarball, it is anywhere else.
+
+/// Installed from the `.deb`, the standard app is under `/usr`, and the next
+/// one comes the same way; unpacked from the tarball, it is anywhere else.
+/// The GPUI Fast build has no `.deb`, so it always takes `tarball-fast`.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn kinds_for(variant: crate::BuildVariant, under_usr: bool) -> &'static [&'static str] {
+    match variant {
+        crate::BuildVariant::Standard if under_usr => &["deb", "tarball"],
+        crate::BuildVariant::Standard => &["tarball"],
+        crate::BuildVariant::Fast => &["tarball-fast"],
+    }
+}
+
+/// The packages of a release this machine takes, the first it has.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn kinds() -> &'static [&'static str] {
-    if std::env::current_exe().is_ok_and(|exe| exe.starts_with("/usr")) {
-        &["deb", "tarball"]
-    } else {
-        &["tarball"]
-    }
+    let under_usr = std::env::current_exe().is_ok_and(|exe| exe.starts_with("/usr"));
+    kinds_for(crate::BuildVariant::current(), under_usr)
+}
+
+/// The packages of a release this machine takes, the first it has.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn kinds() -> &'static [&'static str] {
+    kinds_for(crate::BuildVariant::current(), false)
 }
 
 /// Installs `bytes`, the package `name`. Blocking: `hdiutil` and `ditto`
@@ -314,5 +337,28 @@ mod tests {
             bundle_root_of(Path::new("/Users/x/cyberapi/target/debug/cyberapi")),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+    use crate::BuildVariant;
+
+    #[test]
+    fn standard_and_fast_kinds_never_overlap() {
+        for under_usr in [false, true] {
+            let std_kinds = kinds_for(BuildVariant::Standard, under_usr);
+            let fast_kinds = kinds_for(BuildVariant::Fast, under_usr);
+            assert!(!std_kinds.is_empty());
+            assert!(!fast_kinds.is_empty());
+            for k in std_kinds {
+                assert!(!k.ends_with("-fast"), "{k}");
+                assert!(!fast_kinds.contains(k), "overlap for {k}");
+            }
+            for k in fast_kinds {
+                assert!(k.ends_with("-fast"), "{k}");
+            }
+        }
     }
 }

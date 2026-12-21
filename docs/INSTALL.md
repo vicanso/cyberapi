@@ -38,6 +38,19 @@ Download from [Releases](https://github.com/vicanso/cyberapi/releases). Each rel
 | Linux (x86_64, aarch64) | `cyberapi-<version>-<arch>-unknown-linux-gnu.tar.gz` | The binary alone. Needs glibc 2.35 or newer. |
 | CLI (macOS, Linux, Windows) | `cyberapi-cli-<version>-<target>.tar.gz` / `.zip` | `cyberapi-cli` for terminals and CI (Linux builds need glibc 2.28 or newer from *0.7.1*). |
 
+### GPUI Fast build
+
+From *0.9.2* (and in `nightly` builds before then), every [release](https://github.com/vicanso/cyberapi/releases) also attaches builds drawn by GPUI Fast (`gpui-fast`), `gpui-kit`’s optional rendering engine:
+
+| Platform | File | Notes |
+|---|---|---|
+| macOS (Apple silicon) | `cyberapi-<version>-aarch64-apple-darwin-fast.dmg` | Signed and notarized. |
+| macOS (Intel) | `cyberapi-<version>-x86_64-apple-darwin-fast.dmg` | |
+| Windows (x86_64) | `cyberapi-<version>-x86_64-pc-windows-msvc-fast.zip` | |
+| Linux (x86_64, aarch64) | `cyberapi-<version>-<arch>-unknown-linux-gnu-fast.tar.gz` | Needs glibc 2.35 or newer. |
+
+Homebrew, winget, Scoop and `.deb` install the standard GPUI build (`gpui-pre`). The `-fast` build uses the same app name, bundle identifier and data directory — your projects, settings and cookies stay in place — and updates itself to the `-fast` build of future releases. **About CyberAPI** and **Settings → About** show `Renderer: GPUI` or `Renderer: GPUI Fast`; to switch back, install the standard package from the same release page.
+
 ## The command line
 
 `cyberapi-cli run` runs a project's APIs without the window — in a terminal or CI — as the app's Run… does. Download `cyberapi-cli-<version>-<target>` from [Releases](https://github.com/vicanso/cyberapi/releases), or build it from source with Rust installed: `cargo install --path crates/cyberapi-cli` (or `make cli`, which leaves it in the cargo target directory's `release/`).

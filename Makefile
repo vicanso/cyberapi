@@ -1,11 +1,17 @@
-.PHONY: dev debug check fmt lint test release desktop-dist bundle icons nightly version version-patch version-minor version-major check-web web-bundle web-release web-serve web-dist docker db-up db-down test-sql bridge cli helm-lint
+.PHONY: dev dev-fast debug debug-fast check fmt lint lint-fast test release desktop-dist desktop-dist-fast bundle bundle-fast icons nightly version version-patch version-minor version-major check-web web-bundle web-release web-serve web-dist docker db-up db-down test-sql bridge cli helm-lint
 
 # The desktop app.
 dev:
 	cargo run
 
+dev-fast:
+	cargo run --no-default-features --features gpui-fast
+
 debug:
 	RUST_LOG=debug cargo run
+
+debug-fast:
+	RUST_LOG=debug cargo run --no-default-features --features gpui-fast
 
 check:
 	cargo check
@@ -18,6 +24,11 @@ lint:
 	cargo fmt --all --check
 	cargo clippy --all-targets --all -- --deny=warnings
 
+# The optional GPUI Fast desktop engine's gate (`gpui-fast` feature).
+lint-fast:
+	cargo clippy --all-targets --no-default-features --features gpui-fast -- --deny=warnings
+	cargo test --no-default-features --features gpui-fast
+
 test:
 	cargo test --all
 
@@ -29,12 +40,19 @@ release:
 desktop-dist:
 	scripts/desktop-dist.sh
 
+# The GPUI Fast desktop package only (`cyberapi-<version>-<triple>-fast.*`).
+desktop-dist-fast:
+	CYBERAPI_VARIANT=fast scripts/desktop-dist.sh
+
 # The macOS app only (cargo-bundle 0.11): CyberAPI.app in
 # <target dir>/release/bundle/osx. Ad-hoc signed so this Mac can open it;
 # CYBERAPI_SIGN_IDENTITY signs with a Developer ID instead. The .dmg is
 # desktop-dist.
 bundle:
 	scripts/bundle.sh
+
+bundle-fast:
+	CYBERAPI_VARIANT=fast scripts/bundle.sh
 
 # Every platform's icon (resources/icons, the page's) made again from
 # icons/cyberapi.png. Run on macOS.

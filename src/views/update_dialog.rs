@@ -220,7 +220,7 @@ fn render_popover_content(
         Some(asset) => {
             let install_state = state_entity.clone();
             let install_popover = popover.clone();
-            let install_label = if asset.kind == "dmg" {
+            let install_label = if asset.is_dmg() {
                 t!("update.update_and_restart").to_string()
             } else {
                 t!("update.download_install").to_string()
@@ -548,7 +548,7 @@ impl UpdatePrompt {
                         // A disk image replaces the running app in place and
                         // restarts automatically; anything else is handed to
                         // the system.
-                        .label(if asset.kind == "dmg" {
+                        .label(if asset.is_dmg() {
                             t!("update.update_and_restart").to_string()
                         } else {
                             t!("update.download_install").to_string()

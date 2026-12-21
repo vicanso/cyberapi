@@ -19,6 +19,11 @@
 # Setting CYBERAPI_TARGET builds and names packages for that Rust target triple
 # instead of the host triple (e.g. x86_64-apple-darwin on Apple Silicon).
 #
+# Setting CYBERAPI_VARIANT=fast builds the GPUI Fast variant
+# (`--no-default-features --features gpui-fast`) and names the desktop archive
+# `cyberapi-<version>-<triple>-fast.*` (without duplicating `.deb` or
+# `cyberapi-cli`).
+#
 # On macOS the app is ad-hoc signed unless these name a Developer ID:
 #
 #   CYBERAPI_SIGN_IDENTITY   a codesign identity in the keychain, e.g.
@@ -35,7 +40,22 @@ CARGO_VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 VERSION=${CYBERAPI_VERSION:-$CARGO_VERSION}
 HOST_TARGET=$(rustc -vV | sed -n 's/^host: //p')
 TARGET=${CYBERAPI_TARGET:-$HOST_TARGET}
-NAME="cyberapi-${VERSION}-${TARGET}"
+VARIANT=${CYBERAPI_VARIANT:-standard}
+case "$VARIANT" in
+  standard | "")
+    VARIANT_SUFFIX=""
+    CARGO_GUI_ARGS=(--release)
+    ;;
+  fast)
+    VARIANT_SUFFIX="-fast"
+    CARGO_GUI_ARGS=(--release --no-default-features --features gpui-fast)
+    ;;
+  *)
+    echo "unknown CYBERAPI_VARIANT: $VARIANT (expected 'standard' or 'fast')" >&2
+    exit 1
+    ;;
+esac
+NAME="cyberapi-${VERSION}-${TARGET}${VARIANT_SUFFIX}"
 CLI_NAME="cyberapi-cli-${VERSION}-${TARGET}"
 # CARGO_TARGET_DIR when set (CI sets it), else asked of cargo, never
 # assumed: `build.target-dir` may move it.
@@ -45,6 +65,7 @@ CARGO_BUILD_ARGS=(--release)
 if [ -n "${CYBERAPI_TARGET:-}" ]; then
   RELEASE_DIR="$TARGET_DIR/$CYBERAPI_TARGET/release"
   CARGO_BUILD_ARGS+=(--target "$CYBERAPI_TARGET")
+  CARGO_GUI_ARGS+=(--target "$CYBERAPI_TARGET")
 else
   RELEASE_DIR="$TARGET_DIR/release"
 fi
@@ -70,7 +91,7 @@ need_bundle() {
 case "$(uname -s)" in
   Darwin)
     # The .app (scripts/bundle.sh), then the disk image around it.
-    scripts/bundle.sh
+    CYBERAPI_VARIANT="$VARIANT" scripts/bundle.sh
     APP="$RELEASE_DIR/bundle/osx/CyberAPI.app"
     STAGE=$(mktemp -d)
     trap 'rm -rf "$STAGE"' EXIT
@@ -107,66 +128,78 @@ case "$(uname -s)" in
       done
     fi
     checksum "$NAME.dmg"
-    cargo build "${CARGO_BUILD_ARGS[@]}" -p cyberapi-cli
-    if [ -n "${CYBERAPI_SIGN_IDENTITY:-}" ]; then
-      codesign --force --options runtime --timestamp --sign "$CYBERAPI_SIGN_IDENTITY" "$RELEASE_DIR/cyberapi-cli"
-    else
-      codesign --force --sign - "$RELEASE_DIR/cyberapi-cli"
+    if [ "$VARIANT" != "fast" ]; then
+      cargo build "${CARGO_BUILD_ARGS[@]}" -p cyberapi-cli
+      if [ -n "${CYBERAPI_SIGN_IDENTITY:-}" ]; then
+        codesign --force --options runtime --timestamp --sign "$CYBERAPI_SIGN_IDENTITY" "$RELEASE_DIR/cyberapi-cli"
+      else
+        codesign --force --sign - "$RELEASE_DIR/cyberapi-cli"
+      fi
+      CLI_STAGE="$OUT_DIR/$CLI_NAME"
+      rm -rf "$CLI_STAGE"
+      mkdir -p "$CLI_STAGE"
+      cp "$RELEASE_DIR/cyberapi-cli" LICENSE "$CLI_STAGE/"
+      tar -czf "$OUT_DIR/$CLI_NAME.tar.gz" -C "$OUT_DIR" "$CLI_NAME"
+      rm -rf "$CLI_STAGE"
+      checksum "$CLI_NAME.tar.gz"
     fi
-    CLI_STAGE="$OUT_DIR/$CLI_NAME"
-    rm -rf "$CLI_STAGE"
-    mkdir -p "$CLI_STAGE"
-    cp "$RELEASE_DIR/cyberapi-cli" LICENSE "$CLI_STAGE/"
-    tar -czf "$OUT_DIR/$CLI_NAME.tar.gz" -C "$OUT_DIR" "$CLI_NAME"
-    rm -rf "$CLI_STAGE"
-    checksum "$CLI_NAME.tar.gz"
     ;;
   Linux)
-    need_bundle
-    cargo bundle --release --format deb
-    for deb in "$TARGET_DIR"/release/bundle/deb/*.deb; do
-      named=$(basename "$deb")
-      named=${named/"_${CARGO_VERSION}_"/"_${VERSION}_"}
-      cp "$deb" "$OUT_DIR/$named"
-      checksum "$named"
-    done
+    if [ "$VARIANT" != "fast" ]; then
+      need_bundle
+      cargo bundle "${CARGO_GUI_ARGS[@]}" --format deb
+      for deb in "$RELEASE_DIR"/bundle/deb/*.deb; do
+        named=$(basename "$deb")
+        named=${named/"_${CARGO_VERSION}_"/"_${VERSION}_"}
+        cp "$deb" "$OUT_DIR/$named"
+        checksum "$named"
+      done
+    else
+      cargo build "${CARGO_GUI_ARGS[@]}"
+    fi
     STAGE="$OUT_DIR/$NAME"
     rm -rf "$STAGE"
     mkdir -p "$STAGE"
-    cp "$TARGET_DIR/release/cyberapi" LICENSE "$STAGE/"
+    cp "$RELEASE_DIR/cyberapi" LICENSE "$STAGE/"
     tar -czf "$OUT_DIR/$NAME.tar.gz" -C "$OUT_DIR" "$NAME"
+    rm -rf "$STAGE"
     checksum "$NAME.tar.gz"
-    if [ "${CYBERAPI_LINUX_GLIBC228:-}" = 1 ]; then
-      scripts/linux-glibc228-build.sh cyberapi-cli
-      CLI_BIN="${TARGET_DIR}-glibc228/release/cyberapi-cli"
-    else
-      cargo build --release -p cyberapi-cli
-      CLI_BIN="$TARGET_DIR/release/cyberapi-cli"
+    if [ "$VARIANT" != "fast" ]; then
+      if [ "${CYBERAPI_LINUX_GLIBC228:-}" = 1 ]; then
+        scripts/linux-glibc228-build.sh cyberapi-cli
+        CLI_BIN="${TARGET_DIR}-glibc228/release/cyberapi-cli"
+      else
+        cargo build --release -p cyberapi-cli
+        CLI_BIN="$TARGET_DIR/release/cyberapi-cli"
+      fi
+      CLI_STAGE="$OUT_DIR/$CLI_NAME"
+      rm -rf "$CLI_STAGE"
+      mkdir -p "$CLI_STAGE"
+      cp "$CLI_BIN" LICENSE "$CLI_STAGE/"
+      tar -czf "$OUT_DIR/$CLI_NAME.tar.gz" -C "$OUT_DIR" "$CLI_NAME"
+      rm -rf "$CLI_STAGE"
+      checksum "$CLI_NAME.tar.gz"
     fi
-    CLI_STAGE="$OUT_DIR/$CLI_NAME"
-    rm -rf "$CLI_STAGE"
-    mkdir -p "$CLI_STAGE"
-    cp "$CLI_BIN" LICENSE "$CLI_STAGE/"
-    tar -czf "$OUT_DIR/$CLI_NAME.tar.gz" -C "$OUT_DIR" "$CLI_NAME"
-    rm -rf "$CLI_STAGE"
-    checksum "$CLI_NAME.tar.gz"
     ;;
   MINGW* | MSYS* | CYGWIN*)
-    cargo build --release
+    cargo build "${CARGO_GUI_ARGS[@]}"
     STAGE="$OUT_DIR/$NAME"
     rm -rf "$STAGE"
     mkdir -p "$STAGE"
-    cp "$TARGET_DIR/release/cyberapi.exe" LICENSE "$STAGE/"
+    cp "$RELEASE_DIR/cyberapi.exe" LICENSE "$STAGE/"
     (cd "$OUT_DIR" && powershell -NoProfile -Command "Compress-Archive -Force -Path '$NAME' -DestinationPath '$NAME.zip'")
+    rm -rf "$STAGE"
     checksum "$NAME.zip"
-    cargo build --release -p cyberapi-cli
-    CLI_STAGE="$OUT_DIR/$CLI_NAME"
-    rm -rf "$CLI_STAGE"
-    mkdir -p "$CLI_STAGE"
-    cp "$TARGET_DIR/release/cyberapi-cli.exe" LICENSE "$CLI_STAGE/"
-    (cd "$OUT_DIR" && powershell -NoProfile -Command "Compress-Archive -Force -Path '$CLI_NAME' -DestinationPath '$CLI_NAME.zip'")
-    rm -rf "$CLI_STAGE"
-    checksum "$CLI_NAME.zip"
+    if [ "$VARIANT" != "fast" ]; then
+      cargo build "${CARGO_BUILD_ARGS[@]}" -p cyberapi-cli
+      CLI_STAGE="$OUT_DIR/$CLI_NAME"
+      rm -rf "$CLI_STAGE"
+      mkdir -p "$CLI_STAGE"
+      cp "$RELEASE_DIR/cyberapi-cli.exe" LICENSE "$CLI_STAGE/"
+      (cd "$OUT_DIR" && powershell -NoProfile -Command "Compress-Archive -Force -Path '$CLI_NAME' -DestinationPath '$CLI_NAME.zip'")
+      rm -rf "$CLI_STAGE"
+      checksum "$CLI_NAME.zip"
+    fi
     ;;
   *)
     echo "no package for $(uname -s)" >&2

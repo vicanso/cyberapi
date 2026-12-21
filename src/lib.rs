@@ -9,9 +9,17 @@
 // gpui-component, and set by `i18n::apply`.
 rust_i18n::i18n!("locales", fallback = "en");
 
+#[cfg(not(any(feature = "gpui-pre", feature = "gpui-fast")))]
+compile_error!("enable either `gpui-pre` (default) or `gpui-fast`");
+
+#[cfg(all(feature = "gpui-fast", target_family = "wasm"))]
+compile_error!("`gpui-fast` is a desktop build: cyberapi-web names the default engine's web platform");
+
 mod ai_local;
 #[cfg(not(target_family = "wasm"))]
 mod assets;
+mod build_variant;
+pub(crate) use build_variant::BuildVariant;
 mod drafts_local;
 mod i18n;
 mod json_view_local;
@@ -133,7 +141,11 @@ pub type SignOut = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Se
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Kept to the end: what is queued for the log file is written out then.
     let _log = init_logger();
-    tracing::info!(version = %cyberapi_core::version::describe(), "cyberapi launch");
+    tracing::info!(
+        version = %cyberapi_core::version::describe(),
+        renderer = BuildVariant::current().renderer(),
+        "cyberapi launch"
+    );
     // Before the platform starts: the first window needs the settings.
     let opened = open_desktop_storage();
     // Requests go out on a runtime of their own, alive as long as the app.

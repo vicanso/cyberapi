@@ -139,6 +139,14 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate-flate
 # getrandom's `wasm_js` (`cyberapi-store`), its crypto.
 ulid = "3.0.0"
 
+[features]
+default = ["gpui-pre"]
+# The default rendering engine (`gpui` via gpui-kit), shared with the browser build.
+gpui-pre = ["gpui-kit/gpui-pre"]
+# The optional GPUI Fast desktop rendering engine (`gpui-fast` via gpui-kit),
+# built with `--no-default-features --features gpui-fast`.
+gpui-fast = ["gpui-kit/gpui-fast"]
+
 # A crate in plain `[dependencies]` must build for `wasm32-unknown-unknown`;
 # a native-only one goes in the desktop table below.
 [dependencies]
@@ -180,11 +188,10 @@ getrandom = { workspace = true }
 # JSON and HTML highlighting in the body editors (HTML's grammar takes XML
 # too; there is none of XML's own). Asked for here only: on wasm,
 # gpui-component drops the grammars but still compiles the features' code.
-# And GPUI Fast as the desktop's engine (`gpui-fast`): gpui-kit then
-# re-exports Fast as `gpui_kit::*` and hands out its platform, so no import
-# changes. The browser build keeps the default engine, whose web platform
-# `cyberapi-web` builds by name; this table is not read for wasm.
-gpui-kit = { workspace = true, features = ["tree-sitter", "tree-sitter-html", "gpui-fast"] }
+# The desktop engine comes from the `gpui-pre` (default) or `gpui-fast`
+# Cargo feature above (`cyberapi-web` keeps `gpui-pre`; this table is not
+# read for wasm).
+gpui-kit = { workspace = true, features = ["tree-sitter", "tree-sitter-html"] }
 # GraphQL's grammar for the GraphQL body's query, registered with highlights
 # of our own (`src/syntax.rs`): gpui-kit's `tree-sitter-graphql` feature
 # brings the grammar with an empty highlight query.

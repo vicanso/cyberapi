@@ -25,6 +25,8 @@ jobs:
         run: make lint
       - name: test
         run: cargo test --all
+      - name: lint and test GPUI Fast
+        run: make lint-fast
 
   linux:
     name: desktop and stores (Linux)
@@ -80,6 +82,8 @@ jobs:
         run: cargo test --all
       - name: SQL store and bridge
         run: make test-sql
+      - name: lint and test GPUI Fast
+        run: make lint-fast
 
   web:
     name: browser build (wasm)
