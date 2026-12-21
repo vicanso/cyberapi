@@ -35,6 +35,7 @@ pub mod html_docs;
 mod id;
 pub mod import;
 pub mod inherit;
+pub mod json_body_format;
 pub mod json_filter;
 mod json_pretty;
 pub mod json_view;

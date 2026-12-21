@@ -1009,9 +1009,36 @@ pub fn json_problem(body: &str) -> Option<String> {
         from = start + value.len();
     }
     // Read, not kept: only whether it parses is asked.
-    serde_json::from_str::<serde::de::IgnoredAny>(&text)
-        .err()
-        .map(|error| error.to_string())
+    let single_err = match serde_json::from_str::<serde::de::IgnoredAny>(&text) {
+        Ok(_) => return None,
+        Err(error) => error,
+    };
+    let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<serde::de::IgnoredAny>();
+    let mut prev_end = 0usize;
+    let mut count = 0usize;
+    loop {
+        if count > 0
+            && let Some(ws_len) = text[prev_end..].find(|ch: char| !ch.is_ascii_whitespace())
+            && !text[prev_end..prev_end + ws_len].contains('\n')
+        {
+            return Some(single_err.to_string());
+        }
+        match stream.next() {
+            Some(Ok(_)) => {
+                prev_end = stream.byte_offset();
+                count += 1;
+            }
+            Some(Err(error)) => {
+                return Some(if count == 0 {
+                    single_err.to_string()
+                } else {
+                    error.to_string()
+                });
+            }
+            None => break,
+        }
+    }
+    (count == 0).then(|| single_err.to_string())
 }
 
 /// A10: why a JSON body does not conform to its `request_schema` (F11), by
@@ -1635,6 +1662,11 @@ mod tests {
         let last_commented = "{\n  \"a\": 1,\n  // \"b\": 2\n}";
         assert_eq!(json_problem(last_commented), None);
         assert_eq!(strip_json_comments(last_commented), "{\n  \"a\": 1\n}");
+        // Newline-separated JSONL (compact or multi-line formatted) parses cleanly.
+        assert_eq!(json_problem("{\"a\": 1}\n{\"b\": {{value(x)}}}"), None);
+        assert_eq!(json_problem("{\n    \"a\": 1\n}\n{\n    \"b\": 2\n}   "), None);
+        assert!(json_problem("{\"a\": 1}\n{\"b\": }").is_some_and(|why| why.contains("line 2")));
+        assert!(json_problem("{\"a\": 1} \"b\"").is_some());
     }
 
     #[test]

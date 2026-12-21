@@ -1644,14 +1644,32 @@ impl RequestEditor {
         self.set_binary_file(String::new(), window, cx);
     }
 
-    /// F4.7: JSON indented by two spaces, its templates as written.
+    /// F4.7: JSON/JSONL indented by four spaces, normalizing relaxed syntax
+    /// and falling back to lexical indentation while keeping templates intact.
     fn format_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.body.read(cx).value().to_string();
-        match send::format_json(&text) {
-            Ok(pretty) => {
-                // set_value does not emit Change, so the tree reads the editor itself.
-                self.body.update(cx, |body, cx| body.set_value(pretty, window, cx));
+        if text.trim().is_empty() {
+            return;
+        }
+        match cyberapi_core::json_body_format::format_body(&text) {
+            Ok(cyberapi_core::json_body_format::FormattedBody::Valid(pretty)) => {
+                // set_value does not emit Change, so update api, checks and tree here.
+                self.body
+                    .update(cx, |body, cx| body.set_value(pretty.clone(), window, cx));
+                self.api.update(cx, |api, cx| api.set_body(pretty, cx));
+                self.check_json(cx);
                 self.sync_body_tree_if_shown(cx);
+            }
+            Ok(cyberapi_core::json_body_format::FormattedBody::BestEffort { text: pretty, problem }) => {
+                self.body
+                    .update(cx, |body, cx| body.set_value(pretty.clone(), window, cx));
+                self.api.update(cx, |api, cx| api.set_body(pretty, cx));
+                self.check_json(cx);
+                self.sync_body_tree_if_shown(cx);
+                window.push_notification(
+                    Notification::warning(t!("editor.json_formatted_best_effort", why = problem).to_string()),
+                    cx,
+                );
             }
             Err(error) => {
                 window.push_notification(Notification::warning(format!("{}: {error}", t!("editor.not_json"))), cx);
@@ -3771,5 +3789,42 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("render after extraction");
+    }
+
+    #[gpui_kit::test]
+    async fn format_json_handles_jsonl_relaxed_and_incomplete_bodies(cx: &mut TestAppContext) {
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "https://api.test/batch".into(),
+            content_type: ContentType::Json,
+            ..Default::default()
+        };
+        let (_workspace, api, editor, window) = setup_editor(false, req, cx);
+
+        let samples = [
+            (
+                "{\"a\":1}\n{\"b\":{{value(x)}}}\n",
+                "{\n    \"a\": 1\n}\n{\n    \"b\": {{value(x)}}\n}",
+            ),
+            (
+                "{name: 'alice', active: True, tags: ['x',],}",
+                "{\n    \"name\": \"alice\",\n    \"active\": true,\n    \"tags\": [\n        \"x\"\n    ]\n}",
+            ),
+            (
+                "{\"a\": 1, \"nested\": {\"b\": [2",
+                "{\n    \"a\": 1,\n    \"nested\": {\n        \"b\": [\n            2",
+            ),
+        ];
+
+        for (raw, expected) in samples {
+            let _ = cx.update_window(window, |_, window, cx| {
+                editor.update(cx, |ed, cx| {
+                    ed.focus_body_at(raw, 0, window, cx);
+                    ed.format_json(window, cx);
+                });
+            });
+            assert_eq!(editor.read_with(cx, |ed, cx| ed.shown_body(cx)), expected);
+            assert_eq!(api.read_with(cx, |a, _| a.request().body.clone()), expected);
+        }
     }
 }
