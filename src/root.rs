@@ -118,12 +118,14 @@ impl CyberApi {
                         // The list again, read from what was restored.
                         let route = AppStore::global(cx).state().read(cx).route().clone();
                         this.page = Self::page_for(route, window, cx);
+                        this.sync_dashboard_url(cx);
                         cx.notify();
                         Notification::success(t!("backup.restored").to_string())
                     }
                     AppEvent::Cleared => {
                         let route = AppStore::global(cx).state().read(cx).route().clone();
                         this.page = Self::page_for(route, window, cx);
+                        this.sync_dashboard_url(cx);
                         cx.notify();
                         Notification::success(t!("settings.cleared").to_string())
                     }
@@ -170,12 +172,14 @@ impl CyberApi {
     fn open(mut self, window: &mut Window, cx: &mut Context<Self>) -> Self {
         self.watch_window(window, cx);
         self.set_title(window, cx);
+        self.sync_dashboard_url(cx);
         self
     }
 
     #[cfg(target_family = "wasm")]
     fn open(self, window: &mut Window, cx: &mut Context<Self>) -> Self {
         self.set_title(window, cx);
+        self.sync_dashboard_url(cx);
         self
     }
 
@@ -345,8 +349,43 @@ impl CyberApi {
             self.page = Self::page_for(route, window, cx);
             self.begin_route_fade(window, cx);
             self.set_title(window, cx);
+            self.sync_dashboard_url(cx);
             cx.notify();
+            return;
         }
+        match &self.page {
+            Page::Dashboard(_) => self.sync_dashboard_url(cx),
+            Page::Workspace(view) => {
+                if let Route::Workspace(collection) = &route {
+                    let app_state = AppStore::global(cx).state().clone();
+                    let selecting = app_state.update(cx, |app, _| app.take_selecting(&collection.id));
+                    let has_deep_link = app_state.read(cx).has_deep_link(&collection.id);
+                    if let Some(api) = selecting {
+                        let workspace = view.read(cx).state().clone();
+                        workspace.update(cx, |workspace, cx| workspace.select_when_loaded(api, cx));
+                    }
+                    view.update(cx, |view, cx| {
+                        if has_deep_link {
+                            view.open_pending_deep_link(window, cx);
+                        }
+                        view.sync_url_now(cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn sync_dashboard_url(&self, cx: &mut App) {
+        if !matches!(self.page, Page::Dashboard(_)) {
+            return;
+        }
+        let app = AppStore::global(cx).state().clone();
+        let ready = !app.read(cx).is_route_settling() && *app.read(cx).route() == Route::Dashboard;
+        if !ready {
+            return;
+        }
+        let replace_only = app.update(cx, |app, _| app.take_replace_next_url());
+        crate::this_build::sync_browser_url(None, None, None, true, replace_only);
     }
 
     fn begin_route_fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -82,6 +82,10 @@ use gpui_kit::{
 /// F6: how long a delete can be undone from its notice.
 const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Maximum frequency for non-readiness browser URL `replaceState` updates
+/// while walking the tree with held arrow keys.
+const URL_SYNC_GAP: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// F6: the notices that undo a delete, one for each.
 struct UndoDelete;
 pub use pins::PinsBar;
@@ -573,6 +577,12 @@ pub struct WorkspaceView {
     focus: FocusHandle,
     /// The window title last set.
     title: String,
+    /// Whether the workspace had finished initial loading on the previous URL sync.
+    url_was_ready: bool,
+    /// When the browser URL was last synchronized, for trailing-edge throttling.
+    last_url_sync: Option<web_time::Instant>,
+    /// Pending trailing-edge browser URL sync task.
+    url_sync_task: Option<gpui_kit::Task<()>>,
     /// F6: the delete whose undo notice is up; it goes with this view
     /// (BUG-24).
     undo_notice: Option<u64>,
@@ -599,22 +609,11 @@ impl WorkspaceView {
         let pins = cx.new(|cx| PinsBar::new(state.clone(), cx));
         let tabs = cx.new(|cx| TabsBar::new(state.clone(), cx));
         let title_name = cx.new(|cx| ProjectTitle::new(state.clone(), cx));
-        let app_state = AppStore::global(cx).state().clone();
-        if let Some(link) = app_state.update(cx, |app, _| app.take_deep_link(&id)) {
-            let ws = state.clone();
-            window.defer(cx, move |window, cx| match link {
-                crate::this_build::DeepLink::RunRecord { monitor, run, .. } => {
-                    run_records_dialog::open_run_records_dialog(ws, run, monitor, window, cx);
-                }
-                crate::this_build::DeepLink::Version { version, .. } => {
-                    versions_dialog::open_versions_dialog_at(ws, version, window, cx);
-                }
-            });
-        }
         let subscriptions = vec![
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.follow_selection(window, cx);
                 this.follow_title(window, cx);
+                this.follow_url(cx);
                 cx.notify();
             }),
             cx.subscribe_in(&state, window, |this, this_state, event, window, cx| match event {
@@ -853,12 +852,74 @@ impl WorkspaceView {
             editor_columns,
             focus,
             title: String::new(),
+            url_was_ready: false,
+            last_url_sync: None,
+            url_sync_task: None,
             undo_notice: None,
             _subscriptions: subscriptions,
         };
+        view.open_pending_deep_link(window, cx);
         view.follow_selection(window, cx);
         view.follow_title(window, cx);
+        view.sync_url_now(cx);
         view
+    }
+
+    pub(crate) fn open_pending_deep_link(&self, window: &mut Window, cx: &mut App) {
+        let app_state = AppStore::global(cx).state().clone();
+        let Some(link) = app_state.update(cx, |app, _| app.take_deep_link(&self.id)) else {
+            return;
+        };
+        let ws = self.state.clone();
+        window.defer(cx, move |window, cx| match link {
+            crate::this_build::DeepLink::Project { .. } => {}
+            crate::this_build::DeepLink::RunRecord { monitor, run, .. } => {
+                run_records_dialog::open_run_records_dialog(ws, run, monitor, window, cx);
+            }
+            crate::this_build::DeepLink::Version { version, .. } => {
+                versions_dialog::open_versions_dialog_at(ws, version, window, cx);
+            }
+        });
+    }
+
+    pub(crate) fn sync_url_now(&mut self, cx: &mut Context<Self>) {
+        self.url_sync_task = None;
+        self.last_url_sync = Some(web_time::Instant::now());
+        let (collection, api, pending_api, ready) = {
+            let state = self.state.read(cx);
+            (
+                state.collection().id.clone(),
+                state.opened_api().map(|api| api.id.clone()),
+                state.waiting_select().cloned(),
+                state.url_ready(),
+            )
+        };
+        let app_state = cx.try_global::<AppStore>().map(|store| store.state().clone());
+        let replace_only = app_state.is_some_and(|app| app.update(cx, |app, _| app.take_replace_next_url()));
+        self.url_was_ready = ready;
+        crate::this_build::sync_browser_url(
+            Some(&collection),
+            api.as_ref(),
+            pending_api.as_ref(),
+            ready,
+            replace_only,
+        );
+    }
+
+    fn follow_url(&mut self, cx: &mut Context<Self>) {
+        let ready = self.state.read(cx).url_ready();
+        let elapsed = self.last_url_sync.map(|last| last.elapsed());
+        if (!self.url_was_ready && ready) || elapsed.is_none_or(|elapsed| elapsed >= URL_SYNC_GAP) {
+            self.sync_url_now(cx);
+            return;
+        }
+        if self.url_sync_task.is_none() {
+            let wait = URL_SYNC_GAP.saturating_sub(elapsed.unwrap_or(URL_SYNC_GAP));
+            self.url_sync_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| this.sync_url_now(cx));
+            }));
+        }
     }
 
     /// F1.5: the window is named after the opened API, or the project

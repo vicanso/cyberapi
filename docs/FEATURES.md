@@ -29,6 +29,7 @@ A version in italics is in nightly builds until that release.
 - Undo a delete from its notice within 10 seconds. It comes back where it was, with what it held and its pins. Its APIs' response history does not (*0.4.1*).
 - ⌘/Ctrl-Enter sends, ⌘/Ctrl-N adds an API, ⌘/Ctrl-F finds one, ⌘/Ctrl-L goes to the address. Arrow keys walk the tree. Delete and ⌘/Ctrl-D delete and duplicate. A list shows every shortcut.
 - ⌘/Ctrl-K opens the command palette on any page: find an API in any project (name, path, folder, method, pinyin), open a project, switch the environment, or run a command (new API, import, run, load test, recent responses, settings).
+- In the web version, opening a project or selecting an API updates the browser URL (`#project=…` / `#project=…&api=…`) so links can be copied and shared directly (*0.9.2*).
 
 ## Requests
 

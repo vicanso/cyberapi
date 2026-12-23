@@ -240,6 +240,7 @@ web-sys = { version = "0.3.106", features = [
     "File",
     "FileList",
     "FileReader",
+    "History",
     "HtmlAnchorElement",
     "HtmlElement",
     "HtmlInputElement",

@@ -349,6 +349,7 @@
         try {
           try {
             if (docsReturn) sessionStorage.setItem(DOCS_RETURN, docsReturn);
+            else if (isProjectHash(location.hash)) sessionStorage.setItem(HASH_RETURN, location.hash);
           } catch {
             // Storage can be blocked. The sign-in itself still starts.
           }
@@ -404,6 +405,25 @@
 
   const tooMany = (res) =>
     t("too_many", { minutes: Math.max(1, Math.ceil(Number(res.headers.get("retry-after") || 60) / 60)) });
+
+  // Preserve `#project=…` deep links across single sign-on redirects.
+  const HASH_RETURN = "cyberapi-hash-return";
+  const isProjectHash = (hash) => {
+    if (!hash || !hash.startsWith("#")) return false;
+    const params = new URLSearchParams(hash.slice(1));
+    return Boolean(params.get("project")) && !params.has("invite");
+  };
+  try {
+    const savedHash = sessionStorage.getItem(HASH_RETURN);
+    if (savedHash) {
+      sessionStorage.removeItem(HASH_RETURN);
+      if (!location.hash && isProjectHash(savedHash)) {
+        history.replaceState(null, "", location.pathname + location.search + savedHash);
+      }
+    }
+  } catch {
+    // Private mode can refuse storage.
+  }
 
   // The token of the invitation this link carries. After `#`, so no server
   // sees or logs it; it leaves the address once it is no longer needed.
@@ -548,6 +568,12 @@
         if (event.persisted) checkSession();
       });
       mod.set_page_visible(!document.hidden);
+      const syncLocationHash = () => {
+        if (new URLSearchParams(location.hash.slice(1)).get("invite")) return;
+        mod.set_location_hash?.(location.hash);
+      };
+      window.addEventListener("popstate", syncLocationHash);
+      window.addEventListener("hashchange", syncLocationHash);
       const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
       if (reducedMotion && mod.set_system_reduce_motion) {
         mod.set_system_reduce_motion(reducedMotion.matches);

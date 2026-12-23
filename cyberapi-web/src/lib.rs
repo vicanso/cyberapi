@@ -171,6 +171,17 @@ pub fn set_system_reduce_motion(reduced: bool) {
     });
 }
 
+/// Applies a browser `popstate` / `hashchange` location hash to the running app.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn set_location_hash(hash: String) {
+    APP.with(|slot| {
+        if let Some(app) = slot.borrow().as_ref() {
+            app.update(|cx| cyberapi_gui::apply_location_hash(&hash, cx));
+        }
+    });
+}
+
 // The page is the process: it lives until the tab closes, and so does this.
 #[cfg(target_family = "wasm")]
 thread_local! {

@@ -67,6 +67,33 @@ pub fn set_system_reduce_motion(reduced: bool, cx: &mut App) {
     }
 }
 
+/// Applies a browser `popstate` / `hashchange` location hash to the running app.
+pub fn apply_location_hash(hash: &str, cx: &mut App) {
+    use gpui_kit::component::WindowExt as _;
+
+    if !this_build::accept_external_hash(hash) {
+        return;
+    }
+    let target = this_build::parse_browser_hash(hash);
+    if matches!(target, this_build::BrowserHash::Other) {
+        return;
+    }
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, cx| {
+            if views::has_active_side_drawer(window, cx) {
+                views::close_side_drawer(window, cx);
+            }
+            if window.has_active_dialog(cx) {
+                window.close_all_dialogs(cx);
+            }
+        });
+    }
+    if let Some(store) = cx.try_global::<AppStore>() {
+        let state = store.state().clone();
+        state.update(cx, |state, cx| state.open_browser_hash(target, cx));
+    }
+}
+
 use crate::root::CyberApi;
 use crate::states::AppStore;
 use crate::views::StartupError;

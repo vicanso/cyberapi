@@ -3,7 +3,7 @@
 
 use super::{AiRoute, AiState, LocalMcpState, ServerState, ServerStatus, UpdateState, run_serial, run_store};
 use crate::json_view_local::JsonView;
-use crate::this_build::DeepLink;
+use crate::this_build::{BrowserHash, DeepLink};
 use crate::{Extras, this_build};
 use async_lock::Mutex;
 use cyberapi_core::collection::SortOrder;
@@ -66,6 +66,9 @@ impl AppStore {
             importing: None,
             selecting: None,
             deep_link: None,
+            booting_route: false,
+            replace_next_url: false,
+            nav_gen: 0,
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
@@ -138,6 +141,9 @@ impl AppStore {
             importing: None,
             selecting: None,
             deep_link: None,
+            booting_route: false,
+            replace_next_url: false,
+            nav_gen: 0,
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
@@ -168,6 +174,9 @@ impl AppStore {
             importing: None,
             selecting: None,
             deep_link: None,
+            booting_route: false,
+            replace_next_url: false,
+            nav_gen: 0,
             save_task: None,
             saves: Arc::default(),
             backing_up: None,
@@ -417,6 +426,12 @@ pub struct AppState {
     selecting: Option<(CollectionId, ItemId)>,
     /// G7 / R16a: deep link target to open inside the project once its workspace opens.
     deep_link: Option<DeepLink>,
+    /// True while an automatic startup or deep-link route lookup is still in flight.
+    booting_route: bool,
+    /// True when the next URL sync should replace history rather than push a new entry.
+    replace_next_url: bool,
+    /// Monotonic counter invalidating stale async route resolutions.
+    nav_gen: u64,
     /// A save waiting for a drag or a resize to settle.
     save_task: Option<Task<()>>,
     /// The saves of the settings, one at a time in the order made: each
@@ -454,6 +469,14 @@ impl AppState {
 
     pub fn take_pending_self_check(&mut self) -> bool {
         std::mem::take(&mut self.pending_self_check)
+    }
+
+    pub fn is_route_settling(&self) -> bool {
+        self.booting_route || self.opening.is_some()
+    }
+
+    pub fn take_replace_next_url(&mut self) -> bool {
+        std::mem::take(&mut self.replace_next_url)
     }
 
     pub fn request_self_check(&mut self, cx: &mut Context<Self>) {
@@ -529,6 +552,7 @@ impl AppState {
 
     /// F2.7.
     pub fn open_collection(&mut self, collection: Collection, cx: &mut Context<Self>) {
+        self.nav_gen = self.nav_gen.wrapping_add(1);
         let store = AppStore::global(cx);
         let server = store.server().map(|server| server.read(cx));
         if (self.me.is_none() && store.signs_in()) || server.is_some_and(|server| !server.ready()) {
@@ -540,6 +564,7 @@ impl AppState {
         if server.is_some_and(|server| server.hides(&collection.id)) {
             return self.go_home(cx);
         }
+        self.booting_route = false;
         self.remember_page(Some(collection.id.clone()), cx);
         self.route = Route::Workspace(collection);
         cx.notify();
@@ -569,29 +594,83 @@ impl AppState {
         }
     }
 
-    /// Opens the project named by `link` and keeps the inner dialog target for workspace startup.
+    /// Opens the project named by `link` and keeps the inner API or dialog target for workspace startup.
     pub fn open_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
-        let collection_id = match &link {
-            DeepLink::RunRecord { collection, .. } | DeepLink::Version { collection, .. } => collection.clone(),
-        };
-        self.deep_link = Some(link);
+        self.nav_gen = self.nav_gen.wrapping_add(1);
+        let nav_gen = self.nav_gen;
+        self.booting_route = true;
+        self.replace_next_url = true;
+        let collection_id = link.collection().clone();
+        match link {
+            DeepLink::Project { collection, api } => {
+                self.deep_link = None;
+                self.selecting = api.map(|api| (collection, api));
+            }
+            link @ (DeepLink::RunRecord { .. } | DeepLink::Version { .. }) => {
+                self.selecting = None;
+                self.deep_link = Some(link);
+            }
+        }
         let call = AppStore::global(cx).storage().collections().get(collection_id);
-        run_store(cx, call, |this, result, cx| match result {
-            Ok(collection) => this.open_collection(collection, cx),
-            Err(_) => {
-                this.deep_link = None;
-                this.reopen_last_page(cx);
+        run_store(cx, call, move |this, result, cx| {
+            if this.nav_gen != nav_gen {
+                return;
+            }
+            match result {
+                Ok(collection) => this.open_collection(collection, cx),
+                Err(error) => {
+                    this.replace_next_url = true;
+                    this.go_home(cx);
+                    cx.emit(AppEvent::Failed(error));
+                }
             }
         });
     }
 
+    /// Returns whether a pending deep-link dialog target targets `id`.
+    pub fn has_deep_link(&self, id: &CollectionId) -> bool {
+        self.deep_link.as_ref().is_some_and(|link| link.collection() == id)
+    }
+
     /// Consumes the pending deep-link dialog target when opening `id`.
     pub fn take_deep_link(&mut self, id: &CollectionId) -> Option<DeepLink> {
-        let matches = match &self.deep_link {
-            Some(DeepLink::RunRecord { collection, .. } | DeepLink::Version { collection, .. }) => collection == id,
-            None => false,
-        };
+        let matches = self.has_deep_link(id);
         if matches { self.deep_link.take() } else { None }
+    }
+
+    /// Navigates to a browser URL hash (`popstate`, `hashchange`, or pasted deep link).
+    pub fn open_browser_hash(&mut self, target: BrowserHash, cx: &mut Context<Self>) {
+        match target {
+            BrowserHash::Other => {}
+            BrowserHash::Dashboard => {
+                self.replace_next_url = true;
+                if self.route != Route::Dashboard || self.is_route_settling() {
+                    self.go_home(cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            BrowserHash::DeepLink(link) => {
+                self.replace_next_url = true;
+                if !self.is_route_settling()
+                    && matches!(&self.route, Route::Workspace(current) if &current.id == link.collection())
+                {
+                    match link {
+                        DeepLink::Project { collection, api } => {
+                            self.deep_link = None;
+                            self.selecting = api.map(|api| (collection, api));
+                        }
+                        link @ (DeepLink::RunRecord { .. } | DeepLink::Version { .. }) => {
+                            self.selecting = None;
+                            self.deep_link = Some(link);
+                        }
+                    }
+                    cx.notify();
+                } else {
+                    self.open_deep_link(link, cx);
+                }
+            }
+        }
     }
 
     /// What to import into `id` as it opens, once.
@@ -615,6 +694,11 @@ impl AppState {
 
     /// F2.8.
     pub fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.nav_gen = self.nav_gen.wrapping_add(1);
+        self.booting_route = false;
+        self.opening = None;
+        self.selecting = None;
+        self.deep_link = None;
         self.remember_page(None, cx);
         self.route = Route::Dashboard;
         cx.notify();
@@ -634,12 +718,27 @@ impl AppState {
         let Some(id) = self.prefs.last_collection.clone() else {
             return;
         };
+        self.nav_gen = self.nav_gen.wrapping_add(1);
+        let nav_gen = self.nav_gen;
+        self.booting_route = true;
+        self.replace_next_url = true;
         let call = AppStore::global(cx).storage().collections().get(id);
-        run_store(cx, call, |this, result, cx| match result {
-            // Not if the reader has gone somewhere meanwhile.
-            Ok(collection) if this.route == Route::Dashboard => this.open_collection(collection, cx),
-            Ok(_) => {}
-            Err(_) => this.remember_page(None, cx),
+        run_store(cx, call, move |this, result, cx| {
+            if this.nav_gen != nav_gen {
+                return;
+            }
+            match result {
+                // Not if the reader has gone somewhere meanwhile.
+                Ok(collection) if this.route == Route::Dashboard => this.open_collection(collection, cx),
+                Ok(_) => {
+                    this.booting_route = false;
+                }
+                Err(_) => {
+                    this.booting_route = false;
+                    this.remember_page(None, cx);
+                    cx.notify();
+                }
+            }
         });
     }
 
@@ -1540,5 +1639,89 @@ mod tests {
         state_admin.update(cx, |s, cx| s.reload_me(cx));
         cx.run_until_parked();
         assert!(!state_admin.read_with(cx, |s, _| s.has_pending_self_check()));
+    }
+
+    #[gpui_kit::test]
+    async fn project_deep_links_and_browser_hash_navigation_update_route_and_selection(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let shop = create(&store, "shop");
+        let (state, events) = launch(&store, cx);
+        let api1 = ItemId::new("01API1");
+        let api2 = ItemId::new("01API2");
+
+        // 1. Opening a project+API deep link settles on the workspace and hands over the target API once.
+        state.update(cx, |state, cx| {
+            state.open_deep_link(
+                DeepLink::Project {
+                    collection: shop.id.clone(),
+                    api: Some(api1.clone()),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        state.update(cx, |state, _| {
+            assert_eq!(state.route(), &Route::Workspace(shop.clone()));
+            assert!(!state.is_route_settling());
+            assert!(state.take_replace_next_url());
+            assert_eq!(state.take_selecting(&shop.id), Some(api1.clone()));
+            assert_eq!(state.take_selecting(&shop.id), None);
+        });
+
+        // 2. Navigating via browser hash within the same open project selects the new API in-place.
+        let notifies: Rc<RefCell<usize>> = Rc::default();
+        let notifies_ref = notifies.clone();
+        cx.update(|cx| {
+            cx.observe(&state, move |_, _| {
+                *notifies_ref.borrow_mut() += 1;
+            })
+        })
+        .detach();
+        state.update(cx, |state, cx| {
+            state.open_browser_hash(
+                BrowserHash::DeepLink(DeepLink::Project {
+                    collection: shop.id.clone(),
+                    api: Some(api2.clone()),
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(*notifies.borrow() >= 1);
+        state.update(cx, |state, _| {
+            assert_eq!(state.route(), &Route::Workspace(shop.clone()));
+            assert!(!state.is_route_settling());
+            assert!(state.take_replace_next_url());
+            assert_eq!(state.take_selecting(&shop.id), Some(api2));
+        });
+
+        // 3. Navigating to the empty hash returns to Dashboard.
+        state.update(cx, |state, cx| {
+            state.open_browser_hash(BrowserHash::Dashboard, cx);
+        });
+        cx.run_until_parked();
+        state.update(cx, |state, _| {
+            assert_eq!(state.route(), &Route::Dashboard);
+            assert!(!state.is_route_settling());
+            assert!(state.take_replace_next_url());
+        });
+
+        // 4. Opening a nonexistent project deep link settles on Dashboard and reports an error.
+        state.update(cx, |state, cx| {
+            state.open_deep_link(
+                DeepLink::Project {
+                    collection: CollectionId::new("missing"),
+                    api: Some(api1),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        state.update(cx, |state, _| {
+            assert_eq!(state.route(), &Route::Dashboard);
+            assert!(!state.is_route_settling());
+            assert!(state.take_replace_next_url());
+        });
+        assert!(events.borrow().iter().any(|event| event.starts_with("store:")));
     }
 }

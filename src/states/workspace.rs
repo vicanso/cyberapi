@@ -2962,6 +2962,17 @@ impl WorkspaceState {
         });
     }
 
+    /// Whether initial tree + prefs loading and any pending API selection have
+    /// settled so the browser URL may reflect the active selection.
+    pub fn url_ready(&self) -> bool {
+        self.load == Load::Loaded && self.prefs_read && self.waiting_select.is_none()
+    }
+
+    /// Pending API requested via deep link or command palette before load finished.
+    pub fn waiting_select(&self) -> Option<&ItemId> {
+        self.waiting_select.as_ref()
+    }
+
     /// F2: `api` selected as soon as the project has loaded.
     pub fn select_when_loaded(&mut self, api: ItemId, cx: &mut Context<Self>) {
         self.waiting_select = Some(api);
@@ -2999,10 +3010,16 @@ impl WorkspaceState {
             self.ensure_source_poll(cx);
             self.refresh_opted_in_sources(cx);
         }
-        if let Some(api) = self.waiting_select.take()
-            && self.data.apis.iter().any(|found| found.id == api)
-        {
-            self.select(&api, cx);
+        if let Some(api) = self.waiting_select.take() {
+            if self.data.apis.iter().any(|found| found.id == api) {
+                self.select(&api, cx);
+            } else {
+                cx.emit(WorkspaceEvent::Failed(StoreError::not_found(
+                    cyberapi_store::Entity::Api,
+                    api.to_string(),
+                )));
+                cx.notify();
+            }
         }
     }
 
@@ -10178,5 +10195,38 @@ mod tests {
         assert!(recorded[2].1.contains("## Base URL\n"));
         assert!(!recorded[2].1.contains("top-secret-bearer"));
         assert!(!recorded[2].1.contains("secret-host.internal"));
+    }
+
+    #[gpui_kit::test]
+    async fn selecting_missing_api_on_load_emits_not_found_and_settles_url_ready(cx: &mut TestAppContext) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let state = open(&storage, collection.clone(), cx);
+        let events: Rc<RefCell<Vec<StoreError>>> = Rc::default();
+        let heard = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&state, move |_, event, _| {
+                if let WorkspaceEvent::Failed(error) = event {
+                    heard.borrow_mut().push(error.clone());
+                }
+            })
+            .detach();
+        });
+
+        state.update(cx, |state, cx| state.select_when_loaded(ItemId::new("missing-api"), cx));
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            assert!(state.url_ready());
+            assert_eq!(state.waiting_select(), None);
+            assert_eq!(state.opened_api(), None);
+        });
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [StoreError::NotFound {
+                what: cyberapi_store::Entity::Api,
+                ..
+            }]
+        ));
     }
 }
