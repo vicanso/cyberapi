@@ -285,7 +285,7 @@ category = "public.app-category.developer-tools"
 short_description = "A fast, native HTTP API client"
 copyright = "Copyright © 2022-2026 Tree Xie"
 osx_minimum_system_version = "11.0"
-deb_depends = ["libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libvulkan1"]
+deb_depends = ["libfontconfig1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libvulkan1"]
 
 # Unoptimized, turso_parser's recursive expression parser puts ~122 KB on the
 # stack per nesting level, enough to overflow a 512 KB worker thread.

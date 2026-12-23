@@ -13,8 +13,9 @@
 # names the .deb for Cargo.toml's, so it is renamed, and the package inside
 # keeps that version.
 #
-# On Linux, setting CYBERAPI_LINUX_GLIBC228=1 builds cyberapi-cli inside an
-# AlmaLinux 8 (glibc 2.28) container via scripts/linux-glibc228-build.sh.
+# On Linux, setting CYBERAPI_LINUX_GLIBC228=1 builds the standard `cyberapi`
+# GUI binary (when variant != fast) and `cyberapi-cli` inside an AlmaLinux 8
+# (glibc 2.28) container via scripts/linux-glibc228-build.sh.
 #
 # Setting CYBERAPI_TARGET builds and names packages for that Rust target triple
 # instead of the host triple (e.g. x86_64-apple-darwin on Apple Silicon).
@@ -147,7 +148,18 @@ case "$(uname -s)" in
   Linux)
     if [ "$VARIANT" != "fast" ]; then
       need_bundle
-      cargo bundle "${CARGO_GUI_ARGS[@]}" --format deb
+      if [ "${CYBERAPI_LINUX_GLIBC228:-}" = 1 ]; then
+        if [ -n "${CYBERAPI_TARGET:-}" ]; then
+          echo "error: CYBERAPI_LINUX_GLIBC228 does not support cross CYBERAPI_TARGET ($CYBERAPI_TARGET)" >&2
+          exit 1
+        fi
+        scripts/linux-glibc228-build.sh cyberapi-gui
+        mkdir -p "$RELEASE_DIR"
+        cp "${TARGET_DIR}-glibc228/release/cyberapi" "$RELEASE_DIR/cyberapi"
+        CARGO_BUNDLE_SKIP_BUILD=1 cargo bundle "${CARGO_GUI_ARGS[@]}" --format deb
+      else
+        cargo bundle "${CARGO_GUI_ARGS[@]}" --format deb
+      fi
       for deb in "$RELEASE_DIR"/bundle/deb/*.deb; do
         named=$(basename "$deb")
         named=${named/"_${CARGO_VERSION}_"/"_${VERSION}_"}

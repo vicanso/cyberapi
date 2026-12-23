@@ -46,8 +46,9 @@ jobs:
         include:
           - { name: macOS aarch64, os: macos-latest, artifact: macos-aarch64, variant: standard }
           - { name: macOS x86_64, os: macos-latest, target: x86_64-apple-darwin, artifact: macos-x86_64, variant: standard }
-          # 22.04, not the newest: its glibc (2.35) is the oldest the
-          # desktop GUI binary then asks for (cyberapi-cli uses glibc 2.28).
+          # Standard Linux desktop GUI and cyberapi-cli build inside
+          # almalinux:8 (glibc 2.28); the fast variant builds on ubuntu-22.04
+          # (glibc 2.35).
           - { name: Linux x86_64, os: ubuntu-22.04, artifact: ubuntu-22.04, variant: standard }
           - { name: Linux aarch64, os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm, variant: standard }
           - { name: Windows x86_64, os: windows-latest, artifact: windows-latest, variant: standard }
@@ -158,6 +159,7 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           gui_checked=0
+          deb_checked=0
           cli_checked=0
           for archive in target/desktop-dist/*.tar.gz; do
             case "$(basename "$archive")" in
@@ -170,15 +172,25 @@ jobs:
               cyberapi-*)
                 mkdir -p "$work/gui"
                 tar -xzf "$archive" -C "$work/gui" --strip-components=1
-                scripts/check-glibc.sh "$work/gui/cyberapi" 2.35
+                if [ "$VARIANT" = "fast" ]; then
+                  scripts/check-glibc.sh "$work/gui/cyberapi" 2.35
+                else
+                  scripts/check-glibc.sh --gui-needed "$work/gui/cyberapi" 2.28
+                fi
                 gui_checked=$((gui_checked + 1))
                 ;;
             esac
           done
+          for deb in target/desktop-dist/*.deb; do
+            mkdir -p "$work/deb"
+            dpkg-deb -x "$deb" "$work/deb"
+            scripts/check-glibc.sh --gui-needed "$work/deb/usr/bin/cyberapi" 2.28
+            deb_checked=$((deb_checked + 1))
+          done
           if [ "$VARIANT" = "fast" ]; then
-            [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 0 ]
+            [ "$gui_checked" -eq 1 ] && [ "$deb_checked" -eq 0 ] && [ "$cli_checked" -eq 0 ]
           else
-            [ "$gui_checked" -eq 1 ] && [ "$cli_checked" -eq 1 ]
+            [ "$gui_checked" -eq 1 ] && [ "$deb_checked" -eq 1 ] && [ "$cli_checked" -eq 1 ]
           fi
       - uses: actions/upload-artifact@v7
         with:

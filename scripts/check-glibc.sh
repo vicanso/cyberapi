@@ -1,22 +1,35 @@
 #!/usr/bin/env bash
 # Verify that an ELF binary requires no glibc symbol version newer than
 # <max-glibc-version>, and optionally check that DT_NEEDED entries only
-# reference the minimal glibc / libgcc runtime libraries.
+# reference the minimal glibc / libgcc runtime libraries or the GUI runtime
+# allowlist.
 #
 # Usage:
-#   scripts/check-glibc.sh [--strict-needed] <elf-binary> <max-glibc-version>
+#   scripts/check-glibc.sh [--strict-needed | --gui-needed] <elf-binary> <max-glibc-version>
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--strict-needed] <elf-binary> <max-glibc-version>" >&2
+  echo "usage: $0 [--strict-needed | --gui-needed] <elf-binary> <max-glibc-version>" >&2
   exit 2
 }
 
-strict_needed=0
+needed_mode=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --strict-needed)
-      strict_needed=1
+      if [ -n "$needed_mode" ] && [ "$needed_mode" != "strict" ]; then
+        echo "error: --strict-needed and --gui-needed cannot be combined" >&2
+        usage
+      fi
+      needed_mode="strict"
+      shift
+      ;;
+    --gui-needed)
+      if [ -n "$needed_mode" ] && [ "$needed_mode" != "gui" ]; then
+        echo "error: --strict-needed and --gui-needed cannot be combined" >&2
+        usage
+      fi
+      needed_mode="gui"
       shift
       ;;
     -h | --help)
@@ -164,15 +177,17 @@ else
   echo "DT_NEEDED: (none)"
 fi
 
-if [ "$strict_needed" -eq 1 ]; then
+if [ -n "$needed_mode" ]; then
   if [ ${#needed_libs[@]} -eq 0 ]; then
-    echo "error: --strict-needed expected DT_NEEDED entries in $BIN, found none" >&2
+    echo "error: --${needed_mode}-needed expected DT_NEEDED entries in $BIN, found none" >&2
     exit 1
   fi
   disallowed=()
   for lib in "${needed_libs[@]}"; do
-    case "$lib" in
-      libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | librt.so.1 | libgcc_s.so.1 | ld-linux-x86-64.so.2 | ld-linux-aarch64.so.1)
+    case "$needed_mode:$lib" in
+      *:libc.so.6 | *:libm.so.6 | *:libdl.so.2 | *:libpthread.so.0 | *:librt.so.1 | *:libgcc_s.so.1 | *:ld-linux-x86-64.so.2 | *:ld-linux-aarch64.so.1)
+        ;;
+      gui:libstdc++.so.6 | gui:libfontconfig.so.1 | gui:libxkbcommon.so.0 | gui:libxkbcommon-x11.so.0 | gui:libxcb.so.1)
         ;;
       *)
         disallowed+=("$lib")

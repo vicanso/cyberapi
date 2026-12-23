@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build a single Linux workspace package (`cyberapi-cli` or `cyberapi-bridge`)
-# inside an AlmaLinux 8 (glibc 2.28) container while reusing the host's pinned
-# Rust toolchain sysroot and Cargo registry cache.
+# Build a single Linux workspace package (`cyberapi-gui`, `cyberapi-cli`, or
+# `cyberapi-bridge`) inside an AlmaLinux 8 (glibc 2.28) container while reusing
+# the host's pinned Rust toolchain sysroot and Cargo registry cache.
 #
 # Usage:
-#   scripts/linux-glibc228-build.sh <cyberapi-cli|cyberapi-bridge>
+#   scripts/linux-glibc228-build.sh <cyberapi-gui|cyberapi-cli|cyberapi-bridge>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-  echo "usage: $0 <cyberapi-cli|cyberapi-bridge>" >&2
+  echo "usage: $0 <cyberapi-gui|cyberapi-cli|cyberapi-bridge>" >&2
   exit 2
 }
 
@@ -18,14 +18,31 @@ PACKAGE=$1
 
 BASE_IMAGE="${CYBERAPI_GLIBC228_IMAGE:-almalinux:8}"
 case "$PACKAGE" in
+  cyberapi-gui)
+    IMAGE="cyberapi-glibc228-gui"
+    BIN_NAME="cyberapi"
+    CHECK_FLAG="--gui-needed"
+    DNF_EXTRA="--enablerepo=powertools"
+    # freetype-sys builds bundled FreeType 2.13 in C++ mode (`gcc-c++`) because
+    # AlmaLinux 8's freetype2 is older than 24.3.18. Wayland, Vulkan, and EGL
+    # are loaded via dlopen at runtime; only fontconfig, xkbcommon, and libxcb
+    # are linked dynamically.
+    PKGS="gcc gcc-c++ make pkgconf-pkg-config binutils ca-certificates fontconfig-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel"
+    ;;
   cyberapi-cli)
     IMAGE="cyberapi-glibc228-cli"
+    BIN_NAME="cyberapi-cli"
+    CHECK_FLAG="--strict-needed"
+    DNF_EXTRA=""
     # gcc + binutils also compile `rquickjs-sys` (QuickJS C11 via bundled
     # bindings; `bindgen` is disabled so no clang/libclang is needed).
     PKGS="gcc binutils ca-certificates"
     ;;
   cyberapi-bridge)
     IMAGE="cyberapi-glibc228-bridge"
+    BIN_NAME="cyberapi-bridge"
+    CHECK_FLAG="--strict-needed"
+    DNF_EXTRA=""
     # perl-core is required on AlmaLinux 8 for vendored OpenSSL's Configure
     # (FindBin, IPC::Cmd, File::Compare). gcc + binutils compile native
     # `rquickjs-sys` (bundled bindings); wasm assets in `cyberapi-web/www/`
@@ -68,10 +85,15 @@ fi
 echo "==> building glibc 2.28 container image ($IMAGE from $BASE_IMAGE)"
 docker build -t "$IMAGE" - <<EOF
 FROM ${BASE_IMAGE}
-RUN dnf install -y ${PKGS} && dnf clean all
+RUN dnf install -y ${DNF_EXTRA:+$DNF_EXTRA }${PKGS} && dnf clean all
 EOF
 
 echo "==> building $PACKAGE in $IMAGE (target dir: $GLIBC_TARGET_DIR)"
+if [ "$PACKAGE" = "cyberapi-gui" ]; then
+  set -- -p cyberapi-gui --bin cyberapi
+else
+  set -- -p "$PACKAGE"
+fi
 docker run --rm --user "$(id -u):$(id -g)" \
   -e CARGO_HOME=/cargo \
   -e CARGO_TARGET_DIR=/target \
@@ -88,6 +110,6 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -v "$TOOLCHAIN_SYSROOT:/toolchain:ro" \
   -w /src \
   "$IMAGE" \
-  sh -eu -c 'mkdir -p /tmp/cyberapi-home && export HOME=/tmp/cyberapi-home && exec cargo build --release --locked -p "$1"' _ "$PACKAGE"
+  sh -eu -c 'mkdir -p /tmp/cyberapi-home && export HOME=/tmp/cyberapi-home && exec cargo build --release --locked "$@"' _ "$@"
 
-scripts/check-glibc.sh --strict-needed "$GLIBC_TARGET_DIR/release/$PACKAGE" 2.28
+scripts/check-glibc.sh "$CHECK_FLAG" "$GLIBC_TARGET_DIR/release/$BIN_NAME" 2.28
