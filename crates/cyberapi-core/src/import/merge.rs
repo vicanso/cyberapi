@@ -493,9 +493,13 @@ fn synced_auth(existing: &crate::auth::Auth, imported: &crate::auth::Auth) -> cr
             grant: given.grant,
             token_url: given.token_url.clone(),
             authorization_url: given.authorization_url.clone(),
+            device_authorization_url: given.device_authorization_url.clone(),
             redirect_port: given.redirect_port,
             client_id: kept_secret(&mine.client_id, &given.client_id),
             client_secret: kept_secret(&mine.client_secret, &given.client_secret),
+            client_assertion_alg: given.client_assertion_alg,
+            client_private_key: kept_secret(&mine.client_private_key, &given.client_private_key),
+            client_key_id: given.client_key_id.clone(),
             username: kept_secret(&mine.username, &given.username),
             password: kept_secret(&mine.password, &given.password),
             scope: given.scope.clone(),
@@ -1975,5 +1979,42 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn oauth_sync_keeps_local_private_key_when_incoming_is_empty() {
+        use crate::jwt_bearer::JwtAlgorithm;
+        use crate::oauth::{ClientAuth, Grant, OAuth2};
+
+        let mine = Auth::from(OAuth2 {
+            grant: Grant::DeviceCode,
+            device_authorization_url: "https://id.test/device/old".into(),
+            token_url: "https://id.test/token".into(),
+            client_id: "my-client".into(),
+            client_auth: ClientAuth::PrivateKeyJwt,
+            client_assertion_alg: JwtAlgorithm::RS256,
+            client_private_key: "my-local-pem".into(),
+            client_key_id: "old-kid".into(),
+            ..Default::default()
+        });
+        let incoming = Auth::from(OAuth2 {
+            grant: Grant::DeviceCode,
+            device_authorization_url: "https://id.test/device/new".into(),
+            token_url: "https://id.test/token".into(),
+            client_id: String::new(),
+            client_auth: ClientAuth::PrivateKeyJwt,
+            client_assertion_alg: JwtAlgorithm::ES256,
+            client_private_key: String::new(),
+            client_key_id: "new-kid".into(),
+            ..Default::default()
+        });
+        let Auth::OAuth2(merged) = synced_auth(&mine, &incoming) else {
+            panic!("expected oauth2");
+        };
+        assert_eq!(merged.device_authorization_url, "https://id.test/device/new");
+        assert_eq!(merged.client_id, "my-client");
+        assert_eq!(merged.client_private_key, "my-local-pem");
+        assert_eq!(merged.client_assertion_alg, JwtAlgorithm::ES256);
+        assert_eq!(merged.client_key_id, "new-kid");
     }
 }

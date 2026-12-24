@@ -233,6 +233,7 @@ fn auth(mode: &str, find: &dyn Fn(&str) -> Vec<KvParam>, target: &str, lost: &mu
                 "password" => Grant::Password,
                 "authorization_code" => Grant::AuthorizationCode,
                 "implicit" => Grant::Implicit,
+                "device_code" | "urn:ietf:params:oauth:grant-type:device_code" => Grant::DeviceCode,
                 _ => {
                     let kind = if grant_type.trim().is_empty() {
                         "oauth2".to_string()
@@ -251,6 +252,7 @@ fn auth(mode: &str, find: &dyn Fn(&str) -> Vec<KvParam>, target: &str, lost: &mu
                 grant,
                 token_url: field("access_token_url"),
                 authorization_url,
+                device_authorization_url: field("device_authorization_url"),
                 redirect_port: crate::oauth::redirect_port_of(&field("callback_url")),
                 client_id: field("client_id"),
                 client_secret: field("client_secret"),
@@ -263,6 +265,7 @@ fn auth(mode: &str, find: &dyn Fn(&str) -> Vec<KvParam>, target: &str, lost: &mu
                     "basic_auth_header" => ClientAuth::Header,
                     _ => ClientAuth::Body,
                 },
+                ..Default::default()
             })
         }
         "awsv4" => {

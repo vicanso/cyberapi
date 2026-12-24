@@ -22,7 +22,7 @@ use cyberapi_core::mcp::{
 use cyberapi_core::model::{
     ApiSetting, Collection, ContentType, Environment, HttpMethod, KvParam, ProjectSettings, VariableCategory,
 };
-use cyberapi_core::oauth::Grant;
+use cyberapi_core::oauth::{ClientAuth, Grant};
 use cyberapi_core::response::{BodyKind, HttpResponse};
 use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
 use cyberapi_core::version;
@@ -467,11 +467,21 @@ fn auth_json(auth: &Auth) -> Json {
                 Grant::Password => "password",
                 Grant::AuthorizationCode => "authorization_code",
                 Grant::Implicit => "implicit",
+                Grant::DeviceCode => "device_code",
             },
             "tokenUrl": oauth.token_url,
             "authorizationUrl": oauth.authorization_url,
+            "deviceAuthorizationUrl": oauth.device_authorization_url,
+            "clientAuth": match oauth.client_auth {
+                ClientAuth::Header => "header",
+                ClientAuth::Body => "body",
+                ClientAuth::PrivateKeyJwt => "private_key_jwt",
+            },
             "clientId": oauth.client_id,
             "clientSecret": masked("secret", &oauth.client_secret),
+            "clientAssertionAlg": oauth.client_assertion_alg.as_str(),
+            "clientKeyId": oauth.client_key_id,
+            "clientPrivateKey": masked("clientPrivateKey", &oauth.client_private_key),
             "username": oauth.username,
             "password": masked("password", &oauth.password),
             "scope": oauth.scope,
@@ -1434,5 +1444,80 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[test]
+    fn get_api_masks_client_private_key_and_send_api_refuses_headless_device_code() {
+        use cyberapi_core::jwt_bearer::JwtAlgorithm;
+        use cyberapi_core::oauth::OAuth2;
+
+        pollster::block_on(async {
+            let storage = MemoryStore::new().storage();
+            let col = storage
+                .collections()
+                .create(cyberapi_store::NewCollection {
+                    name: "OAuthMcp".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("collection");
+            let mut created = storage
+                .tree()
+                .create_api(col.id.clone(), None, "DeviceApi".into())
+                .await
+                .expect("create api")
+                .item;
+            created.request.uri = "https://api.example.com/ok".into();
+            created.request.auth = Auth::from(OAuth2 {
+                grant: Grant::DeviceCode,
+                device_authorization_url: "https://id.test/device/code".into(),
+                token_url: "https://id.test/token".into(),
+                client_id: "dev".into(),
+                client_auth: ClientAuth::PrivateKeyJwt,
+                client_assertion_alg: JwtAlgorithm::ES256,
+                client_private_key: "-----BEGIN PRIVATE KEY-----\nMCP-PEM-SECRET\n-----END PRIVATE KEY-----".into(),
+                client_key_id: "k1".into(),
+                ..Default::default()
+            });
+            storage
+                .tree()
+                .save_request(col.id.clone(), created.id.clone(), created.request)
+                .await
+                .expect("save request");
+
+            let ctx = LocalMcpContext {
+                copies: None,
+                account: Arc::new(std::sync::RwLock::new(None)),
+                roles: Arc::new(std::sync::RwLock::new(Default::default())),
+                on_write: None,
+            };
+            let engine: Arc<dyn HttpEngine> = Arc::new(CookieRecordingEngine::default());
+
+            let (_, get_reply) = handle_local_with_context(
+                &storage,
+                &engine,
+                &ctx,
+                false,
+                true,
+                br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_api","arguments":{"project":"OAuthMcp","api":"DeviceApi"}}}"#,
+            )
+            .await;
+            let get_text = get_reply.unwrap_or_default();
+            assert!(!get_text.contains("MCP-PEM-SECRET"), "{get_text}");
+            assert!(get_text.contains("device_code"), "{get_text}");
+            assert!(get_text.contains("private_key_jwt"), "{get_text}");
+
+            let (_, send_reply) = handle_local_with_context(
+                &storage,
+                &engine,
+                &ctx,
+                true,
+                true,
+                br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_api","arguments":{"project":"OAuthMcp","api":"DeviceApi"}}}"#,
+            )
+            .await;
+            let send_text = send_reply.unwrap_or_default();
+            assert!(send_text.contains("device code"), "{send_text}");
+        });
     }
 }

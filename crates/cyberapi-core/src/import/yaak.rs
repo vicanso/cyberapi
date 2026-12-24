@@ -877,6 +877,7 @@ fn container_auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<A
                 "password" | "passwordcredentials" => Grant::Password,
                 "authorizationcode" | "authorizationcodewithpkce" | "pkce" => Grant::AuthorizationCode,
                 "implicit" => Grant::Implicit,
+                "devicecode" => Grant::DeviceCode,
                 _ => {
                     let kind = if grant_raw.trim().is_empty() {
                         "oauth2".to_string()
@@ -895,11 +896,11 @@ fn container_auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<A
                     (port != 0).then_some(port)
                 })
                 .unwrap_or(0);
-            let client_auth = if field(&["credentials", "clientAuth", "client_authentication"])
-                .to_ascii_lowercase()
-                .contains("body")
-            {
+            let client_auth_raw = field(&["credentials", "clientAuth", "client_authentication"]).to_ascii_lowercase();
+            let client_auth = if client_auth_raw.contains("body") {
                 ClientAuth::Body
+            } else if client_auth_raw.contains("private") {
+                ClientAuth::PrivateKeyJwt
             } else {
                 ClientAuth::Header
             };
@@ -907,6 +908,7 @@ fn container_auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<A
                 grant,
                 token_url: field(&["accessTokenUrl", "tokenUrl"]),
                 authorization_url: field(&["authorizationUrl", "authUrl"]),
+                device_authorization_url: field(&["deviceAuthorizationUrl", "device_authorization_url"]),
                 redirect_port,
                 client_id: field(&["clientId"]),
                 client_secret: field(&["clientSecret"]),
@@ -916,6 +918,7 @@ fn container_auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<A
                 audience: field(&["audience"]),
                 resource: field(&["resource"]),
                 client_auth,
+                ..Default::default()
             })
         }
         _ => {

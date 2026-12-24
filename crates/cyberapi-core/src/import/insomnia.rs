@@ -265,12 +265,14 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
         },
         // C4: the grants asked without a browser.
         "oauth2" => {
+            use crate::jwt_bearer::JwtAlgorithm;
             let grant_type = text(value, "grantType");
             let grant = match grant_type {
                 "client_credentials" => Grant::ClientCredentials,
                 "password" => Grant::Password,
                 "authorization_code" => Grant::AuthorizationCode,
                 "implicit" => Grant::Implicit,
+                "device_code" | "urn:ietf:params:oauth:grant-type:device_code" => Grant::DeviceCode,
                 _ => {
                     let kind = if grant_type.trim().is_empty() {
                         "oauth2".to_string()
@@ -281,6 +283,11 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                     return None;
                 }
             };
+            let client_auth = match text(value, "clientAuthentication") {
+                "private_key_jwt" | "privateKeyJwt" => ClientAuth::PrivateKeyJwt,
+                _ if value.get("credentialsInBody").and_then(Value::as_bool) == Some(true) => ClientAuth::Body,
+                _ => ClientAuth::Header,
+            };
             Auth::from(OAuth2 {
                 grant,
                 token_url: field("accessTokenUrl"),
@@ -288,18 +295,28 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                     let url = field("authorizationUrl");
                     if url.is_empty() { field("authUrl") } else { url }
                 },
+                device_authorization_url: {
+                    let url = field("deviceAuthorizationUrl");
+                    if url.is_empty() {
+                        field("device_authorization_url")
+                    } else {
+                        url
+                    }
+                },
                 redirect_port: crate::oauth::redirect_port_of(&field("redirectUri")),
                 client_id: field("clientId"),
                 client_secret: field("clientSecret"),
+                client_assertion_alg: JwtAlgorithm::parse(&field("clientAssertionAlg"))
+                    .filter(|alg| !alg.is_symmetric())
+                    .unwrap_or(JwtAlgorithm::RS256),
+                client_private_key: field("clientPrivateKey"),
+                client_key_id: field("clientKeyId"),
                 username: field("username"),
                 password: field("password"),
                 scope: field("scope"),
                 audience: field("audience"),
                 resource: field("resource"),
-                client_auth: match value.get("credentialsInBody").and_then(Value::as_bool) {
-                    Some(true) => ClientAuth::Body,
-                    _ => ClientAuth::Header,
-                },
+                client_auth,
             })
         }
         "aws" => Auth::from(crate::aws_sigv4::AwsSigV4 {
@@ -575,7 +592,7 @@ mod tests {
                  "url": "https://a.test/{% uuid 'v4' %}",
                  "headers": [{"name": "X-A", "value": "{% now 'iso-8601' %}"}],
                  "body": {"mimeType": "image/png", "fileName": "/tmp/a.bin"},
-                 "authentication": {"type": "oauth2", "grantType": "device_code"},
+                 "authentication": {"type": "oauth2", "grantType": "token_exchange"},
                  "preRequestScript": "console.log('req');",
                  "afterResponseScript": "insomnia.test('ok', () => {});"}
             ]
@@ -610,7 +627,7 @@ mod tests {
                 Lost {
                     target: "Auth / Upload".into(),
                     kind: LostKind::Auth {
-                        kind: "oauth2 (device_code)".into(),
+                        kind: "oauth2 (token_exchange)".into(),
                     },
                 },
                 Lost {

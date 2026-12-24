@@ -209,7 +209,9 @@ pub fn tree_data(json: &Value) -> TreeData {
     data
 }
 
-fn folder_record(folder: &Folder) -> Record {
+fn folder_record_masked(folder: &Folder) -> Record {
+    let mut settings = folder.settings.clone();
+    settings.auth = settings.auth.mask_private_key_for_export();
     Record {
         id: folder.id.to_string(),
         collection: folder.collection.to_string(),
@@ -217,19 +219,26 @@ fn folder_record(folder: &Folder) -> Record {
         category: None,
         setting: None,
         children: Some(folder.children.iter().map(ItemId::as_str).collect::<Vec<_>>().join(",")),
-        settings: (!folder.settings.is_empty()).then(|| folder.settings.clone()),
+        settings: (!settings.is_empty()).then_some(settings),
         created_at: folder.created_at.to_rfc3339(),
         updated_at: folder.updated_at.to_rfc3339(),
     }
 }
 
-fn api_record(api: &ApiSetting) -> Record {
+fn api_record_with(api: &ApiSetting, mask_private_key: bool) -> Record {
+    let setting = if mask_private_key {
+        let mut req = api.request.clone();
+        req.auth = req.auth.mask_private_key_for_export();
+        req.to_json()
+    } else {
+        api.request.to_json()
+    };
     Record {
         id: api.id.to_string(),
         collection: api.collection.to_string(),
         name: api.name.clone(),
         category: Some("http".into()),
-        setting: Some(api.request.to_json()),
+        setting: Some(setting),
         children: None,
         settings: None,
         created_at: api.created_at.to_rfc3339(),
@@ -245,7 +254,7 @@ fn pretty(records: &impl Serialize) -> String {
 /// F3.9: one API as its record, for the clipboard; importing the text adds
 /// the API back.
 pub fn api_config(api: &ApiSetting) -> String {
-    pretty(&api_record(api))
+    pretty(&api_record_with(api, false))
 }
 
 /// F11.1 / F11.2: the whole project, or one folder with everything under it
@@ -282,8 +291,8 @@ pub fn export(data: &TreeData, folder: Option<&ItemId>) -> String {
     };
     let records: Vec<Record> = folders
         .into_iter()
-        .map(folder_record)
-        .chain(apis.into_iter().map(api_record))
+        .map(folder_record_masked)
+        .chain(apis.into_iter().map(|api| api_record_with(api, true)))
         .collect();
     pretty(&records)
 }
@@ -329,8 +338,8 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
     let records: Vec<Record> = data
         .folders
         .iter()
-        .map(folder_record)
-        .chain(data.apis.iter().map(api_record))
+        .map(folder_record_masked)
+        .chain(data.apis.iter().map(|api| api_record_with(api, true)))
         .collect();
     if data.settings.auth.is_inherit()
         && data.settings.pre_request_script.trim().is_empty()
@@ -346,7 +355,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
     pretty(&ProjectExport {
         cyberapi: crate::version::MODEL,
         name: (!trimmed_name.is_empty()).then(|| trimmed_name.to_string()),
-        auth: data.settings.auth.clone(),
+        auth: data.settings.auth.mask_private_key_for_export(),
         pre_request_script: data.settings.pre_request_script.clone(),
         post_response_script: data.settings.post_response_script.clone(),
         shared_script: data.settings.shared_script.clone(),
@@ -540,5 +549,39 @@ mod tests {
             "export function sign(v) { return 's:' + v; }"
         );
         assert!(config.settings.protects(Some(&config.environments[1].id)));
+    }
+
+    #[test]
+    fn project_export_masks_raw_oauth_private_key_while_preserving_templates() {
+        use crate::jwt_bearer::JwtAlgorithm;
+        use crate::model::ProjectSettings;
+        use crate::oauth::{ClientAuth, Grant, OAuth2};
+
+        let mut data = sample();
+        data.settings = ProjectSettings {
+            auth: Auth::from(OAuth2 {
+                grant: Grant::DeviceCode,
+                device_authorization_url: "https://id.test/device/code".into(),
+                token_url: "https://id.test/token".into(),
+                client_id: "c1".into(),
+                client_auth: ClientAuth::PrivateKeyJwt,
+                client_assertion_alg: JwtAlgorithm::EdDSA,
+                client_private_key: "-----BEGIN PRIVATE KEY-----\nRAW-PEM\n-----END PRIVATE KEY-----".into(),
+                client_key_id: "kid-1".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        data.apis[0].request.auth = Auth::from(OAuth2 {
+            grant: Grant::ClientCredentials,
+            token_url: "https://id.test/token".into(),
+            client_id: "c2".into(),
+            client_auth: ClientAuth::PrivateKeyJwt,
+            client_private_key: "{{SECRET_PEM}}".into(),
+            ..Default::default()
+        });
+        let exported = export_project(&data, "OAuth", &[], &[]);
+        assert!(!exported.contains("RAW-PEM"));
+        assert!(exported.contains("{{SECRET_PEM}}"));
     }
 }

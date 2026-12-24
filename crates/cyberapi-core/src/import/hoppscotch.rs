@@ -200,6 +200,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 "CLIENT_CREDENTIALS" => Grant::ClientCredentials,
                 "PASSWORD" => Grant::Password,
                 "AUTHORIZATION_CODE" => Grant::AuthorizationCode,
+                "DEVICE_CODE" => Grant::DeviceCode,
                 _ => {
                     let kind = if grant_type.trim().is_empty() {
                         "oauth-2".to_string()
@@ -226,6 +227,11 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 grant,
                 token_url,
                 authorization_url: if code { field("authEndpoint") } else { String::new() },
+                device_authorization_url: if grant == Grant::DeviceCode {
+                    field("deviceEndpoint")
+                } else {
+                    String::new()
+                },
                 redirect_port: 0,
                 client_id: field("clientID"),
                 client_secret: field("clientSecret"),
@@ -238,6 +244,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                     "IN_BODY" => ClientAuth::Body,
                     _ => ClientAuth::Header,
                 },
+                ..Default::default()
             })
         }
         _ => {

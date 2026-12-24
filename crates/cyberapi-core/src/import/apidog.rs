@@ -1114,6 +1114,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 "password" | "passwordcredentials" => Grant::Password,
                 "authorizationcode" | "authorizationcodewithpkce" | "pkce" => Grant::AuthorizationCode,
                 "implicit" => Grant::Implicit,
+                "devicecode" => Grant::DeviceCode,
                 _ => {
                     let kind = if grant_raw.trim().is_empty() {
                         "oauth2".to_string()
@@ -1132,14 +1133,15 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                     (port != 0).then_some(port)
                 })
                 .unwrap_or(0);
-            let client_auth = if field(
+            let client_auth_raw = field(
                 "oauth2",
                 &["clientAuthentication", "client_authentication", "clientAuth"],
             )
-            .to_ascii_lowercase()
-            .contains("body")
-            {
+            .to_ascii_lowercase();
+            let client_auth = if client_auth_raw.contains("body") {
                 ClientAuth::Body
+            } else if client_auth_raw.contains("private") {
+                ClientAuth::PrivateKeyJwt
             } else {
                 ClientAuth::Header
             };
@@ -1147,6 +1149,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 grant,
                 token_url: field("oauth2", &["accessTokenUrl", "tokenUrl"]),
                 authorization_url: field("oauth2", &["authUrl", "authorizationUrl"]),
+                device_authorization_url: field("oauth2", &["deviceAuthorizationUrl", "device_authorization_url"]),
                 redirect_port,
                 client_id: field("oauth2", &["clientId"]),
                 client_secret: field("oauth2", &["clientSecret"]),
@@ -1156,6 +1159,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 audience: field("oauth2", &["audience"]),
                 resource: field("oauth2", &["resource"]),
                 client_auth,
+                ..Default::default()
             })
         }
         _ => {

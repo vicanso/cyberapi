@@ -340,4 +340,79 @@ mod tests {
             assert_eq!(sleeps.lock().expect("sleeps").len(), 3);
         });
     }
+
+    #[test]
+    fn run_refuses_headless_device_code_without_cached_token() {
+        futures::executor::block_on(async {
+            let store = Arc::new(MemoryStore::new());
+            let storage = Storage::from_backend(store);
+            let collection = storage
+                .collections()
+                .create(NewCollection {
+                    name: "HeadlessDevice".into(),
+                    description: String::new(),
+                    owner: None,
+                    id: None,
+                })
+                .await
+                .expect("create collection");
+            // Any HTTP attempt by device polling in headless run() would panic via empty statuses.
+            let engine = Arc::new(SequenceEngine {
+                statuses: Mutex::new(Vec::new()),
+            });
+            let sender = Sender {
+                storage,
+                engine,
+                files: Arc::new(NoFiles("no files")),
+                env: Arc::new(NoEnv("no env")),
+                op: Arc::new(NoOp("no op")),
+                user_agent: "CyberAPI/test".into(),
+                timeouts: Timeouts::default(),
+                sending: SendPrefs::default(),
+                inherited: Default::default(),
+                environment: None,
+                tokens: Default::default(),
+                secrets: Default::default(),
+                runtime: Vec::new(),
+                cookie_scope: Default::default(),
+                scripts: Default::default(),
+            };
+            let steps = vec![RunStep {
+                api: ItemId::new("dev1"),
+                name: "Device API".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "https://api.example.com/me".into(),
+                    auth: cyberapi_core::auth::Auth::from(cyberapi_core::oauth::OAuth2 {
+                        grant: cyberapi_core::oauth::Grant::DeviceCode,
+                        device_authorization_url: "https://id.test/device/code".into(),
+                        token_url: "https://id.test/token".into(),
+                        client_id: "cli".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                inherited: Default::default(),
+            }];
+            let results = Arc::new(Mutex::new(Vec::new()));
+            let captured = results.clone();
+            run(
+                sender,
+                collection.id,
+                steps,
+                Vec::new(),
+                Answers::default(),
+                Arc::new(move |r| captured.lock().expect("results").push(r)),
+            )
+            .await;
+
+            let results = results.lock().expect("results");
+            assert_eq!(results.len(), 1);
+            assert!(!results[0].held());
+            let resp = results[0].response.as_ref().expect("failure captured as response");
+            assert!(resp.status.is_none());
+            let err = resp.error.as_deref().expect("error message");
+            assert!(err.contains("authorize this API via device code first"), "got: {err}");
+        });
+    }
 }

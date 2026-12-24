@@ -43,6 +43,19 @@ impl JwtAlgorithm {
         Self::EdDSA,
     ];
 
+    /// Asymmetric algorithms (`RS*`, `PS*`, `ES*`, `EdDSA`) used by OAuth 2.0 `private_key_jwt`.
+    pub const ASYMMETRIC: [Self; 9] = [
+        Self::RS256,
+        Self::RS384,
+        Self::RS512,
+        Self::PS256,
+        Self::PS384,
+        Self::PS512,
+        Self::ES256,
+        Self::ES384,
+        Self::EdDSA,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::HS256 => "HS256",
@@ -254,13 +267,75 @@ fn build_encoding_key(login: &JwtBearerLogin) -> Result<EncodingKey, String> {
         | JwtAlgorithm::RS512
         | JwtAlgorithm::PS256
         | JwtAlgorithm::PS384
-        | JwtAlgorithm::PS512 => EncodingKey::from_rsa_pem(login.secret.trim().as_bytes())
+        | JwtAlgorithm::PS512 => EncodingKey::from_rsa_pem(normalize_pem(&login.secret).as_bytes())
             .map_err(|error| format!("JWT Bearer: invalid RSA PEM key: {error}")),
-        JwtAlgorithm::ES256 | JwtAlgorithm::ES384 => EncodingKey::from_ec_pem(login.secret.trim().as_bytes())
+        JwtAlgorithm::ES256 | JwtAlgorithm::ES384 => EncodingKey::from_ec_pem(normalize_pem(&login.secret).as_bytes())
             .map_err(|error| format!("JWT Bearer: invalid EC PEM key: {error}")),
-        JwtAlgorithm::EdDSA => EncodingKey::from_ed_pem(login.secret.trim().as_bytes())
+        JwtAlgorithm::EdDSA => EncodingKey::from_ed_pem(normalize_pem(&login.secret).as_bytes())
             .map_err(|error| format!("JWT Bearer: invalid Ed25519 PEM key: {error}")),
     }
+}
+
+/// Restores PEM header/body/footer line breaks when a PEM was pasted into a single-line masked field
+/// (which strips `\n`/`\r`) or entered with literal `\n` escapes.
+fn normalize_pem(raw: &str) -> String {
+    let text = raw
+        .trim()
+        .replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace('\r', "\n");
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.len() >= 3
+        && lines[0].starts_with("-----BEGIN ")
+        && lines[0].ends_with("-----")
+        && !lines[0].contains("-----END ")
+        && lines
+            .last()
+            .is_some_and(|l| l.starts_with("-----END ") && l.ends_with("-----"))
+    {
+        let mut out = lines.join("\n");
+        out.push('\n');
+        return out;
+    }
+
+    let Some(begin) = text.find("-----BEGIN ") else {
+        return text;
+    };
+    let rest = &text[begin + 11..];
+    let Some(h_end) = rest.find("-----") else {
+        return text;
+    };
+    let header_len = 11 + h_end + 5;
+    let header = &text[begin..begin + header_len];
+    let after_header = &text[begin + header_len..];
+    let Some(end_rel) = after_header.find("-----END ") else {
+        return text;
+    };
+    let footer_tail = &after_header[end_rel + 9..];
+    let Some(f_end) = footer_tail.find("-----") else {
+        return text;
+    };
+    let footer = &after_header[end_rel..end_rel + 9 + f_end + 5];
+    let body: String = after_header[..end_rel]
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if !body.is_ascii() {
+        return text;
+    }
+
+    let mut out = String::with_capacity(header.len() + body.len() + footer.len() + body.len() / 64 + 4);
+    out.push_str(header);
+    out.push('\n');
+    for chunk in body.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(footer);
+    out.push('\n');
+    out
 }
 
 fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
@@ -502,6 +577,51 @@ MCowBQYDK2VwAyEAjEkPk860W+IPIawKrdm87SFkYtrUiwL+seJc9XY0eWY=\n\
         assert_eq!(
             serde_json::from_str::<JwtBearer>("{}").expect("defaults").prefix,
             "Bearer"
+        );
+    }
+
+    #[test]
+    fn normalizes_single_line_and_escaped_pem_keys() {
+        let rsa_single = RSA_PRIVATE_PEM.replace('\n', "");
+        let rsa_token = sign(&JwtBearerLogin {
+            algorithm: JwtAlgorithm::RS256,
+            secret: rsa_single,
+            payload: r#"{"sub":"single-rsa"}"#.into(),
+            ..Default::default()
+        })
+        .expect("single-line rsa signed");
+        let rsa_decode = DecodingKey::from_rsa_pem(RSA_PUBLIC_PEM.as_bytes()).expect("rsa pub");
+        assert_eq!(
+            verify_with(&rsa_token, JwtAlgorithm::RS256, &rsa_decode).1["sub"],
+            json!("single-rsa")
+        );
+
+        let ec_escaped = P256_PRIVATE_PEM.replace('\n', "\\n");
+        let ec_token = sign(&JwtBearerLogin {
+            algorithm: JwtAlgorithm::ES256,
+            secret: ec_escaped,
+            payload: r#"{"sub":"escaped-ec"}"#.into(),
+            ..Default::default()
+        })
+        .expect("escaped ec signed");
+        let ec_decode = DecodingKey::from_ec_pem(P256_PUBLIC_PEM.as_bytes()).expect("ec pub");
+        assert_eq!(
+            verify_with(&ec_token, JwtAlgorithm::ES256, &ec_decode).1["sub"],
+            json!("escaped-ec")
+        );
+
+        let ed_spaced = ED25519_PRIVATE_PEM.replace('\n', " ");
+        let ed_token = sign(&JwtBearerLogin {
+            algorithm: JwtAlgorithm::EdDSA,
+            secret: ed_spaced,
+            payload: r#"{"sub":"spaced-ed"}"#.into(),
+            ..Default::default()
+        })
+        .expect("spaced ed signed");
+        let ed_decode = DecodingKey::from_ed_pem(ED25519_PUBLIC_PEM.as_bytes()).expect("ed pub");
+        assert_eq!(
+            verify_with(&ed_token, JwtAlgorithm::EdDSA, &ed_decode).1["sub"],
+            json!("spaced-ed")
         );
     }
 }

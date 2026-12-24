@@ -854,6 +854,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 "clientcredentials" => Grant::ClientCredentials,
                 "password" | "passwordcredentials" => Grant::Password,
                 "implicit" => Grant::Implicit,
+                "devicecode" => Grant::DeviceCode,
                 _ => {
                     let kind = format!("oauth2 ({})", grant_raw.trim());
                     lost::push_auth(lost, target, &kind);
@@ -872,6 +873,8 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 field("oauth2", &["clientAuth", "credentialsIn", "client_authentication"]).to_ascii_lowercase();
             let client_auth = if client_auth_raw.contains("body") {
                 ClientAuth::Body
+            } else if client_auth_raw.contains("private") {
+                ClientAuth::PrivateKeyJwt
             } else {
                 ClientAuth::Header
             };
@@ -879,6 +882,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 grant,
                 token_url: field("oauth2", &["tokenUrl", "accessTokenUrl"]),
                 authorization_url: field("oauth2", &["authUrl", "authorizationUrl"]),
+                device_authorization_url: field("oauth2", &["deviceAuthorizationUrl", "device_authorization_url"]),
                 redirect_port,
                 client_id: field("oauth2", &["clientId"]),
                 client_secret: field("oauth2", &["clientSecret"]),
@@ -888,6 +892,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 audience: field("oauth2", &["audience"]),
                 resource: field("oauth2", &["resource"]),
                 client_auth,
+                ..Default::default()
             })
         }
         _ => {

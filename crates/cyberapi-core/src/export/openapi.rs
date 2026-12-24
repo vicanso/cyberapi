@@ -533,6 +533,7 @@ fn scheme(auth: &Auth) -> Option<(String, Value)> {
                 Grant::Password => "password",
                 Grant::AuthorizationCode => "authorizationCode",
                 Grant::Implicit => "implicit",
+                Grant::DeviceCode => "x-deviceCode",
             };
             let scopes: Map<String, Value> = oauth
                 .scope
@@ -545,6 +546,12 @@ fn scheme(auth: &Auth) -> Option<(String, Value)> {
             }
             if oauth.grant.uses_browser() {
                 body.insert("authorizationUrl".into(), json!(oauth.authorization_url.trim()));
+            }
+            if oauth.grant == Grant::DeviceCode {
+                body.insert(
+                    "deviceAuthorizationUrl".into(),
+                    json!(oauth.device_authorization_url.trim()),
+                );
             }
             body.insert("scopes".into(), Value::Object(scopes));
             ("oauth2".into(), json!({"type": "oauth2", "flows": {flow: body}}))
@@ -953,6 +960,40 @@ mod tests {
                 .headers
                 .iter()
                 .any(|h| h.key == "Content-Type" && h.value == "image/png")
+        );
+    }
+
+    #[test]
+    fn device_code_flow_round_trips_through_openapi_without_leaking_private_key() {
+        use crate::jwt_bearer::JwtAlgorithm;
+        use crate::oauth::{ClientAuth, OAuth2};
+
+        let oauth = Auth::from(OAuth2 {
+            grant: Grant::DeviceCode,
+            device_authorization_url: "https://id.test/device/code".into(),
+            token_url: "https://id.test/token".into(),
+            client_id: "device-cli".into(),
+            client_auth: ClientAuth::PrivateKeyJwt,
+            client_assertion_alg: JwtAlgorithm::ES256,
+            client_private_key: "-----BEGIN PRIVATE KEY-----\nSECRET-OPENAPI\n-----END PRIVATE KEY-----".into(),
+            client_key_id: "k1".into(),
+            scope: "openid offline_access".into(),
+            ..Default::default()
+        });
+        let mut data = shop();
+        data.settings.auth = oauth;
+        let yaml = openapi(&data, None, "Shop", &[]);
+        assert!(!yaml.contains("SECRET-OPENAPI"));
+        let bundle = crate::import::parse(&yaml).expect("document");
+        assert_eq!(
+            bundle.auth,
+            Auth::from(OAuth2 {
+                grant: Grant::DeviceCode,
+                device_authorization_url: "https://id.test/device/code".into(),
+                token_url: "https://id.test/token".into(),
+                scope: "openid offline_access".into(),
+                ..Default::default()
+            })
         );
     }
 }

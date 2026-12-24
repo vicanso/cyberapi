@@ -87,7 +87,7 @@ pub fn export_dir(id: &CollectionId, config: &ProjectConfig) -> Vec<(String, Str
         name: config.name.clone(),
         description: yaml::normalize_newlines(&config.description),
         settings: yaml::DirProjectSettings {
-            auth: config.settings.auth.clone(),
+            auth: config.settings.auth.mask_private_key_for_export(),
             source: config.settings.source.clone(),
             public_docs: config.settings.public_docs,
             restrict_delete_to_managers: config.settings.restrict_delete_to_managers,

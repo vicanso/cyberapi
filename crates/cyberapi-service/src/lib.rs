@@ -18,7 +18,10 @@ pub mod socket;
 pub mod source_sync;
 
 pub use load::load;
-pub use oauth::{CodeGrant, Tokens, exchange_code, keep_token, prepare_code};
+pub use oauth::{
+    CodeGrant, DeviceGrant, DevicePollStep, Tokens, exchange_code, keep_token, poll_device, poll_device_once,
+    prepare_code, prepare_device,
+};
 pub use run::{RunStep, SleepFn, StepResult, run, run_with_options};
 pub use send::{SendFailure, Sender, code, fetch_text, introspect, reflect, send, send_detailed, send_watched};
 pub use send_scripts::{PreScriptFailure, ScriptEngine, SendMeta, SendOptions, SendOutcome};

@@ -1514,6 +1514,7 @@ fn masked_auth_signed(auth: &crate::auth::Auth, query: bool) -> Option<crate::au
         Auth::OAuth2(oauth)
             if !oauth.token_url.trim().is_empty()
                 || !oauth.authorization_url.trim().is_empty()
+                || !oauth.device_authorization_url.trim().is_empty()
                 || !oauth.client_id.trim().is_empty() =>
         {
             Some(Signed::Header {
@@ -2723,5 +2724,49 @@ mod tests {
         assert!(card_md.starts_with("### Create Order\n"));
         assert!(card_md.contains("`POST` `BASE_URL/orders` · **Auth**: Bearer"));
         assert!(!card_md.contains("top-secret-bearer"));
+    }
+
+    #[test]
+    fn html_docs_never_expose_oauth_client_private_key() {
+        use crate::auth::Auth;
+        use crate::jwt_bearer::JwtAlgorithm;
+        use crate::oauth::{ClientAuth, Grant, OAuth2};
+
+        let collection = Collection {
+            id: "01JPROJECT".into(),
+            name: "DeviceDocs".into(),
+            ..Default::default()
+        };
+        let api = ApiSetting {
+            id: "01API".into(),
+            collection: "01JPROJECT".into(),
+            name: "Token Call".into(),
+            request: HttpRequest {
+                method: HttpMethod::Post,
+                uri: "https://api.example.com/data".into(),
+                auth: Auth::from(OAuth2 {
+                    grant: Grant::DeviceCode,
+                    device_authorization_url: "https://id.test/device/code".into(),
+                    token_url: "https://id.test/token".into(),
+                    client_id: "dev".into(),
+                    client_auth: ClientAuth::PrivateKeyJwt,
+                    client_assertion_alg: JwtAlgorithm::RS256,
+                    client_private_key: "-----BEGIN PRIVATE KEY-----\nTOP-SECRET-PEM\n-----END PRIVATE KEY-----".into(),
+                    client_key_id: "kid-doc".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let data = TreeData {
+            apis: vec![api],
+            top_order: vec!["01API".into()],
+            ..Default::default()
+        };
+        let html = render(&collection, &data, &[], &[]);
+        assert!(!html.contains("TOP-SECRET-PEM"));
+        assert!(html.contains("OAuth 2.0"));
+        assert!(html.contains("Authorization: Bearer ***"));
     }
 }

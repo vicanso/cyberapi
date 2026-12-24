@@ -160,9 +160,26 @@ impl Auth {
             Self::OAuth2(oauth) => {
                 !oauth.token_url.trim().is_empty()
                     || !oauth.authorization_url.trim().is_empty()
+                    || !oauth.device_authorization_url.trim().is_empty()
                     || !oauth.client_id.trim().is_empty()
             }
             Self::AwsSigV4(aws) => aws.has_credentials(),
+        }
+    }
+
+    /// Returns a copy safe to write to directory exports or third-party collections:
+    /// literal `private_key_jwt` private keys are stripped while template references
+    /// (`{{...}}`) remain intact.
+    pub fn mask_private_key_for_export(&self) -> Self {
+        match self {
+            Self::OAuth2(oauth)
+                if !oauth.client_private_key.is_empty() && !crate::mcp::names_a_template(&oauth.client_private_key) =>
+            {
+                let mut cloned = oauth.as_ref().clone();
+                cloned.client_private_key.clear();
+                Self::OAuth2(Box::new(cloned))
+            }
+            other => other.clone(),
         }
     }
 

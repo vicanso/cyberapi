@@ -44,7 +44,7 @@ pub fn secret_name(name: &str) -> bool {
 /// A value made with a template — `{{TOKEN}}`, `Bearer {{value(token)}}` —
 /// names where the secret comes from rather than holding it, and stays: the
 /// variable it reads is masked where variables are shown.
-fn names_a_template(value: &str) -> bool {
+pub(crate) fn names_a_template(value: &str) -> bool {
     value.find("{{").is_some_and(|open| value[open..].contains("}}"))
 }
 

@@ -487,3 +487,60 @@ fn mirror_dir_formats_team_and_personal_paths_safely() {
         "personal-user/item-01JAPICO"
     );
 }
+
+#[test]
+fn oauth_device_and_private_key_jwt_round_trip_and_mask_raw_pem() {
+    use crate::jwt_bearer::JwtAlgorithm;
+    use crate::oauth::{ClientAuth, Grant, OAuth2};
+
+    let (id, mut config) = sample_project();
+    config.settings.auth = Auth::from(OAuth2 {
+        grant: Grant::DeviceCode,
+        device_authorization_url: "https://id.test/device/code".into(),
+        token_url: "https://id.test/token".into(),
+        client_id: "device-cli".into(),
+        client_auth: ClientAuth::PrivateKeyJwt,
+        client_assertion_alg: JwtAlgorithm::ES256,
+        client_private_key: "-----BEGIN PRIVATE KEY-----\nRAW-SECRET\n-----END PRIVATE KEY-----".into(),
+        client_key_id: "kid-dir".into(),
+        scope: "openid".into(),
+        ..Default::default()
+    });
+    config.apis[0].request.auth = Auth::from(OAuth2 {
+        grant: Grant::ClientCredentials,
+        token_url: "https://id.test/token".into(),
+        client_id: "svc".into(),
+        client_auth: ClientAuth::PrivateKeyJwt,
+        client_assertion_alg: JwtAlgorithm::EdDSA,
+        client_private_key: "{{OP_PEM}}".into(),
+        client_key_id: "kid-tpl".into(),
+        ..Default::default()
+    });
+    let exported = export_dir(&id, &config);
+    for (path, content) in &exported {
+        assert!(!content.contains("RAW-SECRET"), "{path} leaked literal private key");
+    }
+    let parsed = parse_dir(&exported).expect("parse dir");
+    let Auth::OAuth2(proj_oauth) = parsed.config.settings.auth else {
+        panic!("expected project oauth");
+    };
+    assert_eq!(proj_oauth.grant, Grant::DeviceCode);
+    assert_eq!(proj_oauth.device_authorization_url, "https://id.test/device/code");
+    assert_eq!(proj_oauth.client_auth, ClientAuth::PrivateKeyJwt);
+    assert_eq!(proj_oauth.client_assertion_alg, JwtAlgorithm::ES256);
+    assert_eq!(proj_oauth.client_key_id, "kid-dir");
+    assert!(proj_oauth.client_private_key.is_empty());
+
+    let parsed_api = parsed
+        .config
+        .apis
+        .iter()
+        .find(|a| a.id == config.apis[0].id)
+        .expect("api");
+    let Auth::OAuth2(api_oauth) = &parsed_api.request.auth else {
+        panic!("expected api oauth");
+    };
+    assert_eq!(api_oauth.client_assertion_alg, JwtAlgorithm::EdDSA);
+    assert_eq!(api_oauth.client_private_key, "{{OP_PEM}}");
+    assert_eq!(api_oauth.client_key_id, "kid-tpl");
+}

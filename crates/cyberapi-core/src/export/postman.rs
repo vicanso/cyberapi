@@ -117,15 +117,18 @@ fn auth(auth: &Auth) -> Option<Value> {
         // PKCE one: the desktop opens the browser. A fixed callback port
         // goes out as the loopback URI it listens on.
         Auth::OAuth2(oauth) => {
+            let oauth = oauth.mask_private_key_for_export();
             let grant = match oauth.grant {
                 Grant::ClientCredentials => "client_credentials",
                 Grant::Password => "password_credentials",
                 Grant::AuthorizationCode => "authorization_code_with_pkce",
                 Grant::Implicit => "implicit",
+                Grant::DeviceCode => "device_code",
             };
             let client = match oauth.client_auth {
                 ClientAuth::Header => "header",
                 ClientAuth::Body => "body",
+                ClientAuth::PrivateKeyJwt => "private_key_jwt",
             };
             let redirect = crate::oauth::redirect_uri(oauth.redirect_port);
             let mut pairs = vec![
@@ -142,6 +145,18 @@ fn auth(auth: &Auth) -> Option<Value> {
                 ("client_authentication", client),
                 ("addTokenTo", "header"),
             ];
+            if !oauth.device_authorization_url.is_empty() {
+                pairs.push(("deviceAuthorizationUrl", oauth.device_authorization_url.as_str()));
+            }
+            if oauth.client_auth == ClientAuth::PrivateKeyJwt {
+                pairs.push(("clientAssertionAlg", oauth.client_assertion_alg.as_str()));
+                if !oauth.client_key_id.is_empty() {
+                    pairs.push(("clientKeyId", oauth.client_key_id.as_str()));
+                }
+                if !oauth.client_private_key.is_empty() {
+                    pairs.push(("clientPrivateKey", oauth.client_private_key.as_str()));
+                }
+            }
             if oauth.redirect_port != 0 {
                 pairs.push(("redirect_uri", redirect.as_str()));
             }
@@ -678,5 +693,54 @@ mod tests {
             panic!("api");
         };
         assert_eq!(request.auth, implicit);
+    }
+
+    #[test]
+    fn device_code_and_private_key_jwt_round_trip_and_mask_raw_pem() {
+        use crate::jwt_bearer::JwtAlgorithm;
+        use crate::oauth::OAuth2;
+
+        let templated = Auth::from(OAuth2 {
+            grant: Grant::DeviceCode,
+            device_authorization_url: "https://id.test/device/code".into(),
+            token_url: "https://id.test/token".into(),
+            client_id: "device-cli".into(),
+            client_auth: ClientAuth::PrivateKeyJwt,
+            client_assertion_alg: JwtAlgorithm::ES256,
+            client_private_key: "{{DEVICE_PEM}}".into(),
+            client_key_id: "kid-pm".into(),
+            scope: "openid".into(),
+            ..Default::default()
+        });
+        let raw_pem = Auth::from(OAuth2 {
+            grant: Grant::ClientCredentials,
+            token_url: "https://id.test/token".into(),
+            client_id: "svc".into(),
+            client_auth: ClientAuth::PrivateKeyJwt,
+            client_private_key: "-----BEGIN PRIVATE KEY-----\nLITERAL-KEY\n-----END PRIVATE KEY-----".into(),
+            ..Default::default()
+        });
+        let data = TreeData {
+            folders: Vec::new(),
+            apis: vec![api(
+                "a1",
+                "svc",
+                HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "https://api.test/svc".into(),
+                    auth: raw_pem,
+                    ..Default::default()
+                },
+            )],
+            top_order: vec![ItemId::new("a1")],
+            settings: ProjectSettings {
+                auth: templated.clone(),
+                ..Default::default()
+            },
+        };
+        let text = postman(&data, None, "DeviceJwt", &[]);
+        assert!(!text.contains("LITERAL-KEY"));
+        let bundle = crate::import::parse(&text).expect("collection");
+        assert_eq!(bundle.auth, templated);
     }
 }

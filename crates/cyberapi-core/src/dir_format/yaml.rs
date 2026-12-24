@@ -342,7 +342,7 @@ pub(crate) fn folder_to_doc(folder: &Folder) -> FolderDoc {
         id: folder.id.clone(),
         name: folder.name.clone(),
         description: normalize_newlines(&folder.settings.description),
-        auth: folder.settings.auth.clone(),
+        auth: folder.settings.auth.mask_private_key_for_export(),
         headers: normalize_kv_list(&folder.settings.headers),
         variables: normalize_kv_list(&folder.settings.variables),
         source: folder.settings.source.clone(),
@@ -366,7 +366,7 @@ pub(crate) fn api_to_doc(api: &ApiSetting) -> ApiDoc {
         query: normalize_kv_list(&request.query),
         headers: normalize_kv_list(&request.headers),
         variables: normalize_kv_list(&request.variables),
-        authentication: request.auth.clone(),
+        authentication: request.auth.mask_private_key_for_export(),
         body: normalize_newlines(&request.body),
         settings: request.settings,
         assertions: request

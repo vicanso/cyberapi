@@ -152,12 +152,14 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
         // C4: the grants asked without a browser, and the authorization
         // code with PKCE (the desktop opens the browser).
         "oauth2" => {
+            use crate::jwt_bearer::JwtAlgorithm;
             let grant_type = field("grant_type");
             let grant = match grant_type.as_str() {
                 "client_credentials" => Grant::ClientCredentials,
                 "password_credentials" => Grant::Password,
                 "authorization_code" | "authorization_code_with_pkce" => Grant::AuthorizationCode,
                 "implicit" => Grant::Implicit,
+                "device_code" | "urn:ietf:params:oauth:grant-type:device_code" => Grant::DeviceCode,
                 _ => {
                     let kind = if grant_type.trim().is_empty() {
                         "oauth2".to_string()
@@ -168,10 +170,22 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                     return None;
                 }
             };
+            let device_authorization_url = {
+                let url = field("deviceAuthorizationUrl");
+                if url.is_empty() {
+                    field("device_authorization_url")
+                } else {
+                    url
+                }
+            };
+            let client_assertion_alg = JwtAlgorithm::parse(&field("clientAssertionAlg"))
+                .filter(|alg| !alg.is_symmetric())
+                .unwrap_or(JwtAlgorithm::RS256);
             Auth::from(OAuth2 {
                 grant,
                 token_url: field("accessTokenUrl"),
                 authorization_url: field("authUrl"),
+                device_authorization_url,
                 redirect_port: ["redirect_uri", "redirectUri", "callback"]
                     .into_iter()
                     .map(field)
@@ -182,6 +196,9 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                     .unwrap_or(0),
                 client_id: field("clientId"),
                 client_secret: field("clientSecret"),
+                client_assertion_alg,
+                client_private_key: field("clientPrivateKey"),
+                client_key_id: field("clientKeyId"),
                 username: field("username"),
                 password: field("password"),
                 scope: field("scope"),
@@ -189,6 +206,7 @@ fn auth(value: &Value, target: &str, lost: &mut Vec<Lost>) -> Option<Auth> {
                 resource: token_param("resource"),
                 client_auth: match field("client_authentication").as_str() {
                     "body" => ClientAuth::Body,
+                    "private_key_jwt" | "privateKeyJwt" => ClientAuth::PrivateKeyJwt,
                     _ => ClientAuth::Header,
                 },
             })

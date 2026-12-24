@@ -458,6 +458,8 @@ fn oauth(scheme: &Value, scopes: &Value) -> Option<Auth> {
             ("password", Grant::Password),
             ("authorizationCode", Grant::AuthorizationCode),
             ("implicit", Grant::Implicit),
+            ("deviceCode", Grant::DeviceCode),
+            ("x-deviceCode", Grant::DeviceCode),
         ]
         .into_iter()
         .find_map(|(name, grant)| Some((grant, flows.get(name)?)))?,
@@ -466,6 +468,7 @@ fn oauth(scheme: &Value, scopes: &Value) -> Option<Auth> {
             "password" => (Grant::Password, scheme),
             "accessCode" => (Grant::AuthorizationCode, scheme),
             "implicit" => (Grant::Implicit, scheme),
+            "deviceCode" => (Grant::DeviceCode, scheme),
             _ => return None,
         },
     };
@@ -477,6 +480,7 @@ fn oauth(scheme: &Value, scopes: &Value) -> Option<Auth> {
         grant,
         token_url: text(flow, "tokenUrl").to_string(),
         authorization_url: text(flow, "authorizationUrl").to_string(),
+        device_authorization_url: text(flow, "deviceAuthorizationUrl").to_string(),
         scope: scope.join(" "),
         ..Default::default()
     }))

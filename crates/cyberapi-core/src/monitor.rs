@@ -463,7 +463,8 @@ pub fn secret_variables_used(
 }
 
 /// Returns an explanatory skip reason when `api` authenticates with an OAuth
-/// grant that requires an interactive browser window (`AuthorizationCode` or `Implicit`).
+/// grant that requires interactive user sign-in (`AuthorizationCode`, `Implicit`,
+/// or `DeviceCode`).
 pub fn browser_oauth_skip_reason(tree_data: &TreeData, api: &ApiSetting) -> Option<&'static str> {
     let inherited = inherit::inherited(tree_data, &api.id);
     let Auth::OAuth2(oauth) = inherited.auth(&api.request.auth) else {
@@ -472,6 +473,7 @@ pub fn browser_oauth_skip_reason(tree_data: &TreeData, api: &ApiSetting) -> Opti
     match oauth.grant {
         Grant::AuthorizationCode => Some("OAuth 2.0 authorization code + PKCE requires a browser"),
         Grant::Implicit => Some("OAuth 2.0 implicit grant requires a browser"),
+        Grant::DeviceCode => Some("OAuth 2.0 device authorization requires an interactive sign-in"),
         Grant::ClientCredentials | Grant::Password => None,
     }
 }
@@ -824,6 +826,16 @@ mod tests {
             ..api.clone()
         };
         assert!(browser_oauth_skip_reason(&tree, &implicit).is_some());
+
+        oauth.grant = Grant::DeviceCode;
+        let device = ApiSetting {
+            request: HttpRequest {
+                auth: Auth::OAuth2(Box::new(oauth.clone())),
+                ..Default::default()
+            },
+            ..api.clone()
+        };
+        assert!(browser_oauth_skip_reason(&tree, &device).is_some());
 
         oauth.grant = Grant::ClientCredentials;
         let cc = ApiSetting {
