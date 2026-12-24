@@ -30,7 +30,6 @@ mod shortcuts_dialog;
 mod side_drawer;
 mod source_status;
 mod startup;
-mod sync_dialog;
 mod teams_dialog;
 mod template_hints;
 mod update_dialog;
@@ -71,6 +70,7 @@ pub use update_dialog::{follow_update, update_chip};
 pub use variables_dialog::open_variables_dialog;
 #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 pub use workspace::is_apart_window;
+pub use workspace::open_merge_conflict_dialog;
 pub use workspace::{
     OpenPalette, ROOT_CONTEXT, WorkspaceView, bind_keys as bind_workspace_keys, bind_mac_page_keys, bind_palette_keys,
     bind_palette_mac_page_keys, open_palette, open_project_auth,

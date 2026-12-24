@@ -1073,3 +1073,190 @@ async fn an_api_goes_into_another_project(cx: &mut TestAppContext) {
     assert_eq!(api_names(&storage, &theirs.id), ["ping", "ping"]);
     assert!(api_names(&storage, &mine.id).is_empty(), "moved");
 }
+
+#[gpui_kit::test]
+async fn desktop_copy_three_way_merge_persists_base_and_retries_stale_conflict(cx: &mut TestAppContext) {
+    use cyberapi_core::merge::ConflictChoice;
+    use cyberapi_core::model::HttpMethod;
+
+    let machine = Machine::signed_in(cx);
+    let shop = machine.on_server("shop").await;
+    let server_storage = machine.bridge.server.storage();
+    let local_storage = machine.local.storage();
+    let server_tree = server_storage.tree();
+    let local_tree = local_storage.tree();
+    let a1 = server_tree
+        .create_api(shop.id.clone(), None, "a1".into())
+        .await
+        .expect("a1")
+        .item;
+    let a2 = server_tree
+        .create_api(shop.id.clone(), None, "a2".into())
+        .await
+        .expect("a2")
+        .item;
+    let shop = machine
+        .bridge
+        .server
+        .storage()
+        .collections()
+        .get(shop.id.clone())
+        .await
+        .expect("shop");
+
+    // Dashboard pulls the copy and persists base_config at rev 1.
+    let _dashboard = machine.dashboard(cx);
+    let base_before = machine.local.base_config(shop.id.clone()).await.expect("base_config");
+    assert!(base_before.is_some(), "pulled desktop copy keeps base_config");
+
+    let (workspace, _) = machine.open(shop.clone(), cx);
+    let conflicts: Rc<RefCell<Vec<crate::states::PreparedMerge>>> = Rc::default();
+    let seen = conflicts.clone();
+    cx.update(|cx| {
+        cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+            if let WorkspaceEvent::MergeConflict(prepared) = event {
+                seen.borrow_mut().push((**prepared).clone());
+            }
+        })
+        .detach();
+    });
+
+    // Disjoint edit: local updates a1 -> POST, server updates a2 -> DELETE.
+    let mut a1_req = local_tree
+        .api(shop.id.clone(), a1.id.clone())
+        .await
+        .expect("a1")
+        .request;
+    a1_req.method = HttpMethod::Post;
+    workspace.update(cx, |state, cx| {
+        let mut req = a1_req.clone();
+        req.uri = "https://mine.test/v1".into();
+        let storage = state.storage().clone();
+        let col_id = shop.id.clone();
+        let api_id = a1.id.clone();
+        cx.spawn(async move |_, _| {
+            let _ = storage.tree().save_request(col_id, api_id, req).await;
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+
+    let mut a2_req = server_tree
+        .api(shop.id.clone(), a2.id.clone())
+        .await
+        .expect("a2")
+        .request;
+    a2_req.method = HttpMethod::Delete;
+    server_tree
+        .save_request(shop.id.clone(), a2.id.clone(), a2_req)
+        .await
+        .expect("server a2");
+
+    workspace.update(cx, |state, cx| state.sync(false, cx));
+    cx.run_until_parked();
+    assert!(conflicts.borrow().is_empty(), "disjoint edits auto-merged");
+    assert_eq!(
+        server_tree
+            .api(shop.id.clone(), a1.id.clone())
+            .await
+            .expect("a1")
+            .request
+            .method,
+        HttpMethod::Post
+    );
+    assert_eq!(
+        server_tree
+            .api(shop.id.clone(), a2.id.clone())
+            .await
+            .expect("a2")
+            .request
+            .method,
+        HttpMethod::Delete
+    );
+    let base_mid = machine
+        .local
+        .base_config(shop.id.clone())
+        .await
+        .expect("base")
+        .expect("present");
+    assert_eq!(
+        base_mid.apis.iter().find(|a| a.id == a2.id).expect("a2").request.method,
+        HttpMethod::Delete,
+        "base_config updated after auto-merge"
+    );
+
+    // Conflicting edit on a1 + concurrent Stale advance on a2 before applying resolution.
+    workspace.update(cx, |state, cx| {
+        let mut req = a1_req.clone();
+        req.method = HttpMethod::Put;
+        let storage = state.storage().clone();
+        let col_id = shop.id.clone();
+        let api_id = a1.id.clone();
+        cx.spawn(async move |_, _| {
+            let _ = storage.tree().save_request(col_id, api_id, req).await;
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+
+    let mut s_a1 = server_tree
+        .api(shop.id.clone(), a1.id.clone())
+        .await
+        .expect("a1")
+        .request;
+    s_a1.method = HttpMethod::Patch;
+    server_tree
+        .save_request(shop.id.clone(), a1.id.clone(), s_a1)
+        .await
+        .expect("server patch");
+
+    workspace.update(cx, |state, cx| state.sync(false, cx));
+    cx.run_until_parked();
+    let prepared = conflicts.borrow_mut().pop().expect("a1 conflict emitted");
+    assert_eq!(prepared.outcome.conflicts.len(), 1);
+
+    // Simulate a 3rd client moving a2 -> HEAD while the dialog was open (`theirs_rev` becomes stale).
+    let mut s_a2 = server_tree
+        .api(shop.id.clone(), a2.id.clone())
+        .await
+        .expect("a2")
+        .request;
+    s_a2.method = HttpMethod::Head;
+    server_tree
+        .save_request(shop.id.clone(), a2.id.clone(), s_a2)
+        .await
+        .expect("server head");
+
+    let resolved = prepared
+        .outcome
+        .apply(&[Some(ConflictChoice::Theirs)])
+        .expect("resolved");
+    workspace.update(cx, |state, cx| {
+        state.apply_merge(resolved, prepared.theirs, prepared.theirs_rev, prepared.local_count, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        conflicts.borrow().is_empty(),
+        "unrelated concurrent a2 change re-merged cleanly"
+    );
+    assert_eq!(
+        server_tree
+            .api(shop.id.clone(), a1.id.clone())
+            .await
+            .expect("a1")
+            .request
+            .method,
+        HttpMethod::Patch
+    );
+    assert_eq!(
+        server_tree
+            .api(shop.id.clone(), a2.id.clone())
+            .await
+            .expect("a2")
+            .request
+            .method,
+        HttpMethod::Head,
+        "concurrent HEAD edit never overwritten by stale blind push"
+    );
+    assert!(!machine.binding(&shop.id).expect("bound").unsynced);
+}

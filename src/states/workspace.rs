@@ -136,8 +136,10 @@ pub enum WorkspaceEvent {
     NotPulled(StoreError),
     /// The server has the reader's changes (§3.3).
     Synced,
-    /// The server moved on since the copy's base: the reader chooses.
-    Conflict,
+    /// The server moved on and disjoint changes merged without conflict.
+    AutoMerged(cyberapi_core::merge::AutoMergeSummary),
+    /// Conflicting edits between local copy and server require per-item choices.
+    MergeConflict(Box<super::sync_merge::PreparedMerge>),
     /// The server's content is the copy's now, the reader's changes gone.
     TookServers,
     /// A move would have put the server's items into the reader's own

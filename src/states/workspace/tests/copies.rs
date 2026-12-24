@@ -358,7 +358,7 @@ async fn a_pull_does_not_land_over_an_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_conflict_waits_for_the_readers_choice(cx: &mut TestAppContext) {
+async fn disjoint_edits_auto_merge_on_sync(cx: &mut TestAppContext) {
     let server = MemoryStore::new().storage();
     let collection = project(&server).await;
     let (state, told) = open_copy(&server, collection.clone(), cx);
@@ -375,18 +375,157 @@ async fn a_conflict_waits_for_the_readers_choice(cx: &mut TestAppContext) {
     assert_eq!(row_names(&state, cx), ["mine"]);
     assert!(state.read_with(cx, |state, _| state.server_moved()));
 
+    // Disjoint additions auto-merge against `theirs_rev` without a conflict dialog.
     state.update(cx, |state, cx| state.sync(false, cx));
     cx.run_until_parked();
-    assert_eq!(told.borrow().last().map(String::as_str), Some("Conflict"));
-    assert_eq!(server_rows(&server, &collection), ["theirs"], "nothing written");
-    assert!(unsynced(&state, cx));
-
-    // Mine over the server's.
-    state.update(cx, |state, cx| state.sync(true, cx));
-    cx.run_until_parked();
+    assert!(
+        told.borrow().iter().any(|event| event.starts_with("AutoMerged(")),
+        "{:?}",
+        told.borrow()
+    );
     assert_eq!(server_rows(&server, &collection), ["mine", "theirs"]);
+    assert_eq!(row_names(&state, cx), ["mine", "theirs"]);
     assert!(!unsynced(&state, cx));
     assert!(!state.read_with(cx, |state, _| state.server_moved()));
+}
+
+#[gpui_kit::test]
+async fn conflicting_edits_emit_merge_conflict_resolve_preserve_local_and_waiting_history(cx: &mut TestAppContext) {
+    use cyberapi_core::merge::ConflictChoice;
+
+    let server = MemoryStore::new().storage();
+    let collection = project(&server).await;
+    let login = server
+        .tree()
+        .create_api(collection.id.clone(), None, "login".into())
+        .await
+        .expect("create")
+        .item;
+    let collection = server.collections().get(collection.id.clone()).await.expect("get");
+
+    let (state, _) = open_copy(&server, collection.clone(), cx);
+    let captured: Rc<RefCell<Option<crate::states::PreparedMerge>>> = Rc::default();
+    let auto_events: Rc<RefCell<usize>> = Rc::default();
+    let cap = captured.clone();
+    let autos = auto_events.clone();
+    cx.update(|cx| {
+        cx.subscribe(&state, move |_, event: &WorkspaceEvent, _| match event {
+            WorkspaceEvent::MergeConflict(prepared) => *cap.borrow_mut() = Some((**prepared).clone()),
+            WorkspaceEvent::AutoMerged(_) => *autos.borrow_mut() += 1,
+            _ => {}
+        })
+        .detach();
+    });
+
+    // Edit `login` locally, keep a local-only API, and send on a newly created API.
+    state.update(cx, |state, cx| state.select(&login.id, cx));
+    cx.run_until_parked();
+    editor(&state, cx).update(cx, |api, cx| {
+        api.set_uri("https://mine.test/login".into(), cx);
+    });
+    cx.executor().advance_clock(SAVE_DELAY);
+    cx.run_until_parked();
+
+    state.update(cx, |state, cx| state.create_api(None, "local-only".into(), cx));
+    cx.run_until_parked();
+    let local_id = state
+        .read_with(cx, |state, _| state.selected().cloned())
+        .expect("local");
+    state.update(cx, |state, cx| state.set_local(&local_id, true, cx));
+    cx.run_until_parked();
+
+    state.update(cx, |state, cx| state.create_api(None, "waiting-api".into(), cx));
+    cx.run_until_parked();
+    let waiting_id = state
+        .read_with(cx, |state, _| state.selected().cloned())
+        .expect("waiting");
+    let waiting_editor = editor(&state, cx);
+    waiting_editor.update(cx, |api, cx| api.set_uri("http://example.test/".into(), cx));
+    waiting_editor.update(cx, |api, cx| api.send_or_cancel(Answers::default(), cx));
+    cx.executor().advance_clock(SAVE_DELAY);
+    cx.run_until_parked();
+    assert!(
+        waiting_editor.read_with(cx, |api, _| api.shown_response().is_some_and(|r| r.waits_for_sync())),
+        "response queued while offline/unsynced"
+    );
+
+    // Meanwhile on the server: conflicting change on `login` + disjoint API `server-extra`.
+    let mut server_login = server
+        .tree()
+        .api(collection.id.clone(), login.id.clone())
+        .await
+        .expect("api");
+    server_login.request.uri = "https://server.test/login".into();
+    server
+        .tree()
+        .save_request(collection.id.clone(), login.id.clone(), server_login.request)
+        .await
+        .expect("save server login");
+    server
+        .tree()
+        .create_api(collection.id.clone(), None, "server-extra".into())
+        .await
+        .expect("create server-extra");
+
+    state.update(cx, |state, cx| state.sync(false, cx));
+    cx.run_until_parked();
+    let prepared = captured.borrow_mut().take().expect("merge conflict emitted");
+    assert_eq!(prepared.outcome.conflicts.len(), 1);
+    assert_eq!(prepared.local_count, 1, "local-only item excluded from server merge");
+    assert!(
+        prepared
+            .outcome
+            .merged
+            .apis
+            .iter()
+            .any(|api| api.name == "server-extra"),
+        "disjoint server addition preserved in outcome"
+    );
+    assert!(
+        !prepared.outcome.merged.apis.iter().any(|api| api.id == local_id),
+        "local-only item must not appear in merge payload"
+    );
+    assert_eq!(server_rows(&server, &collection), ["login", "server-extra"]);
+
+    // Resolve `login` conflict by picking Mine and apply.
+    let resolved = prepared.outcome.apply(&[Some(ConflictChoice::Mine)]).expect("resolved");
+    state.update(cx, |state, cx| {
+        state.apply_merge(resolved, prepared.theirs, prepared.theirs_rev, prepared.local_count, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(*auto_events.borrow(), 1);
+    assert!(!unsynced(&state, cx));
+    assert_eq!(
+        server_rows(&server, &collection),
+        ["login", "server-extra", "waiting-api"]
+    );
+    let pushed_login = server
+        .tree()
+        .api(collection.id.clone(), login.id.clone())
+        .await
+        .expect("login");
+    assert_eq!(pushed_login.request.uri, "https://mine.test/login");
+    let mut visible_rows = row_names(&state, cx);
+    visible_rows.sort();
+    assert_eq!(
+        visible_rows,
+        ["local-only", "login", "server-extra", "waiting-api"],
+        "local-only item preserved locally alongside merged server items"
+    );
+    assert!(state.read_with(cx, |state, _| state.is_local_root(&local_id)));
+
+    // Waiting response migrated to server history, and active editor refreshed cleanly.
+    let kept_history = server
+        .history()
+        .list(collection.id.clone(), waiting_id.clone())
+        .await
+        .expect("history");
+    assert_eq!(kept_history.len(), 1);
+    state.update(cx, |state, cx| state.select(&login.id, cx));
+    cx.run_until_parked();
+    let refreshed_uri = editor(&state, cx).read_with(cx, |api, _| api.request().uri.clone());
+    assert_eq!(refreshed_uri, "https://mine.test/login");
 }
 
 #[gpui_kit::test]

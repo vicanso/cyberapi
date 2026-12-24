@@ -39,7 +39,7 @@ use cyberapi_store::{
 };
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -109,6 +109,8 @@ pub struct Kept {
     pub changes: ProjectChanges,
     /// The outline those changes sit on.
     pub outline: Option<ProjectOutline>,
+    /// Pre-edit server copies of edited APIs for 3-way merge.
+    pub base_apis: Vec<ApiSetting>,
 }
 
 struct Shared {
@@ -138,6 +140,8 @@ struct Shared {
     /// The outline a page's changes sit on: the server's, as last read,
     /// before those changes. A refresh offline replays the changes on it.
     base_outline: Mutex<Option<ProjectOutline>>,
+    /// Pre-edit API bodies matching `base_outline` for 3-way merge.
+    base_apis: Mutex<HashMap<ItemId, ApiSetting>>,
 }
 
 impl Shared {
@@ -163,6 +167,10 @@ impl Shared {
 
     fn base_outline(&self) -> MutexGuard<'_, Option<ProjectOutline>> {
         self.base_outline.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn base_apis(&self) -> MutexGuard<'_, HashMap<ItemId, ApiSetting>> {
+        self.base_apis.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A page records each write, unless it is still holding an older draft
@@ -288,11 +296,22 @@ impl Shared {
                 }
             }
         } else {
-            Some(Draft::edits(
-                marks.base,
-                self.changes().clone(),
-                self.base_outline().clone(),
-            ))
+            let changes = self.changes().clone();
+            let base_apis = {
+                let stored = self.base_apis();
+                let mut seen = HashSet::new();
+                changes
+                    .ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        ProjectOp::SaveRequest { api, .. } | ProjectOp::Delete { item: api } => {
+                            (seen.insert(api.clone())).then(|| stored.get(api).cloned()).flatten()
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            Some(Draft::edits(marks.base, changes, self.base_outline().clone()).with_base_apis(base_apis))
         };
         let kept = draft.is_some_and(|draft| drafts_local::set(scope, &self.collection, &draft));
         self.marks().kept = kept;
@@ -452,6 +471,7 @@ impl ServerCopy {
             changes: Mutex::new(ProjectChanges::default()),
             legacy: Mutex::new(false),
             base_outline: Mutex::new(None),
+            base_apis: Mutex::new(HashMap::new()),
         });
         (Self { shared }, heard)
     }
@@ -509,6 +529,7 @@ impl ServerCopy {
                     draft: draft.config,
                     changes: draft.changes,
                     outline: draft.outline,
+                    base_apis: draft.base_apis,
                 });
                 Box::pin(async { Ok(kept) })
             }
@@ -522,6 +543,7 @@ impl ServerCopy {
                             draft: None,
                             changes: ProjectChanges::default(),
                             outline: None,
+                            base_apis: Vec::new(),
                         })
                     }))
                 })
@@ -547,11 +569,19 @@ impl ServerCopy {
             if let Some(draft) = kept.draft {
                 *self.shared.legacy() = true;
                 *self.shared.changes() = ProjectChanges::default();
+                self.shared.base_apis().clear();
                 let draft = self.shared.local().restore(draft);
                 working.hold(collection, draft)?;
             } else {
                 *self.shared.legacy() = false;
                 *self.shared.changes() = kept.changes.clone();
+                {
+                    let mut base_apis = self.shared.base_apis();
+                    base_apis.clear();
+                    for api in kept.base_apis {
+                        base_apis.insert(api.id.clone(), api);
+                    }
+                }
                 let outline = fresh.or(kept.outline);
                 *self.shared.base_outline() = outline.clone();
                 let mut config = match &outline {
@@ -597,16 +627,14 @@ impl ServerCopy {
     pub fn adopt(&self) -> StoreFuture<()> {
         let shared = self.shared.clone();
         Box::pin(async move {
-            {
+            let needs_local = {
                 let local = shared.local();
-                if local.server.is_some() && local.level.is_some() {
-                    return Ok(());
-                }
-            }
+                local.server.is_none() || local.level.is_none()
+            };
             // A page's outline has no request documents. Its ids say what
             // the server has; a fingerprint of the stubs would not.
             if shared.logs_ops() {
-                if shared.local().server.is_some() {
+                if !needs_local || shared.local().server.is_some() {
                     return Ok(());
                 }
                 let at = shared.tree().outline(shared.collection.clone()).await?;
@@ -618,17 +646,34 @@ impl ServerCopy {
                 shared.keep_local(&local);
                 return Ok(());
             }
-            let config = shared.tree().config(shared.collection.clone()).await?.config;
             let level = !shared.marks().unsynced;
-            let mut local = shared.local();
-            let syncable = local.syncable(&config);
-            if local.server.is_none() {
-                local.server = Some(ids(&syncable));
+            let needs_base = match &shared.keeper {
+                Keeper::Desktop { copies, .. } if level => {
+                    copies.base_config(shared.collection.clone()).await?.is_none()
+                }
+                _ => false,
+            };
+            if !needs_local && !needs_base {
+                return Ok(());
             }
-            if local.level.is_none() && level {
-                local.level = Some(fingerprint(&syncable));
+            let config = shared.tree().config(shared.collection.clone()).await?.config;
+            let syncable = {
+                let mut local = shared.local();
+                let syncable = local.syncable(&config);
+                if local.server.is_none() {
+                    local.server = Some(ids(&syncable));
+                }
+                if local.level.is_none() && level {
+                    local.level = Some(fingerprint(&syncable));
+                }
+                shared.keep_local(&local);
+                syncable
+            };
+            if needs_base && let Keeper::Desktop { copies, .. } = &shared.keeper {
+                copies
+                    .set_base_config(shared.collection.clone(), Some(syncable))
+                    .await?;
             }
-            shared.keep_local(&local);
             Ok(())
         })
     }
@@ -654,8 +699,8 @@ impl ServerCopy {
         };
         Box::pin(async move {
             kept.await?;
-            let held = shared.tree().config(id).await?.config;
-            {
+            let held = shared.tree().config(id.clone()).await?.config;
+            let syncable = {
                 let mut local = shared.local();
                 local.keep(&held);
                 let syncable = local.syncable(&held);
@@ -667,9 +712,13 @@ impl ServerCopy {
                     local.level_with(&syncable);
                 }
                 shared.keep_local(&local);
-            }
+                syncable
+            };
             shared.retain_local_ops(&held.folders);
             shared.persist().await?;
+            if let Keeper::Desktop { copies, .. } = &shared.keeper {
+                copies.set_base_config(id, Some(syncable)).await?;
+            }
             Ok(held)
         })
     }
@@ -684,6 +733,7 @@ impl ServerCopy {
         base: u64,
     ) -> StoreFuture<ProjectConfig> {
         *self.shared.base_outline() = Some(outline.clone());
+        self.shared.base_apis().clear();
         let config = outline.config(&collection.id);
         self.take(collection, config, base)
     }
@@ -722,8 +772,21 @@ impl ServerCopy {
         }
         let server = server.clone();
         let copy = self.clone();
+        let shared = self.shared.clone();
         Box::pin(async move {
             let setting = server.tree().api(collection, api).await?;
+            let matches_base = shared.base_outline().as_ref().is_some_and(|outline| {
+                outline
+                    .apis
+                    .iter()
+                    .any(|head| head.id == setting.id && head.updated_at == setting.updated_at)
+            });
+            if matches_base {
+                shared
+                    .base_apis()
+                    .entry(setting.id.clone())
+                    .or_insert_with(|| setting.clone());
+            }
             copy.fill_api(setting.clone())?;
             Ok(setting)
         })
@@ -932,6 +995,7 @@ impl ServerCopy {
         let shared = self.shared.clone();
         Box::pin(async move {
             let config = shared.tree().config(shared.collection.clone()).await?.config;
+            let base_syncable = shared.local().syncable(&config);
             let left = {
                 let mut local = shared.local();
                 local.keep(&config);
@@ -942,6 +1006,34 @@ impl ServerCopy {
                 shared.keep_local(&local);
                 !filter_changes(&shared.changes(), &members).is_empty()
             };
+            if !left {
+                *shared.base_outline() = Some(ProjectOutline::from_config(&base_syncable));
+                let synced_map: HashMap<&ItemId, &ApiSetting> =
+                    base_syncable.apis.iter().map(|api| (&api.id, api)).collect();
+                let mut base_apis = shared.base_apis();
+                for op in &sent.ops {
+                    match op {
+                        ProjectOp::SaveRequest { api, .. } => {
+                            if let Some(found) = synced_map.get(api) {
+                                base_apis.insert((*api).clone(), (*found).clone());
+                            }
+                        }
+                        ProjectOp::Delete { item } => {
+                            base_apis.remove(item);
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                let mut outline_opt = shared.base_outline().clone();
+                if let Some(outline) = outline_opt.as_mut() {
+                    let mut cfg = outline.config(&shared.collection);
+                    if apply_changes(&mut cfg, &sent).is_ok() {
+                        *outline = ProjectOutline::from_config(&cfg);
+                    }
+                }
+                *shared.base_outline() = outline_opt;
+            }
             {
                 let mut marks = shared.marks();
                 marks.base = Some(revision);
@@ -968,7 +1060,153 @@ impl ServerCopy {
                 marks.base = Some(revision);
                 marks.unsynced = counted.unwrap_or(marks.landed != landed);
             }
-            shared.persist().await
+            shared.persist().await?;
+            if let Keeper::Desktop { copies, .. } = &shared.keeper {
+                copies.set_base_config(shared.collection.clone(), Some(pushed)).await?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn collection_id(&self) -> &CollectionId {
+        &self.shared.collection
+    }
+
+    pub fn base_revision(&self) -> Option<u64> {
+        self.shared.marks().base
+    }
+
+    pub fn is_legacy(&self) -> bool {
+        *self.shared.legacy()
+    }
+
+    pub fn logs_ops(&self) -> bool {
+        self.shared.logs_ops()
+    }
+
+    pub fn changes(&self) -> ProjectChanges {
+        self.shared.changes().clone()
+    }
+
+    pub fn base_outline(&self) -> Option<ProjectOutline> {
+        self.shared.base_outline().clone()
+    }
+
+    pub fn base_apis(&self) -> HashMap<ItemId, ApiSetting> {
+        self.shared.base_apis().clone()
+    }
+
+    /// APIs that were created, edited, or imported in this copy session.
+    pub fn edited_body_ids(&self) -> HashSet<ItemId> {
+        let mut ids = HashSet::new();
+        for op in &self.shared.changes().ops {
+            match op {
+                ProjectOp::SaveRequest { api, .. } => {
+                    ids.insert(api.clone());
+                }
+                ProjectOp::CreateApi { api, .. } => {
+                    ids.insert(api.id.clone());
+                }
+                ProjectOp::Import { apis, .. } => ids.extend(apis.iter().map(|api| api.id.clone())),
+                _ => {}
+            }
+        }
+        ids
+    }
+
+    pub fn local_storage(&self) -> Option<Storage> {
+        match &self.shared.keeper {
+            Keeper::Desktop { local, .. } => Some(local.clone()),
+            Keeper::Page { .. } => None,
+        }
+    }
+
+    pub fn copy_store(&self) -> Option<Arc<dyn ServerCopyStore>> {
+        match &self.shared.keeper {
+            Keeper::Desktop { copies, .. } => Some(copies.clone()),
+            Keeper::Page { .. } => None,
+        }
+    }
+
+    /// Records the desktop copy binding + base after an item-level 3-way merge.
+    pub fn binding_after_merge(&self, base: u64) -> Option<CopyBinding> {
+        match &self.shared.keeper {
+            Keeper::Desktop { account, .. } => Some(CopyBinding {
+                collection: self.shared.collection.clone(),
+                account: account.clone(),
+                base: Some(base),
+                unsynced: false,
+            }),
+            Keeper::Page { .. } => None,
+        }
+    }
+
+    /// Installs a resolved `merged_syncable` configuration pushed at `new_revision`,
+    /// restoring any reader-local items and refreshing base snapshots.
+    pub fn apply_merged(
+        &self,
+        collection: Collection,
+        merged_syncable: ProjectConfig,
+        new_revision: u64,
+    ) -> StoreFuture<ProjectConfig> {
+        let shared = self.shared.clone();
+        let id = collection.id.clone();
+        let updated_collection = Collection {
+            name: merged_syncable.name.clone(),
+            description: merged_syncable.description.clone(),
+            ..collection
+        };
+        Box::pin(async move {
+            let current = shared.tree().config(id.clone()).await.ok().map(|at| at.config);
+            let restored = {
+                let mut local = shared.local();
+                if let Some(current) = &current {
+                    local.keep(current);
+                }
+                local.restore(merged_syncable.clone())
+            };
+            match &shared.keeper {
+                Keeper::Page { working, .. } => {
+                    *shared.legacy() = false;
+                    shared.changes().ops.clear();
+                    *shared.base_outline() = Some(ProjectOutline::from_config(&merged_syncable));
+                    {
+                        let mut base_apis = shared.base_apis();
+                        base_apis.clear();
+                        for api in &merged_syncable.apis {
+                            base_apis.insert(api.id.clone(), api.clone());
+                        }
+                    }
+                    working.hold(updated_collection, restored)?;
+                }
+                Keeper::Desktop { copies, .. } => {
+                    copies.keep_copy(updated_collection, restored).await?;
+                }
+            }
+            let held = shared.tree().config(id.clone()).await?.config;
+            let syncable = {
+                let mut local = shared.local();
+                local.keep(&held);
+                let syncable = local.syncable(&held);
+                if shared.is_page() {
+                    local.server = Some(ids(&syncable));
+                } else {
+                    local.level_with(&syncable);
+                }
+                shared.keep_local(&local);
+                syncable
+            };
+            {
+                let mut marks = shared.marks();
+                marks.base = Some(new_revision);
+                marks.unsynced = false;
+                marks.kept = true;
+            }
+            shared.persist().await?;
+            if let Keeper::Desktop { copies, .. } = &shared.keeper {
+                copies.set_base_config(id, Some(syncable)).await?;
+            }
+            Ok(held)
         })
     }
 

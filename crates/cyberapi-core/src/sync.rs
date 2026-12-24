@@ -163,6 +163,21 @@ pub struct ProjectOutline {
 }
 
 impl ProjectOutline {
+    /// Summarizes a full [`ProjectConfig`] as an outline (heads without
+    /// request documents).
+    pub fn from_config(config: &ProjectConfig) -> Self {
+        Self {
+            name: config.name.clone(),
+            description: config.description.clone(),
+            folders: config.folders.clone(),
+            apis: config.apis.iter().map(ApiHead::from_api).collect(),
+            top_order: config.top_order.clone(),
+            variables: config.variables.clone(),
+            settings: config.settings.clone(),
+            environments: config.environments.clone(),
+        }
+    }
+
     /// A configuration whose APIs are stubs, so a working copy can hold the
     /// outline without the request documents.
     pub fn config(&self, collection: &CollectionId) -> ProjectConfig {

@@ -642,12 +642,125 @@ impl WorkspaceState {
             Ok(PushDone {
                 pushed: Pushed::Conflict,
                 ..
-            }) => cx.emit(WorkspaceEvent::Conflict),
+            }) => {
+                copy.busy = true;
+                let server = copy.server.clone();
+                let copy = copy.copy.clone();
+                let collection = self.collection.clone();
+                let versions = cx.try_global::<AppStore>().and_then(|s| s.versions(cx));
+                let call = crate::states::sync_merge::resolve_for_workspace(copy, server, versions, collection);
+                run_store(cx, call, |this, result, cx| {
+                    this.handle_merge_resolution(result, cx);
+                });
+                return cx.notify();
+            }
             // Not the reader's to change any more, or not reachable: the
             // changes stay, unsynced.
             Err(error) => cx.emit(WorkspaceEvent::Failed(error)),
         }
         cx.notify();
+    }
+
+    /// Pushes a user-resolved 3-way merge (`resolved`) against `Some(theirs_rev)`.
+    pub fn apply_merge(
+        &mut self,
+        resolved: ProjectConfig,
+        prev_theirs: ProjectConfig,
+        theirs_rev: u64,
+        local_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(copy) = self.copy.as_mut().filter(|copy| !copy.busy) else {
+            return;
+        };
+        copy.busy = true;
+        let server = copy.server.clone();
+        let copy = copy.copy.clone();
+        let collection = self.collection.clone();
+        let call = crate::states::sync_merge::push_resolved_for_workspace(
+            copy,
+            server,
+            collection,
+            resolved,
+            prev_theirs,
+            theirs_rev,
+            local_count,
+        );
+        run_store(cx, call, |this, result, cx| {
+            this.handle_merge_resolution(result, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn handle_merge_resolution(
+        &mut self,
+        result: Result<crate::states::sync_merge::MergeResolution, StoreError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.heard_from_server(result.as_ref().err(), cx);
+        if let Some(copy) = self.copy.as_mut() {
+            copy.busy = false;
+        }
+        match result {
+            Ok(crate::states::sync_merge::MergeResolution::AutoMerged(done)) => {
+                if let Some(copy) = self.copy.as_mut() {
+                    copy.behind = false;
+                }
+                if let Some(binding) = done.binding
+                    && let Some(server) = cx.try_global::<AppStore>().and_then(|s| s.server().cloned())
+                {
+                    server.update(cx, |server, cx| server.note_bound(vec![binding], cx));
+                }
+                if let Some(held) = done.held {
+                    self.finish_merged_config(held, cx);
+                }
+                cx.emit(WorkspaceEvent::AutoMerged(done.summary));
+            }
+            Ok(crate::states::sync_merge::MergeResolution::Conflict(prepared)) => {
+                cx.emit(WorkspaceEvent::MergeConflict(prepared));
+            }
+            Err(error) => cx.emit(WorkspaceEvent::Failed(error)),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_merged_config(&mut self, held: ProjectConfig, cx: &mut Context<Self>) {
+        if self.load != Load::Loaded {
+            self.load_all(cx);
+            return;
+        }
+        let valid_envs: HashSet<_> = held.environments.iter().map(|env| env.id.clone()).collect();
+        if self
+            .prefs
+            .environment
+            .as_ref()
+            .is_some_and(|env_id| !valid_envs.contains(env_id))
+        {
+            self.prefs.environment = None;
+        }
+        let bodies: HashSet<ItemId> = held.apis.iter().map(|api| api.id.clone()).collect();
+        self.install_config(held, &bodies, true, cx);
+        self.prefs
+            .pinned
+            .retain(|id| self.data.apis.iter().any(|api| &api.id == id));
+        self.prefs
+            .open
+            .retain(|id| Self::id_lives(&self.data.apis, &self.prefs.scratches, id));
+        self.prefs
+            .expanded
+            .retain(|id| self.data.folders.iter().any(|folder| &folder.id == id));
+        self.apart.retain(|id| self.kept.contains_key(id));
+        if let Some(selected) = &self.prefs.selected
+            && !Self::id_lives(&self.data.apis, &self.prefs.scratches, selected)
+        {
+            self.prefs.selected = self.prefs.open.first().cloned();
+            self.sync_api(cx);
+        }
+        self.refresh_kept_variables(cx);
+        for api in self.kept.values() {
+            api.update(cx, |api, cx| api.reload_history(cx));
+        }
+        self.save_prefs(cx);
     }
 
     /// The server's content in place of the reader's unsynced changes

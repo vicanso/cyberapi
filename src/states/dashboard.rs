@@ -14,13 +14,13 @@
 //! signed out, are not listed; offline, the account's copies show as kept.
 
 use super::copy::{self, Pushed};
-use super::{Load, ServerState, ServerStatus, run_store};
+use super::{AppStore, Load, ServerState, ServerStatus, run_store};
 use crate::drafts_local::{self, Draft};
 use crate::{i18n, local_items, pins_local};
 use cyberapi_core::import::{self, ImportBundle, Lost};
 use cyberapi_core::model::{Collection, Folder, ImportSource, ProjectSettings, VariableCategory};
 use cyberapi_core::prefs::{WorkspacePrefs, clamp_source_sync_minutes};
-use cyberapi_core::sync::{self, CopyBinding, Moment, ProjectChanges, ProjectOp, Step};
+use cyberapi_core::sync::{self, CopyBinding, Moment, ProjectChanges, ProjectConfig, ProjectOp, Step};
 use cyberapi_core::{AccountId, CollectionId, TeamId};
 use cyberapi_store::{
     CollectionEdit, MemoryStore, NewCollection, NewVariable, ServerCopyStore, Storage, StoreError, StoreFuture, rules,
@@ -73,8 +73,10 @@ pub enum DashboardEvent {
     NotKept,
     /// The server has the project's changes now.
     Synced(Collection),
-    /// The server moved on since the changes' base: the reader chooses.
-    Conflict(Collection),
+    /// Disjoint changes auto-merged onto the server without conflict.
+    AutoMerged(Collection),
+    /// Conflicting edits on a server project require per-item choices.
+    MergeConflict(Box<super::sync_merge::PreparedMerge>),
     /// One of this machine's projects is the server's now, and this its
     /// copy (G1).
     Uploaded(Collection),
@@ -1085,12 +1087,7 @@ impl DashboardState {
         let call = self.storage.tree().outline(id.clone());
         run_store(cx, call, move |this, result, cx| {
             let (base, outline) = match result {
-                Ok(at) => {
-                    let mut outline = at.outline;
-                    outline.name = name.clone();
-                    outline.description = description.clone();
-                    (Some(at.revision), Some(outline))
-                }
+                Ok(at) => (Some(at.revision), Some(at.outline)),
                 Err(error) => {
                     warn!(%error, "the outline could not be read; the rename is kept without it");
                     (listed_base, None)
@@ -1287,20 +1284,43 @@ impl DashboardState {
                 ..binding
             };
             desktop.copies.bind(level.clone()).await?;
+            desktop.copies.set_base_config(id, Some(config)).await?;
             Ok((pushed, Some(level)))
         });
         let id = id.clone();
         run_store(cx, call, move |this, result, cx| {
-            this.syncing.remove(&id);
             this.heard_from_server(result.as_ref().err(), cx);
             match result {
                 Ok((Pushed::Written(_), level)) => {
+                    this.syncing.remove(&id);
                     this.note_bound(level.into_iter().collect(), cx);
                     cx.emit(DashboardEvent::Synced(collection));
                     this.reload(cx);
                 }
-                Ok((Pushed::Conflict, _)) => cx.emit(DashboardEvent::Conflict(collection)),
-                Err(error) => cx.emit(DashboardEvent::Failed(error)),
+                Ok((Pushed::Conflict, _)) => {
+                    let Some(desktop) = this.desktop.clone() else {
+                        this.syncing.remove(&id);
+                        return;
+                    };
+                    let base_rev = this.mine(&id).and_then(|b| b.base);
+                    let versions = cx.try_global::<AppStore>().and_then(|s| s.versions(cx));
+                    let ctx = super::sync_merge::DesktopMergeContext {
+                        local: this.storage.clone(),
+                        server: desktop.server.clone(),
+                        copies: desktop.copies.clone(),
+                        versions,
+                        account: desktop.account.clone(),
+                        scope: desktop.scope(),
+                    };
+                    let merge = super::sync_merge::resolve_for_desktop_dashboard(ctx, collection.clone(), base_rev);
+                    run_store(cx, merge, move |this, res, cx| {
+                        this.finish_dashboard_merge(id, collection, res, cx);
+                    });
+                }
+                Err(error) => {
+                    this.syncing.remove(&id);
+                    cx.emit(DashboardEvent::Failed(error));
+                }
             }
             cx.notify();
         });
@@ -1328,10 +1348,11 @@ impl DashboardState {
                     Err(error) => Err(error),
                 }
             });
+            let draft_for_merge = draft.clone();
             run_store(cx, call, move |this, result, cx| {
-                this.syncing.remove(&id);
                 match result {
                     Ok(Pushed::Written(revision)) => {
+                        this.syncing.remove(&id);
                         // Unless it changed in another tab meanwhile.
                         if let Some(scope) = this.scope.as_deref()
                             && drafts_local::get(scope, &id).as_ref() == Some(&draft)
@@ -1349,8 +1370,23 @@ impl DashboardState {
                         cx.emit(DashboardEvent::Synced(collection));
                         this.reload(cx);
                     }
-                    Ok(Pushed::Conflict) => cx.emit(DashboardEvent::Conflict(collection)),
-                    Err(error) => cx.emit(DashboardEvent::Failed(error)),
+                    Ok(Pushed::Conflict) => {
+                        let versions = cx.try_global::<AppStore>().and_then(|s| s.versions(cx));
+                        let ctx = super::sync_merge::DraftMergeContext {
+                            server: this.storage.clone(),
+                            versions,
+                            scope: this.scope.clone().unwrap_or_default(),
+                        };
+                        let merge =
+                            super::sync_merge::resolve_for_draft_dashboard(ctx, collection.clone(), draft_for_merge);
+                        run_store(cx, merge, move |this, res, cx| {
+                            this.finish_dashboard_merge(id, collection, res, cx);
+                        });
+                    }
+                    Err(error) => {
+                        this.syncing.remove(&id);
+                        cx.emit(DashboardEvent::Failed(error));
+                    }
                 }
                 cx.notify();
             });
@@ -1363,10 +1399,11 @@ impl DashboardState {
         } else {
             copy::push(server, id.clone(), config.clone(), draft.base)
         };
+        let draft_for_merge = draft.clone();
         run_store(cx, call, move |this, result, cx| {
-            this.syncing.remove(&id);
             match result {
                 Ok(Pushed::Written(_)) => {
+                    this.syncing.remove(&id);
                     // Unless it changed in another tab meanwhile.
                     if let Some(scope) = this.scope.as_deref()
                         && drafts_local::get(scope, &id).as_ref() == Some(&draft)
@@ -1378,11 +1415,122 @@ impl DashboardState {
                     cx.emit(DashboardEvent::Synced(collection));
                     this.reload(cx);
                 }
-                Ok(Pushed::Conflict) => cx.emit(DashboardEvent::Conflict(collection)),
-                Err(error) => cx.emit(DashboardEvent::Failed(error)),
+                Ok(Pushed::Conflict) => {
+                    let versions = cx.try_global::<AppStore>().and_then(|s| s.versions(cx));
+                    let ctx = super::sync_merge::DraftMergeContext {
+                        server: this.storage.clone(),
+                        versions,
+                        scope: this.scope.clone().unwrap_or_default(),
+                    };
+                    let merge =
+                        super::sync_merge::resolve_for_draft_dashboard(ctx, collection.clone(), draft_for_merge);
+                    run_store(cx, merge, move |this, res, cx| {
+                        this.finish_dashboard_merge(id, collection, res, cx);
+                    });
+                }
+                Err(error) => {
+                    this.syncing.remove(&id);
+                    cx.emit(DashboardEvent::Failed(error));
+                }
             }
             cx.notify();
         });
+        cx.notify();
+    }
+
+    /// Pushes a user-resolved 3-way merge (`resolved`) from the dashboard conflict dialog.
+    pub fn apply_merge(
+        &mut self,
+        id: CollectionId,
+        resolved: ProjectConfig,
+        prev_theirs: ProjectConfig,
+        theirs_rev: u64,
+        local_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.syncing.contains(&id) {
+            return;
+        }
+        let Some(collection) = self
+            .collections
+            .iter()
+            .chain(&self.listed)
+            .find(|collection| collection.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let versions = cx.try_global::<AppStore>().and_then(|s| s.versions(cx));
+        if let Some(desktop) = self.desktop.clone()
+            && self.mine(&id).is_some()
+        {
+            self.syncing.insert(id.clone());
+            let ctx = super::sync_merge::DesktopMergeContext {
+                local: self.storage.clone(),
+                server: desktop.server.clone(),
+                copies: desktop.copies.clone(),
+                versions,
+                account: desktop.account.clone(),
+                scope: desktop.scope(),
+            };
+            let call = super::sync_merge::push_resolved_desktop_dashboard(
+                ctx,
+                collection.clone(),
+                resolved,
+                prev_theirs,
+                theirs_rev,
+                local_count,
+            );
+            run_store(cx, call, move |this, res, cx| {
+                this.finish_dashboard_merge(id, collection, res, cx);
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(scope) = self.scope.clone() {
+            self.syncing.insert(id.clone());
+            let ctx = super::sync_merge::DraftMergeContext {
+                server: self.storage.clone(),
+                versions,
+                scope,
+            };
+            let call = super::sync_merge::push_resolved_draft_dashboard(
+                ctx,
+                collection.clone(),
+                resolved,
+                prev_theirs,
+                theirs_rev,
+                local_count,
+            );
+            run_store(cx, call, move |this, res, cx| {
+                this.finish_dashboard_merge(id, collection, res, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    fn finish_dashboard_merge(
+        &mut self,
+        id: CollectionId,
+        collection: Collection,
+        result: Result<super::sync_merge::MergeResolution, StoreError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.syncing.remove(&id);
+        self.heard_from_server(result.as_ref().err(), cx);
+        match result {
+            Ok(super::sync_merge::MergeResolution::AutoMerged(done)) => {
+                if let Some(binding) = done.binding {
+                    self.note_bound(vec![binding], cx);
+                }
+                cx.emit(DashboardEvent::AutoMerged(collection));
+                self.reload(cx);
+            }
+            Ok(super::sync_merge::MergeResolution::Conflict(prepared)) => {
+                cx.emit(DashboardEvent::MergeConflict(prepared));
+            }
+            Err(error) => cx.emit(DashboardEvent::Failed(error)),
+        }
         cx.notify();
     }
 
@@ -1513,6 +1661,10 @@ fn upload_copy(
             unsynced: false,
         };
         desktop.copies.bind(binding.clone()).await?;
+        desktop
+            .copies
+            .set_base_config(id.clone(), Some(own.syncable(&config)))
+            .await?;
         Ok((Collection { revision, ..made }, binding))
     })
 }
@@ -1532,15 +1684,17 @@ fn pull_copies(desktop: Desktop, local: Storage, projects: Vec<Collection>) -> S
                 .await?;
             let held = local.tree().config(project.id.clone()).await?.config;
             own.keep(&held);
-            own.level_with(&own.syncable(&held));
+            let syncable = own.syncable(&held);
+            own.level_with(&syncable);
             local_items::set(&scope, &project.id, &own);
             let binding = CopyBinding {
-                collection: project.id,
+                collection: project.id.clone(),
                 account: desktop.account.clone(),
                 base: Some(at.revision),
                 unsynced: false,
             };
             desktop.copies.bind(binding.clone()).await?;
+            desktop.copies.set_base_config(project.id, Some(syncable)).await?;
             bound.push(binding);
         }
         Ok(bound)
@@ -1652,14 +1806,7 @@ fn draft_has_no_apis(draft: &Draft) -> bool {
 /// this: its name is a field of the configuration.
 fn set_draft_describe(draft: &mut Draft, name: String, description: String) {
     draft.changes.ops.retain(|op| !matches!(op, ProjectOp::Describe { .. }));
-    draft.changes.ops.push(ProjectOp::Describe {
-        name: name.clone(),
-        description: description.clone(),
-    });
-    if let Some(outline) = draft.outline.as_mut() {
-        outline.name = name;
-        outline.description = description;
-    }
+    draft.changes.ops.push(ProjectOp::Describe { name, description });
 }
 
 /// `source` on the draft, and whether its online page is public when
@@ -1682,12 +1829,7 @@ fn set_draft_source(draft: &mut Draft, source: Option<ImportSource>, public_docs
         .changes
         .ops
         .retain(|op| !matches!(op, ProjectOp::ProjectSettings { .. }));
-    draft.changes.ops.push(ProjectOp::ProjectSettings {
-        settings: settings.clone(),
-    });
-    if let Some(outline) = draft.outline.as_mut() {
-        outline.settings = settings;
-    }
+    draft.changes.ops.push(ProjectOp::ProjectSettings { settings });
 }
 
 /// Settings to store when the source address or the public page actually
@@ -2023,21 +2165,85 @@ mod tests {
             "the server's; the draft is only the rename"
         );
 
-        // A push at the stale base is a conflict; over it, it is written.
+        // Disjoint rename ("store") + server API ("theirs") auto-merge cleanly!
         state.update(cx, |state, cx| state.sync(&shop.id, false, cx));
-        cx.run_until_parked();
-        assert_eq!(
-            server.collections().get(shop.id.clone()).await.expect("get").name,
-            "shop"
-        );
-        state.update(cx, |state, cx| state.sync(&shop.id, true, cx));
         cx.run_until_parked();
         let on_server = server.collections().get(shop.id.clone()).await.expect("get");
         assert_eq!(
             (on_server.name.as_str(), on_server.description.as_str()),
             ("store", "d")
         );
+        assert_eq!(
+            server.tree().load(shop.id.clone()).await.expect("load").apis.len(),
+            1,
+            "theirs API preserved across auto-merge"
+        );
         assert_eq!(state.read_with(cx, |state, _| state.unsynced(&shop.id)), None);
+        assert_eq!(drafts_local::get(READER, &shop.id), None);
+    }
+
+    #[gpui_kit::test]
+    async fn a_conflicting_rename_on_dashboard_emits_merge_conflict_and_resolves(cx: &mut TestAppContext) {
+        use cyberapi_core::merge::ConflictChoice;
+
+        let server = MemoryStore::new().storage();
+        let shop = project(&server, "shop").await;
+        let state = cx.new(|cx| DashboardState::new(server.clone(), Some(READER.into()), None, cx));
+        cx.run_until_parked();
+
+        let conflicts: Rc<RefCell<Vec<crate::states::PreparedMerge>>> = Rc::default();
+        let seen = conflicts.clone();
+        cx.update(|cx| {
+            cx.subscribe(&state, move |_, event: &DashboardEvent, _| {
+                if let DashboardEvent::MergeConflict(prepared) = event {
+                    seen.borrow_mut().push((**prepared).clone());
+                }
+            })
+            .detach();
+        });
+
+        state.update(cx, |state, cx| state.update(shop.id.clone(), edit(" store "), cx));
+        cx.run_until_parked();
+
+        // Someone else ALSO renames the project on the server and adds an API.
+        server
+            .collections()
+            .update(shop.id.clone(), edit("market"))
+            .await
+            .expect("rename");
+        server
+            .tree()
+            .create_api(shop.id.clone(), None, "theirs".into())
+            .await
+            .expect("create");
+        state.update(cx, |state, cx| state.reload(cx));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| state.sync(&shop.id, false, cx));
+        cx.run_until_parked();
+        let prepared = conflicts.borrow_mut().pop().expect("merge conflict emitted");
+        assert_eq!(prepared.outcome.conflicts.len(), 1);
+        assert_eq!(
+            server.collections().get(shop.id.clone()).await.expect("get").name,
+            "market"
+        );
+
+        let resolved = prepared.outcome.apply(&[Some(ConflictChoice::Mine)]).expect("resolved");
+        state.update(cx, |state, cx| {
+            state.apply_merge(
+                shop.id.clone(),
+                resolved,
+                prepared.theirs,
+                prepared.theirs_rev,
+                prepared.local_count,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let on_server = server.collections().get(shop.id.clone()).await.expect("get");
+        assert_eq!(on_server.name, "store");
+        assert_eq!(server.tree().load(shop.id.clone()).await.expect("load").apis.len(), 1);
         assert_eq!(drafts_local::get(READER, &shop.id), None);
     }
 

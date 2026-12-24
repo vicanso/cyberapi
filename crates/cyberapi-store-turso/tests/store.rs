@@ -582,3 +582,88 @@ fn migrating_v7_preserves_shared_cookies_and_isolates_projects() {
         assert_eq!(proj_cookies[0].value, "proj-only");
     });
 }
+
+#[test]
+fn migrating_v10_adds_server_copies_base_config_and_tolerates_bad_json() {
+    use cyberapi_core::AccountId;
+    use cyberapi_core::sync::{CopyBinding, ProjectConfig};
+    use cyberapi_store::ServerCopyStore as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("v10.db");
+    raw(
+        &path,
+        &[
+            "CREATE TABLE cyberapi_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL DEFAULT '')",
+            "CREATE TABLE api_collections (id TEXT PRIMARY KEY NOT NULL, name TEXT DEFAULT '', description TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', revision INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE api_folders (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, children TEXT DEFAULT '', name TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE api_settings (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, name TEXT DEFAULT '', category TEXT DEFAULT '', setting TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE variables (id TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, collection TEXT NOT NULL, name TEXT DEFAULT '', value TEXT DEFAULT '', enabled TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE versions (id TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')",
+            "CREATE TABLE top_orders (collection TEXT PRIMARY KEY NOT NULL, items TEXT NOT NULL DEFAULT '')",
+            "CREATE TABLE prefs (scope TEXT PRIMARY KEY NOT NULL, doc TEXT NOT NULL DEFAULT '{}')",
+            "CREATE TABLE responses (id TEXT NOT NULL, collection TEXT NOT NULL, api TEXT NOT NULL, doc TEXT NOT NULL, created_at TEXT NOT NULL, summary TEXT)",
+            "CREATE TABLE cookies (collection TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (collection, key))",
+            "CREATE TABLE server_copies (collection TEXT PRIMARY KEY NOT NULL, account TEXT NOT NULL, base INTEGER, unsynced INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE folder_settings (folder TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, settings TEXT NOT NULL)",
+            "CREATE TABLE project_settings (collection TEXT PRIMARY KEY NOT NULL, settings TEXT NOT NULL)",
+            "CREATE TABLE environments (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "CREATE TABLE variable_environments (variable TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, environment TEXT NOT NULL)",
+            "CREATE TABLE run_records (id TEXT PRIMARY KEY NOT NULL, collection TEXT NOT NULL, monitor_id TEXT, started_at TEXT NOT NULL, summary TEXT NOT NULL, doc TEXT NOT NULL)",
+            "INSERT INTO cyberapi_meta (key, value) VALUES ('schema_version', '10')",
+            "INSERT INTO server_copies (collection, account, base, unsynced) VALUES ('c1', 'alice', 4, 1)",
+        ],
+    );
+
+    let store = open(&path);
+    assert_eq!(
+        raw_text(&path, "SELECT value FROM cyberapi_meta WHERE key = 'schema_version'"),
+        [cyberapi_store_turso::SCHEMA_VERSION.to_string()]
+    );
+    pollster::block_on(async {
+        let c1 = CollectionId::new("c1");
+        assert_eq!(store.base_config(c1.clone()).await.expect("base"), None);
+        let cfg = ProjectConfig {
+            name: "Shop".into(),
+            description: "Base".into(),
+            ..Default::default()
+        };
+        store
+            .set_base_config(c1.clone(), Some(cfg.clone()))
+            .await
+            .expect("set base");
+        assert_eq!(
+            store.base_config(c1.clone()).await.expect("read base"),
+            Some(cfg.clone())
+        );
+
+        // Updating unsynced flag via bind preserves base_config.
+        store
+            .bind(CopyBinding {
+                collection: c1.clone(),
+                account: AccountId::new("alice"),
+                base: Some(4),
+                unsynced: false,
+            })
+            .await
+            .expect("rebind");
+        assert_eq!(store.base_config(c1.clone()).await.expect("preserved"), Some(cfg));
+    });
+    drop(store);
+
+    // Malformed base_config JSON is handled tolerantly via json_valid without failing.
+    raw(
+        &path,
+        &["UPDATE server_copies SET base_config = '{broken' WHERE collection = 'c1'"],
+    );
+    let reopened = open(&path);
+    pollster::block_on(async {
+        assert_eq!(
+            reopened
+                .base_config(CollectionId::new("c1"))
+                .await
+                .expect("malformed reads as None"),
+            None
+        );
+    });
+}

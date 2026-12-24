@@ -84,6 +84,8 @@ pub mod mcp;
 #[cfg(feature = "full")]
 pub mod media;
 #[cfg(feature = "full")]
+pub mod merge;
+#[cfg(feature = "full")]
 pub mod mock;
 #[cfg(feature = "full")]
 pub mod model;

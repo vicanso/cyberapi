@@ -173,6 +173,8 @@ const MIGRATIONS: &[&[&str]] = &[
     ],
     // 10: precomputed response summaries without bodies (PERF-9).
     &["ALTER TABLE responses ADD COLUMN summary TEXT"],
+    // 11: optional base ProjectConfig snapshot per server copy for 3-way conflict merging.
+    &["ALTER TABLE server_copies ADD COLUMN base_config TEXT"],
 ];
 
 /// Migration 7's named environments (#61): also what the repair of the old

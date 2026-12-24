@@ -9,8 +9,8 @@ use crate::views::group_dialog::open_group_dialog;
 use crate::views::marked::marked;
 use crate::views::name_dialog::ok_button;
 use crate::views::open_access_dialog;
+use crate::views::open_merge_conflict_dialog;
 use crate::views::pick::pick;
-use crate::views::sync_dialog::open_conflict_dialog;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::collection::{SortOrder, group_names, group_of, grouped};
 use cyberapi_core::directory::Team;
@@ -161,15 +161,26 @@ impl DashboardView {
                         cx,
                     );
                 }
-                DashboardEvent::Conflict(collection) => {
-                    let (state, theirs) = (this_state.clone(), this_state.clone());
-                    let (id, their_id) = (collection.id.clone(), collection.id.clone());
-                    open_conflict_dialog(
-                        &collection.name,
+                DashboardEvent::AutoMerged(collection) => {
+                    window.push_notification(
+                        Notification::success(t!("sync.auto_merged_project", name = collection.name).to_string()),
+                        cx,
+                    );
+                }
+                DashboardEvent::MergeConflict(prepared) => {
+                    let state = this_state.clone();
+                    let id = prepared.collection.id.clone();
+                    let prepared = (**prepared).clone();
+                    open_merge_conflict_dialog(
+                        prepared,
                         window,
                         cx,
-                        move |cx| state.update(cx, |state, cx| state.sync(&id, true, cx)),
-                        move |cx| theirs.update(cx, |state, cx| state.discard(&their_id, cx)),
+                        move |resolved, prev_theirs, rev, local_count, cx| {
+                            let id = id.clone();
+                            state.update(cx, |state, cx| {
+                                state.apply_merge(id, resolved, prev_theirs, rev, local_count, cx);
+                            });
+                        },
                     );
                 }
             }),

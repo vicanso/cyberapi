@@ -2956,6 +2956,15 @@ pub async fn copies(storage: &Storage, copies: &dyn crate::ServerCopyStore) {
         bound(copies.copies().await.expect("copies")),
         std::slice::from_ref(&binding)
     );
+    assert_eq!(copies.base_config(copy.id.clone()).await.expect("base"), None);
+    copies
+        .set_base_config(copy.id.clone(), Some(fewer.clone()))
+        .await
+        .expect("set base");
+    assert_eq!(
+        copies.base_config(copy.id.clone()).await.expect("base"),
+        Some(fewer.clone())
+    );
     let moved = CopyBinding {
         base: Some(8),
         unsynced: true,
@@ -2963,14 +2972,27 @@ pub async fn copies(storage: &Storage, copies: &dyn crate::ServerCopyStore) {
     };
     copies.bind(moved.clone()).await.expect("bound again");
     assert_eq!(bound(copies.copies().await.expect("copies")), [moved]);
+    assert_eq!(
+        copies
+            .base_config(copy.id.clone())
+            .await
+            .expect("base preserved on bind"),
+        Some(fewer.clone())
+    );
     copies.unbind(copy.id.clone()).await.expect("unbound");
     assert!(bound(copies.copies().await.expect("copies")).is_empty());
+    assert_eq!(copies.base_config(copy.id.clone()).await.expect("base gone"), None);
     copies.unbind(copy.id.clone()).await.expect("no binding is no error");
 
-    // A copy deleted takes its binding.
+    // A copy deleted takes its binding and base snapshot.
     copies.bind(binding).await.expect("bound");
+    copies
+        .set_base_config(copy.id.clone(), Some(fewer))
+        .await
+        .expect("set base");
     storage.collections().delete(copy.id.clone()).await.expect("deleted");
     assert!(bound(copies.copies().await.expect("copies")).is_empty());
+    assert_eq!(copies.base_config(copy.id.clone()).await.expect("base gone"), None);
 }
 
 /// An outline names every API and carries no request document. A merge at

@@ -2063,6 +2063,42 @@ impl ServerCopyStore for TursoStore {
             tx.commit().await.map_err(backend)
         })
     }
+
+    fn base_config(&self, collection: CollectionId) -> StoreFuture<Option<ProjectConfig>> {
+        self.run(move |inner, _| async move {
+            let conn = inner.conn.lock().await;
+            let found = query_one(
+                &conn,
+                "SELECT CASE WHEN base_config IS NOT NULL AND json_valid(base_config) THEN base_config ELSE NULL END \
+                 FROM server_copies WHERE collection = ?1",
+                (collection.as_str(),),
+                |row| match row.get_value(0) {
+                    Ok(turso::Value::Text(text)) => serde_json::from_str::<ProjectConfig>(&text).ok(),
+                    _ => None,
+                },
+            )
+            .await?;
+            Ok(found.flatten())
+        })
+    }
+
+    fn set_base_config(&self, collection: CollectionId, config: Option<ProjectConfig>) -> StoreFuture<()> {
+        self.run(move |inner, _| async move {
+            let conn = inner.conn.lock().await;
+            let json = config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(backend)?;
+            execute(
+                &conn,
+                "UPDATE server_copies SET base_config = ?1 WHERE collection = ?2",
+                (json, collection.as_str()),
+            )
+            .await?;
+            Ok(())
+        })
+    }
 }
 
 impl BackupStore for TursoStore {

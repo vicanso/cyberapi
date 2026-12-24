@@ -21,6 +21,7 @@ mod run;
 mod run_records;
 mod self_check;
 mod server;
+mod sync_merge;
 mod update;
 mod variables;
 mod workspace;
@@ -43,6 +44,11 @@ pub use run::{Planned, RunState};
 pub use run_records::RunRecordsState;
 pub use self_check::SelfCheckState;
 pub use server::{ServerEvent, ServerState, ServerStatus, SignInFailure};
+pub use sync_merge::{
+    DesktopMergeContext, DraftMergeContext, MergeResolution, PreparedMerge, push_resolved_desktop_dashboard,
+    push_resolved_draft_dashboard, push_resolved_for_workspace, resolve_for_desktop_dashboard,
+    resolve_for_draft_dashboard, resolve_for_workspace,
+};
 pub use update::{Delivery, Installer, UpdateEvent, UpdateInfo, UpdatePhase, UpdateState};
 pub use variables::{VariablesEvent, VariablesState};
 pub use workspace::{HintTarget, MarkdownScope, ProducerSendResult, WorkspaceEvent, WorkspaceState};

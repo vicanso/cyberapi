@@ -403,6 +403,17 @@ pub trait ServerCopyStore: Send + Sync {
     /// without a base: ids are kept, another project's are refused, and
     /// what stays keeps its history. The copy's revision is its own.
     fn keep_copy(&self, collection: Collection, config: ProjectConfig) -> StoreFuture<()>;
+    /// Reads the syncable base configuration snapshot kept for `collection`,
+    /// if one was stored when it was last level with the server.
+    fn base_config(&self, collection: CollectionId) -> StoreFuture<Option<ProjectConfig>> {
+        let _ = collection;
+        Box::pin(async { Ok(None) })
+    }
+    /// Saves or clears the syncable base configuration snapshot for `collection`.
+    fn set_base_config(&self, collection: CollectionId, config: Option<ProjectConfig>) -> StoreFuture<()> {
+        let _ = (collection, config);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// The order cookies are listed in (F9.4).

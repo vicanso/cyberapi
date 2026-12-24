@@ -19,6 +19,7 @@ mod import_dir_preview;
 mod import_report_dialog;
 mod load_charts;
 mod load_dialog;
+mod merge_conflict_dialog;
 mod mirror_import_dialog;
 mod mock_dialog;
 mod monitors;
@@ -53,13 +54,13 @@ pub use apart_window::is_apart_window;
 pub use apart_window::{close_apart, open_apart};
 
 pub(crate) use import_dialog::address;
+pub use merge_conflict_dialog::open_merge_conflict_dialog;
 pub(crate) use response_panel::HistoryRow;
 
 use crate::APP_NAME;
 use crate::i18n;
 use crate::states::{ApiState, AppStore, ServerCopy, WorkspaceEvent, WorkspaceState};
 use crate::views::name_dialog::open_name_dialog;
-use crate::views::sync_dialog::open_conflict_dialog;
 use cyberapi_core::import::{ImportBundle, ImportItem};
 use cyberapi_core::model::{Collection, HttpMethod};
 use cyberapi_core::prefs::ColumnWidths;
@@ -804,16 +805,31 @@ impl WorkspaceView {
                     })
                     .detach();
                 }
-                WorkspaceEvent::Conflict => {
+                WorkspaceEvent::AutoMerged(summary) => {
+                    let message = if summary.total() > 0 {
+                        t!(
+                            "sync.auto_merged",
+                            mine = summary.from_mine.total,
+                            theirs = summary.from_theirs.total
+                        )
+                        .to_string()
+                    } else {
+                        t!("sync.auto_merged_zero").to_string()
+                    };
+                    window.push_notification(Notification::success(message), cx);
+                }
+                WorkspaceEvent::MergeConflict(prepared) => {
                     let state = this_state.clone();
-                    let name = state.read(cx).collection().name.clone();
-                    let theirs = state.clone();
-                    open_conflict_dialog(
-                        &name,
+                    let prepared = (**prepared).clone();
+                    open_merge_conflict_dialog(
+                        prepared,
                         window,
                         cx,
-                        move |cx| state.update(cx, |state, cx| state.sync(true, cx)),
-                        move |cx| theirs.update(cx, |state, cx| state.take_server(cx)),
+                        move |resolved, prev_theirs, rev, local_count, cx| {
+                            state.update(cx, |state, cx| {
+                                state.apply_merge(resolved, prev_theirs, rev, local_count, cx);
+                            });
+                        },
                     );
                 }
                 WorkspaceEvent::FlushEditors => {

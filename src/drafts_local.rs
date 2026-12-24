@@ -13,6 +13,7 @@
 //! the tests.
 
 use cyberapi_core::CollectionId;
+use cyberapi_core::model::ApiSetting;
 use cyberapi_core::sync::{ProjectChanges, ProjectConfig, ProjectOutline};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -38,6 +39,10 @@ pub struct Draft {
     /// show them. Not sent when the reader syncs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline: Option<ProjectOutline>,
+    /// Pre-edit server copies of APIs whose requests were edited, for
+    /// 3-way conflict merging when `VersionStore` lacks that revision.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub base_apis: Vec<ApiSetting>,
 }
 
 impl Draft {
@@ -48,6 +53,7 @@ impl Draft {
             config: Some(config),
             changes: ProjectChanges::default(),
             outline: None,
+            base_apis: Vec::new(),
         }
     }
 
@@ -58,7 +64,14 @@ impl Draft {
             config: None,
             changes,
             outline,
+            base_apis: Vec::new(),
         }
+    }
+
+    /// Attaches pre-edit API base snapshots for offline 3-way merge.
+    pub fn with_base_apis(mut self, base_apis: Vec<ApiSetting>) -> Self {
+        self.base_apis = base_apis;
+        self
     }
 }
 
@@ -248,6 +261,17 @@ mod tests {
         assert_eq!(read, draft("shop", 3));
         assert!(read.changes.is_empty());
         assert!(read.outline.is_none());
+        assert!(read.base_apis.is_empty());
+    }
+
+    #[test]
+    fn draft_with_base_apis_round_trips() {
+        let shop = CollectionId::new("shop");
+        let api = ApiSetting::default();
+        let draft = Draft::edits(Some(7), ProjectChanges::default(), None).with_base_apis(vec![api.clone()]);
+        assert!(set("alice", &shop, &draft));
+        assert_eq!(get("alice", &shop).expect("read").base_apis, vec![api]);
+        remove("alice", &shop);
     }
 
     #[test]

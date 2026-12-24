@@ -68,6 +68,8 @@ struct State {
     cookies: Vec<(CookieScope, Cookie)>,
     /// The desktop's copies of server projects.
     copies: Vec<CopyBinding>,
+    /// Syncable base snapshots per copy for 3-way conflict merges.
+    copy_bases: HashMap<CollectionId, ProjectConfig>,
 }
 
 impl Default for MemoryStore {
@@ -459,6 +461,7 @@ impl CollectionStore for MemoryStore {
             state.run_records.retain(|record| record.collection != id);
             state.cookies.retain(|(scope, _)| scope.project() != Some(&id));
             state.copies.retain(|binding| binding.collection != id);
+            state.copy_bases.remove(&id);
             Ok(())
         })
     }
@@ -1083,6 +1086,7 @@ impl ServerCopyStore for MemoryStore {
     fn unbind(&self, collection: CollectionId) -> StoreFuture<()> {
         self.run(move |state, _| {
             state.copies.retain(|found| found.collection != collection);
+            state.copy_bases.remove(&collection);
             Ok(())
         })
     }
@@ -1094,6 +1098,24 @@ impl ServerCopyStore for MemoryStore {
                 state.collections.push(collection);
             }
             state.replace_project(id, config, None, now).map(|_| ())
+        })
+    }
+
+    fn base_config(&self, collection: CollectionId) -> StoreFuture<Option<ProjectConfig>> {
+        self.run(move |state, _| Ok(state.copy_bases.get(&collection).cloned()))
+    }
+
+    fn set_base_config(&self, collection: CollectionId, config: Option<ProjectConfig>) -> StoreFuture<()> {
+        self.run(move |state, _| {
+            match config {
+                Some(cfg) => {
+                    state.copy_bases.insert(collection, cfg);
+                }
+                None => {
+                    state.copy_bases.remove(&collection);
+                }
+            }
+            Ok(())
         })
     }
 }
