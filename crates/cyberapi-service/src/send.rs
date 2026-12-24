@@ -37,7 +37,7 @@ use cyberapi_core::response::{Exchange, HttpResponse};
 use cyberapi_core::script::ScriptRequestDraft;
 use cyberapi_core::secrets::{self, SecretValues};
 use cyberapi_core::send::{self, PrepareError, PreparedRequest};
-use cyberapi_core::template::{Answers, Draws, Env, EnvReader, FileReader, Inputs};
+use cyberapi_core::template::{Answers, Draws, Env, EnvReader, FileReader, Inputs, Op, OpReader};
 use cyberapi_core::{CollectionId, ItemId};
 use cyberapi_http::{HttpEngine, SendError, Watch};
 use cyberapi_store::{Storage, StoreError};
@@ -99,6 +99,9 @@ pub struct Sender {
     /// For `env` (D2): the desktop's variables; a page and the bridge have
     /// none.
     pub env: Arc<dyn EnvReader + Send + Sync>,
+    /// For `op` (R10): desktop and CLI read 1Password CLI; web, bridge, and
+    /// MCP pass `NoOp`.
+    pub op: Arc<dyn OpReader + Send + Sync>,
     pub user_agent: String,
     pub timeouts: Timeouts,
     pub sending: SendPrefs,
@@ -261,7 +264,7 @@ pub async fn send_detailed(
         );
         (request.clone(), draft, Vec::new(), Vec::new())
     };
-    let (mut prepared, globals, template_logs) = match prepare_with_overrides(
+    let (mut prepared, globals, template_logs, effective_secrets) = match prepare_with_overrides(
         &effective_sender,
         &collection,
         &effective_request,
@@ -278,7 +281,12 @@ pub async fn send_detailed(
     )
     .await
     {
-        Ok(res) => res,
+        Ok(outcome) => (
+            outcome.prepared,
+            outcome.globals,
+            outcome.template_logs,
+            outcome.effective_secrets,
+        ),
         Err(SendFailure::PreScript { mut failure }) if !pre_logs.is_empty() => {
             let mut combined = pre_logs;
             combined.extend(failure.logs);
@@ -306,6 +314,7 @@ pub async fn send_detailed(
             effective_request: &effective_request,
             globals: &globals,
             grpc: grpc.as_ref(),
+            secrets: &effective_secrets,
         },
         exchange_run,
     );
@@ -322,6 +331,8 @@ pub async fn send_detailed(
             .post_layers(&api, &options.meta.api_name, &request);
         if !post_layers.is_empty() {
             effective_request.uri = response.url.clone();
+            // Include resolved transient `op()` values when masking post-response script outputs.
+            effective_sender.secrets = effective_secrets;
             let post_out = send_scripts::run_post_phase(PostPhaseArgs {
                 sender: &effective_sender,
                 api: &api,
@@ -459,6 +470,7 @@ struct BuildResponseArgs<'a> {
     effective_request: &'a HttpRequest,
     globals: &'a [String],
     grpc: Option<&'a GrpcBody>,
+    secrets: &'a SecretValues,
 }
 
 fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpResponse {
@@ -470,6 +482,7 @@ fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpRes
         effective_request,
         globals,
         grpc,
+        secrets,
     } = args;
     let floor = |latency: Duration| latency.max(Duration::from_millis(1));
     let version = run
@@ -480,9 +493,9 @@ fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpRes
     let jar = run.sent.header("cookie").is_some() && run.sent.header("cookie") != run.own_cookie.as_deref();
     let sent_request = secrets::mask_sent(
         send::sent_request(&run.sent, effective_request, &sender.inherited, globals, jar, version),
-        &sender.secrets,
+        secrets,
     );
-    let sent_to = secrets::mask(&run.sent.url, &sender.secrets);
+    let sent_to = secrets::mask(&run.sent.url, secrets);
     match run.answered {
         Ok(exchange) => {
             let mut headers = exchange.headers;
@@ -493,12 +506,12 @@ fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpRes
                 Some(call) if call.server_streams() => {
                     match call.stream_reply(&exchange.body, exchange.stream.as_ref()) {
                         Ok((body, stream)) => (body, None, stream),
-                        Err(why) => (exchange.body, Some(why), exchange.stream),
+                        Err(why) => (exchange.body, Some(secrets::mask(&why, secrets)), exchange.stream),
                     }
                 }
                 Some(call) => match call.reply(&exchange.body) {
                     Ok(json) => (json.map(String::into_bytes).unwrap_or_default(), None, exchange.stream),
-                    Err(why) => (exchange.body, Some(why), exchange.stream),
+                    Err(why) => (exchange.body, Some(secrets::mask(&why, secrets)), exchange.stream),
                 },
                 None => (exchange.body, run.digest_notice, exchange.stream),
             };
@@ -528,7 +541,7 @@ fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpRes
             collection: collection.clone(),
             request: stored_request,
             url: sent_to,
-            error: Some(error.to_string()),
+            error: Some(secrets::mask(&error.to_string(), secrets)),
             latency: floor(run.started.elapsed()),
             sent: Some(sent_request),
             ..Default::default()
@@ -590,27 +603,38 @@ pub async fn introspect(
         .to_body(),
         ..request
     };
-    let (mut prepared, _) = prepare(&sender, &collection, &asking, &answers, Unanswered::Stops, None, &[])
+    let outcome = prepare_outcome(&sender, &collection, &asking, &answers, Unanswered::Stops, None, &[])
         .await
         .map_err(|failure| failure.to_string())?;
+    let mut prepared = outcome.prepared;
+    let effective_secrets = outcome.effective_secrets;
     if prepared.header("cookie").is_none() {
         add_cookies(&sender, &mut prepared)
             .await
-            .map_err(|failure| failure.to_string())?;
+            .map_err(|failure| secrets::mask(&failure.to_string(), &effective_secrets))?;
     }
-    oauth::sign(&sender, &mut prepared, false).await?;
+    oauth::sign(&sender, &mut prepared, false)
+        .await
+        .map_err(|error| secrets::mask(&error, &effective_secrets))?;
     let mut exchange = sender
         .engine
         .send(prepared.clone())
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| secrets::mask(&error.to_string(), &effective_secrets))?;
     if let Some(Ok(signed)) = answer_digest(&prepared, &exchange) {
-        exchange = sender.engine.send(signed).await.map_err(|error| error.to_string())?;
+        exchange = sender
+            .engine
+            .send(signed)
+            .await
+            .map_err(|error| secrets::mask(&error.to_string(), &effective_secrets))?;
     }
     match Schema::from_introspection(&exchange.body) {
         Ok(schema) => Ok(schema),
-        Err(why) if !(200..300).contains(&exchange.status) => Err(format!("{} ({why})", exchange.status)),
-        Err(why) => Err(why),
+        Err(why) if !(200..300).contains(&exchange.status) => Err(secrets::mask(
+            &format!("{} ({why})", exchange.status),
+            &effective_secrets,
+        )),
+        Err(why) => Err(secrets::mask(&why, &effective_secrets)),
     }
 }
 
@@ -807,8 +831,7 @@ async fn ask_reflection(
     path: &str,
     body: Vec<u8>,
 ) -> Result<Vec<reflection::Reply>, Unreflected> {
-    let failed = |why: String| Unreflected::Failed(why);
-    let (mut prepared, _) = prepare(
+    let outcome = prepare_outcome(
         sender,
         collection,
         request,
@@ -818,13 +841,16 @@ async fn ask_reflection(
         &[],
     )
     .await
-    .map_err(|failure| failed(failure.to_string()))?;
+    .map_err(|failure| Unreflected::Failed(failure.to_string()))?;
+    let mut prepared = outcome.prepared;
+    let effective_secrets = outcome.effective_secrets;
+    let failed = |why: String| Unreflected::Failed(secrets::mask(&why, &effective_secrets));
     if prepared.header("cookie").is_none() {
         add_cookies(sender, &mut prepared)
             .await
             .map_err(|failure| failed(failure.to_string()))?;
     }
-    oauth::sign(sender, &mut prepared, false).await.map_err(failed)?;
+    oauth::sign(sender, &mut prepared, false).await.map_err(&failed)?;
     let exchange = sender
         .engine
         .send(prepared)
@@ -834,10 +860,13 @@ async fn ask_reflection(
     headers.extend(exchange.trailers);
     match GrpcStatus::read(&headers) {
         // UNIMPLEMENTED: no such service.
-        Some(status) if status.code == 12 => Err(Unreflected::Absent(format!("{} {}", status.name(), status.message))),
+        Some(status) if status.code == 12 => Err(Unreflected::Absent(secrets::mask(
+            &format!("{} {}", status.name(), status.message),
+            &effective_secrets,
+        ))),
         Some(status) if !status.is_ok() => Err(failed(format!("{} {}", status.name(), status.message))),
         None if exchange.status != 200 => Err(failed(format!("HTTP {}", exchange.status))),
-        _ => reflection::read(&exchange.body).map_err(failed),
+        _ => reflection::read(&exchange.body).map_err(&failed),
     }
 }
 
@@ -905,63 +934,22 @@ struct PrepareOverrides<'a> {
     meta: Option<&'a SendMeta>,
 }
 
-/// Everything before the engine but the cookies: the variables, the
-/// responses the template functions read, then
-/// `cyberapi_core::send::prepare` — or, given a path and its body, the gRPC
-/// call of that path at the request's address (`send::grpc_call`).
-pub(crate) async fn prepare(
-    sender: &Sender,
-    collection: &CollectionId,
-    request: &HttpRequest,
-    answers: &Answers,
-    unanswered: Unanswered,
-    grpc_call: Option<(&str, Vec<u8>)>,
-    values: &[(String, String)],
-) -> Result<(PreparedRequest, Vec<String>), SendFailure> {
-    let (prepared, globals, _) = prepare_with_overrides(
-        sender,
-        collection,
-        request,
-        answers,
-        unanswered,
-        PrepareOverrides {
-            grpc_call,
-            base_vars: None,
-            values,
-            removed_headers: &[],
-            api: None,
-            meta: None,
-        },
-    )
-    .await?;
-    Ok((prepared, globals))
+pub(crate) struct PreparedOutcome {
+    pub prepared: PreparedRequest,
+    pub globals: Vec<String>,
+    pub template_logs: Vec<cyberapi_core::script::ScriptLogEntry>,
+    pub effective_secrets: SecretValues,
 }
 
-async fn prepare_with_overrides(
+async fn gather_inputs(
     sender: &Sender,
     collection: &CollectionId,
     request: &HttpRequest,
+    variables: &[Variable],
     answers: &Answers,
     unanswered: Unanswered,
-    overrides: PrepareOverrides<'_>,
-) -> Result<(PreparedRequest, Vec<String>, Vec<cyberapi_core::script::ScriptLogEntry>), SendFailure> {
-    let loaded;
-    let base_vars = match overrides.base_vars {
-        Some(vars) => vars,
-        None => {
-            loaded = load_variables(sender, collection).await?;
-            &loaded
-        }
-    };
-    let variables = merge_variables(
-        base_vars,
-        &sender.inherited,
-        &request.variables,
-        &sender.runtime,
-        overrides.values,
-        overrides.removed_headers,
-    );
-    let needs = send::needs(request, &variables, &sender.inherited);
+) -> Result<(Inputs, SecretValues, u64), SendFailure> {
+    let needs = send::needs(request, variables, &sender.inherited);
     let missing = answers.unanswered(&needs.prompts);
     if unanswered == Unanswered::Stops && !missing.is_empty() {
         return Err(SendFailure::Unanswered {
@@ -983,9 +971,24 @@ async fn prepare_with_overrides(
     };
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seed = getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64);
+    let op = if needs.op.is_empty() {
+        Op::default()
+    } else if unanswered == Unanswered::Stands {
+        // R10: Copy as code never runs 1Password CLI or embeds resolved secrets.
+        Op::Read(
+            needs
+                .op
+                .iter()
+                .map(|reference| (reference.clone(), Some(format!("<{reference}>"))))
+                .collect(),
+        )
+    } else {
+        sender.op.read(&needs.op)
+    };
+    let effective_secrets = sender.secrets.mask_op(&op);
     let inputs = Inputs {
         now: since_epoch.as_secs() as i64,
-        custom: send::custom_and_env_values(&variables),
+        custom: send::custom_and_env_values(variables),
         responses: responses
             .iter()
             .filter_map(|response| Some((response.api.to_string(), response.body_json()?)))
@@ -996,11 +999,84 @@ async fn prepare_with_overrides(
         } else {
             sender.env.read(&needs.env)
         },
+        op,
         utc_offset: jiff::ZonedDateTime::now().offset().seconds(),
-        // The clock, should the system have no randomness to give.
         draws: Draws::new(seed),
         shared: Default::default(),
     };
+    Ok((inputs, effective_secrets, seed))
+}
+
+/// Everything before the engine but the cookies: the variables, the
+/// responses the template functions read, then
+/// `cyberapi_core::send::prepare` — or, given a path and its body, the gRPC
+/// call of that path at the request's address (`send::grpc_call`).
+pub(crate) async fn prepare(
+    sender: &Sender,
+    collection: &CollectionId,
+    request: &HttpRequest,
+    answers: &Answers,
+    unanswered: Unanswered,
+    grpc_call: Option<(&str, Vec<u8>)>,
+    values: &[(String, String)],
+) -> Result<(PreparedRequest, Vec<String>), SendFailure> {
+    let outcome = prepare_outcome(sender, collection, request, answers, unanswered, grpc_call, values).await?;
+    Ok((outcome.prepared, outcome.globals))
+}
+
+pub(crate) async fn prepare_outcome(
+    sender: &Sender,
+    collection: &CollectionId,
+    request: &HttpRequest,
+    answers: &Answers,
+    unanswered: Unanswered,
+    grpc_call: Option<(&str, Vec<u8>)>,
+    values: &[(String, String)],
+) -> Result<PreparedOutcome, SendFailure> {
+    prepare_with_overrides(
+        sender,
+        collection,
+        request,
+        answers,
+        unanswered,
+        PrepareOverrides {
+            grpc_call,
+            base_vars: None,
+            values,
+            removed_headers: &[],
+            api: None,
+            meta: None,
+        },
+    )
+    .await
+}
+
+async fn prepare_with_overrides(
+    sender: &Sender,
+    collection: &CollectionId,
+    request: &HttpRequest,
+    answers: &Answers,
+    unanswered: Unanswered,
+    overrides: PrepareOverrides<'_>,
+) -> Result<PreparedOutcome, SendFailure> {
+    let loaded;
+    let base_vars = match overrides.base_vars {
+        Some(vars) => vars,
+        None => {
+            loaded = load_variables(sender, collection).await?;
+            &loaded
+        }
+    };
+    let variables = merge_variables(
+        base_vars,
+        &sender.inherited,
+        &request.variables,
+        &sender.runtime,
+        overrides.values,
+        overrides.removed_headers,
+    );
+    let (inputs, effective_secrets, _) =
+        gather_inputs(sender, collection, request, &variables, answers, unanswered).await?;
     let default_api = ItemId::default();
     let default_meta = SendMeta::default();
     let template_logs = send_scripts::resolve_shared_templates(ResolveSharedArgs {
@@ -1013,6 +1089,7 @@ async fn prepare_with_overrides(
         runtime: runtime_from_pairs(&sender.runtime),
         row_vars: overrides.values,
         inputs: &inputs,
+        secrets: &effective_secrets,
     })
     .await?;
     let boundary = boundary();
@@ -1033,9 +1110,16 @@ async fn prepare_with_overrides(
         Some((path, body)) => send::grpc_call(request, &cx, path, body),
         None => send::prepare(request, &cx),
     }
-    .map_err(|source| SendFailure::Prepare { source })?;
+    .map_err(|source| SendFailure::Prepare {
+        source: secrets::mask_prepare_error(source, &effective_secrets),
+    })?;
     prepared.tls = certificates::tls_for(&sender.sending.certificates, &prepared.url);
-    Ok((prepared, send::global_header_names(&variables), template_logs))
+    Ok(PreparedOutcome {
+        prepared,
+        globals: send::global_header_names(&variables),
+        template_logs,
+        effective_secrets,
+    })
 }
 
 /// A7b: what a load test gathers once before its sends, so dynamic template
@@ -1046,6 +1130,7 @@ pub(crate) struct LoadTemplate {
     pub inputs: Inputs,
     pub dynamic: bool,
     pub seed: u64,
+    pub effective_secrets: SecretValues,
 }
 
 impl LoadTemplate {
@@ -1081,7 +1166,9 @@ impl LoadTemplate {
             inherited: &sender.inherited,
             environment: sender.environment.as_ref().map(|found| found.name.as_str()),
         };
-        let mut prepared = send::prepare(request, &cx).map_err(|source| SendFailure::Prepare { source })?;
+        let mut prepared = send::prepare(request, &cx).map_err(|source| SendFailure::Prepare {
+            source: secrets::mask_prepare_error(source, &self.effective_secrets),
+        })?;
         prepared.tls = certificates::tls_for(&sender.sending.certificates, &prepared.url);
         Ok(prepared)
     }
@@ -1102,51 +1189,15 @@ pub(crate) async fn prepare_load(
         &[],
         &[],
     );
-    let needs = send::needs(request, &variables, &sender.inherited);
-    let missing = answers.unanswered(&needs.prompts);
-    if !missing.is_empty() {
-        return Err(SendFailure::Unanswered {
-            labels: missing.into_iter().map(str::to_string).collect(),
-        });
-    }
-    let responses = if needs.responses.is_empty() {
-        Vec::new()
-    } else {
-        sender
-            .storage
-            .history()
-            .latest(
-                collection.clone(),
-                needs.responses.iter().map(|id| ItemId::new(id.as_str())).collect(),
-            )
-            .await
-            .map_err(|source| SendFailure::Store { source })?
-    };
-    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seed = getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64);
-    let inputs = Inputs {
-        now: since_epoch.as_secs() as i64,
-        custom: send::custom_and_env_values(&variables),
-        responses: responses
-            .iter()
-            .filter_map(|response| Some((response.api.to_string(), response.body_json()?)))
-            .collect(),
-        answers: answers.clone(),
-        env: if needs.env.is_empty() {
-            Env::default()
-        } else {
-            sender.env.read(&needs.env)
-        },
-        utc_offset: jiff::ZonedDateTime::now().offset().seconds(),
-        draws: Draws::new(seed),
-        shared: Default::default(),
-    };
+    let (inputs, effective_secrets, seed) =
+        gather_inputs(sender, collection, request, &variables, answers, Unanswered::Stops).await?;
     let dynamic = send::has_dynamic_templates(request, &variables, &sender.inherited);
     let template = LoadTemplate {
         variables,
         inputs,
         dynamic,
         seed,
+        effective_secrets,
     };
     let prepared = template.prepare_again(sender, request, 0)?;
     Ok((prepared, template))
@@ -1159,7 +1210,7 @@ mod tests {
     use cyberapi_core::model::{ContentType, HttpMethod, KvParam, VariableCategory};
     use cyberapi_core::response::{HeaderSource, HttpStats};
     use cyberapi_core::response::{StreamEnd, StreamInfo};
-    use cyberapi_core::template::{BaseDir, NoEnv, TemplateError};
+    use cyberapi_core::template::{BaseDir, NoEnv, NoOp, TemplateError};
     use cyberapi_http::SendFuture;
     use cyberapi_store::{MemoryStore, NewCollection, NewVariable};
     use pretty_assertions::assert_eq;
@@ -1230,6 +1281,7 @@ mod tests {
             engine: engine.clone(),
             files: Arc::new(Files),
             env: Arc::new(NoEnv("no environment in tests")),
+            op: Arc::new(NoOp("no 1Password in tests")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Timeouts::default(),
             sending: SendPrefs::default(),
@@ -1973,6 +2025,163 @@ mod tests {
         assert_eq!(
             *machine.0.lock().expect("asked"),
             [vec!["TOKEN".to_string()], vec!["MISSING".to_string()]]
+        );
+    }
+
+    #[test]
+    fn op_secrets_are_resolved_for_wire_masked_in_history_and_never_leaked_in_code_or_errors() {
+        struct Vault(Mutex<Vec<Vec<String>>>);
+        impl OpReader for Vault {
+            fn read(&self, refs: &[String]) -> Op {
+                self.0.lock().expect("asked").push(refs.to_vec());
+                Op::Read(
+                    refs.iter()
+                        .map(|r| {
+                            (
+                                r.clone(),
+                                (r == "op://Vault/Item/token").then(|| "op-live-secret-99".to_string()),
+                            )
+                        })
+                        .collect(),
+                )
+            }
+        }
+        let mut setup = setup(ok(200, "{}"));
+        let vault = Arc::new(Vault(Mutex::default()));
+        setup.sender.op = vault.clone();
+        let api = new_api(&setup, "op-api");
+
+        // 1. Valid op:// resolves on wire, masks in SentRequest, response.url, and stored history.
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            uri: r#"https://api.test/items?k={{op("op://Vault/Item/token")}}"#.into(),
+            headers: vec![kv("Authorization", r#"Bearer {{op("op://Vault/Item/token")}}"#)],
+            content_type: ContentType::Json,
+            body: r#"{"secret":"{{op("op://Vault/Item/token")}}"}"#.into(),
+            ..Default::default()
+        };
+        let response = pollster::block_on(send(
+            setup.sender.clone(),
+            setup.collection.clone(),
+            api.clone(),
+            req.clone(),
+            Answers::default(),
+        ))
+        .expect("sent");
+        let on_wire = setup.engine.sent.lock().expect("sent").pop().expect("sent");
+        assert_eq!(on_wire.header("Authorization"), Some("Bearer op-live-secret-99"));
+        assert!(on_wire.url.contains("k=op-live-secret-99"), "{}", on_wire.url);
+        assert_eq!(
+            String::from_utf8_lossy(&on_wire.body),
+            r#"{"secret":"op-live-secret-99"}"#
+        );
+
+        let kept =
+            pollster::block_on(setup.storage.history().list(setup.collection.clone(), api.clone())).expect("history");
+        for shown in [&response, &kept[0]] {
+            assert!(!shown.url.contains("op-live-secret-99"), "{}", shown.url);
+            assert!(shown.url.contains(secrets::MASK), "{}", shown.url);
+            let sent = shown.sent.as_ref().expect("sent");
+            assert!(!sent.url.contains("op-live-secret-99"), "{}", sent.url);
+            let auth = sent.headers.iter().find(|h| h.name == "Authorization").expect("auth");
+            assert_eq!(auth.value, "Bearer ••••");
+            assert_eq!(sent.body.as_deref(), Some(r#"{"secret":"••••"}"#));
+        }
+
+        // 2. Copy as code NEVER calls OpReader or embeds the resolved secret.
+        let curl = pollster::block_on(code(
+            setup.sender.clone(),
+            setup.collection.clone(),
+            req,
+            Answers::default(),
+            CodeTarget::Curl,
+        ))
+        .expect("code");
+        assert!(!curl.contains("op-live-secret-99"), "{curl}");
+        assert!(curl.contains("<op://Vault/Item/token>"), "{curl}");
+        assert_eq!(vault.0.lock().expect("asked").len(), 1, "code did not invoke OpReader");
+    }
+
+    #[test]
+    fn op_rejects_missing_bad_prefix_and_noop_before_network() {
+        struct Vault;
+        impl OpReader for Vault {
+            fn read(&self, refs: &[String]) -> Op {
+                Op::Read(refs.iter().map(|r| (r.clone(), None)).collect())
+            }
+        }
+        let mut setup = setup(ok(200, "{}"));
+        setup.sender.op = Arc::new(Vault);
+        let api = new_api(&setup, "op-err");
+
+        let missing = HttpRequest {
+            uri: "https://api.test/items".into(),
+            headers: vec![kv("X-Key", r#"{{op("op://Vault/Item/missing")}}"#)],
+            ..Default::default()
+        };
+        assert_eq!(
+            pollster::block_on(send(
+                setup.sender.clone(),
+                setup.collection.clone(),
+                api.clone(),
+                missing,
+                Answers::default(),
+            )),
+            Err(SendFailure::Prepare {
+                source: PrepareError::Template {
+                    source: TemplateError::OpUnset {
+                        reference: "op://Vault/Item/missing".into(),
+                    }
+                }
+            })
+        );
+        assert!(setup.engine.sent.lock().expect("sent").is_empty());
+
+        let bad_prefix = HttpRequest {
+            uri: "https://api.test/items".into(),
+            headers: vec![kv("X-Key", r#"{{op("http://not-op")}}"#)],
+            ..Default::default()
+        };
+        assert!(matches!(
+            pollster::block_on(send(
+                setup.sender.clone(),
+                setup.collection.clone(),
+                api.clone(),
+                bad_prefix,
+                Answers::default(),
+            )),
+            Err(SendFailure::Prepare {
+                source: PrepareError::Template {
+                    source: TemplateError::Params { .. }
+                }
+            })
+        ));
+
+        let noop_sender = Sender {
+            op: Arc::new(NoOp("op disabled")),
+            ..setup.sender.clone()
+        };
+        let valid = HttpRequest {
+            uri: "https://api.test/items".into(),
+            headers: vec![kv("X-Key", r#"{{op("op://Vault/Item/token")}}"#)],
+            ..Default::default()
+        };
+        assert_eq!(
+            pollster::block_on(send(
+                noop_sender,
+                setup.collection.clone(),
+                api,
+                valid,
+                Answers::default(),
+            )),
+            Err(SendFailure::Prepare {
+                source: PrepareError::Template {
+                    source: TemplateError::OpUnread {
+                        reference: "op://Vault/Item/token".into(),
+                        message: "op disabled".into(),
+                    }
+                }
+            })
         );
     }
 

@@ -46,6 +46,33 @@ impl SecretValues {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Returns a copy containing these variable secrets plus transient secret
+    /// values (e.g. resolved `op()` values) for masking without persisting them
+    /// or colliding with existing variable IDs.
+    pub fn with_transient<'a>(&self, values: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut merged = self.clone();
+        let mut seq = 0usize;
+        for value in values {
+            if value.is_empty() {
+                continue;
+            }
+            loop {
+                let key = VariableId::new(format!("__transient_{seq}"));
+                seq += 1;
+                if let std::collections::btree_map::Entry::Vacant(entry) = merged.0.entry(key) {
+                    entry.insert(value.to_string());
+                    break;
+                }
+            }
+        }
+        merged
+    }
+
+    /// Merges resolved `op()` secrets from [`crate::template::Op`] for masking.
+    pub fn mask_op(&self, op: &crate::template::Op) -> Self {
+        self.with_transient(op.resolved_values())
+    }
 }
 
 /// `variables` with the reader's values in place of the secret ones'.
@@ -113,6 +140,80 @@ pub fn mask_sent(sent: SentRequest, values: &SecretValues) -> SentRequest {
     }
 }
 
+/// Masks secret values inside any [`crate::template::TemplateError`] fields.
+pub fn mask_template_error(
+    error: crate::template::TemplateError,
+    values: &SecretValues,
+) -> crate::template::TemplateError {
+    use crate::template::TemplateError;
+    if values.is_empty() {
+        return error;
+    }
+    match error {
+        TemplateError::GetParams { text } => TemplateError::GetParams {
+            text: mask(&text, values),
+        },
+        TemplateError::Unknown { name } => TemplateError::Unknown {
+            name: mask(&name, values),
+        },
+        TemplateError::ReadFile { file, message } => TemplateError::ReadFile {
+            file: mask(&file, values),
+            message: mask(&message, values),
+        },
+        TemplateError::Params { name, text, expected } => TemplateError::Params {
+            name: mask(&name, values),
+            text: mask(&text, values),
+            expected,
+        },
+        TemplateError::EnvUnset { name } => TemplateError::EnvUnset {
+            name: mask(&name, values),
+        },
+        TemplateError::EnvUnread { name, message } => TemplateError::EnvUnread {
+            name: mask(&name, values),
+            message: mask(&message, values),
+        },
+        TemplateError::OpUnset { reference } => TemplateError::OpUnset {
+            reference: mask(&reference, values),
+        },
+        TemplateError::OpUnread { reference, message } => TemplateError::OpUnread {
+            reference: mask(&reference, values),
+            message: mask(&message, values),
+        },
+        TemplateError::SharedScript { name, message } => TemplateError::SharedScript {
+            name: mask(&name, values),
+            message: mask(&message, values),
+        },
+    }
+}
+
+/// Masks secret values inside any [`crate::send::PrepareError`] fields.
+#[cfg(feature = "full")]
+pub fn mask_prepare_error(error: crate::send::PrepareError, values: &SecretValues) -> crate::send::PrepareError {
+    use crate::send::PrepareError;
+    if values.is_empty() {
+        return error;
+    }
+    match error {
+        PrepareError::Template { source } => PrepareError::Template {
+            source: mask_template_error(source, values),
+        },
+        PrepareError::Url { uri, message } => PrepareError::Url {
+            uri: mask(&uri, values),
+            message: mask(&message, values),
+        },
+        PrepareError::Environment { name, within } => PrepareError::Environment { name, within },
+        PrepareError::GraphQlVariables { message } => PrepareError::GraphQlVariables {
+            message: mask(&message, values),
+        },
+        PrepareError::Grpc { message } => PrepareError::Grpc {
+            message: mask(&message, values),
+        },
+        PrepareError::Jwt { message } => PrepareError::Jwt {
+            message: mask(&message, values),
+        },
+    }
+}
+
 #[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
@@ -174,5 +275,19 @@ mod tests {
         assert_eq!(masked.url, "https://a.test/?key=••••");
         assert_eq!(masked.headers[0].value, "••••");
         assert_eq!(masked.body.as_deref(), Some(r#"{"k":"••••"}"#));
+    }
+
+    #[test]
+    fn transient_op_secrets_mask_without_affecting_fill() {
+        let base = values(&[("token", "var-secret")]);
+        let op = crate::template::Op::Read(std::collections::HashMap::from([
+            ("op://Vault/Item/key".into(), Some("op-secret-value".into())),
+            ("op://Vault/Item/empty".into(), None),
+        ]));
+        let combined = base.mask_op(&op);
+        assert_eq!(mask("a=var-secret&b=op-secret-value", &combined), "a=••••&b=••••");
+        let vars = fill(vec![variable("token", ""), variable("plain", "p")], &combined);
+        assert_eq!(vars[0].value, "var-secret");
+        assert_eq!(vars[1].value, "p");
     }
 }

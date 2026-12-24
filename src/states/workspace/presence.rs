@@ -246,6 +246,7 @@ mod tests {
             engine: answers(),
             files: Arc::new(cyberapi_core::template::NoFiles("none")),
             env: Arc::new(cyberapi_core::template::NoEnv("none")),
+            op: Arc::new(cyberapi_core::template::NoOp("none")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Default::default(),
             sending: Default::default(),

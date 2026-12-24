@@ -24,7 +24,7 @@ use cyberapi_core::model::{
 };
 use cyberapi_core::oauth::Grant;
 use cyberapi_core::response::{BodyKind, HttpResponse};
-use cyberapi_core::template::{NoEnv, NoFiles};
+use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
 use cyberapi_core::version;
 use cyberapi_http::HttpEngine;
 use cyberapi_store::Storage;
@@ -832,6 +832,7 @@ pub async fn execute_send_api_with_scripts(
         env: Arc::new(NoEnv(
             "a request an AI assistant sends cannot read environment variables",
         )),
+        op: Arc::new(NoOp("a request an AI assistant sends cannot read 1Password secrets")),
         user_agent: format!("CyberAPI/{} (mcp)", version::VERSION),
         timeouts: prefs.timeouts,
         sending: cyberapi_core::prefs::SendPrefs {

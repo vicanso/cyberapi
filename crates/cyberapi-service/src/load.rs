@@ -15,8 +15,9 @@ use cyberapi_core::grpc::{GrpcBody, GrpcStatus};
 use cyberapi_core::load::{Plan, Sample};
 use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest, Variable};
 use cyberapi_core::script::{RuntimeValues, ScriptLayer};
+use cyberapi_core::secrets;
 use cyberapi_core::send::{self, PreparedRequest};
-use cyberapi_core::template::{Answers, Draws, Env, Inputs};
+use cyberapi_core::template::{Answers, Draws, Env, Inputs, Op};
 use cyberapi_core::{CollectionId, ItemId, graphql_ws};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,12 +58,14 @@ pub async fn load(
     if !had_cookie {
         add_cookies(&sender, &mut prepared)
             .await
-            .map_err(|failure| failure.to_string())?;
+            .map_err(|failure| secrets::mask(&failure.to_string(), &template.effective_secrets))?;
     }
     let jar_cookie = (!had_cookie)
         .then(|| prepared.header("cookie").map(str::to_string))
         .flatten();
-    let signed = oauth::sign(&sender, &mut prepared, false).await?;
+    let signed = oauth::sign(&sender, &mut prepared, false)
+        .await
+        .map_err(|error| secrets::mask(&error, &template.effective_secrets))?;
     let oauth_header = (signed != oauth::Signed::No)
         .then(|| prepared.header("authorization").map(str::to_string))
         .flatten();
@@ -114,7 +117,7 @@ pub async fn load(
                     took,
                     status: None,
                     grpc: None,
-                    error: Some(error.to_string()),
+                    error: Some(secrets::mask(&error.to_string(), &template.effective_secrets)),
                     size: 0,
                 },
             });
@@ -131,6 +134,8 @@ struct ScriptLoadBase {
     responses: HashMap<String, serde_json::Value>,
     answers: Answers,
     env: Env,
+    op: Op,
+    effective_secrets: cyberapi_core::secrets::SecretValues,
     utc_offset: i32,
     seed: u64,
     initial_runtime: RuntimeValues,
@@ -185,6 +190,12 @@ async fn prepare_script_load_base(
         .list(sender.cookie_scope.clone())
         .await
         .unwrap_or_default();
+    let op = if needs.op.is_empty() {
+        Op::default()
+    } else {
+        sender.op.read(&needs.op)
+    };
+    let effective_secrets = sender.secrets.mask_op(&op);
     Ok(ScriptLoadBase {
         request: request.clone(),
         pre_layers,
@@ -199,6 +210,8 @@ async fn prepare_script_load_base(
         } else {
             sender.env.read(&needs.env)
         },
+        op,
+        effective_secrets,
         utc_offset: jiff::ZonedDateTime::now().offset().seconds(),
         seed,
         initial_runtime,
@@ -228,7 +241,7 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
             row_vars: &[],
         })
         .await
-        .map_err(|failure| failure.to_string())?;
+        .map_err(|failure| secrets::mask(&failure.to_string(), &base.effective_secrets))?;
         let mut modified = base.request.clone();
         applied.draft.apply_to_request(&mut modified);
         let mut eff_sender = sender.clone();
@@ -262,6 +275,7 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
         responses: base.responses.clone(),
         answers: base.answers.clone(),
         env: base.env.clone(),
+        op: base.op.clone(),
         utc_offset: base.utc_offset,
         draws: Draws::new(seed),
         shared: Default::default(),
@@ -276,9 +290,10 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
         runtime,
         row_vars: &[],
         inputs: &inputs,
+        secrets: &base.effective_secrets,
     })
     .await
-    .map_err(|failure| failure.to_string())?;
+    .map_err(|failure| secrets::mask(&failure.to_string(), &base.effective_secrets))?;
     let mut prepared = {
         let b = boundary();
         let cx = send::Context {
@@ -294,7 +309,12 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
             inherited: &effective_sender.inherited,
             environment: effective_sender.environment.as_ref().map(|e| e.name.as_str()),
         };
-        send::prepare(&effective_req, &cx).map_err(|source| SendFailure::Prepare { source }.to_string())?
+        send::prepare(&effective_req, &cx).map_err(|source| {
+            SendFailure::Prepare {
+                source: secrets::mask_prepare_error(source, &base.effective_secrets),
+            }
+            .to_string()
+        })?
     };
     if effective_req.content_type == ContentType::GraphQl && graphql_ws::is_socket_url(&prepared.url) {
         return Err(SendFailure::GraphQlSocket.to_string());
@@ -306,7 +326,9 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
     {
         prepared.headers.push(("Cookie".into(), cookie));
     }
-    oauth::sign(&effective_sender, &mut prepared, false).await?;
+    oauth::sign(&effective_sender, &mut prepared, false)
+        .await
+        .map_err(|error| secrets::mask(&error, &base.effective_secrets))?;
     Ok(prepared)
 }
 
@@ -348,7 +370,7 @@ async fn run_scripted_load(
                             took,
                             status: None,
                             grpc: None,
-                            error: Some(error.to_string()),
+                            error: Some(secrets::mask(&error.to_string(), &base.effective_secrets)),
                             size: 0,
                         },
                     }
@@ -358,7 +380,7 @@ async fn run_scripted_load(
                     took: Duration::ZERO,
                     status: None,
                     grpc: None,
-                    error: Some(error),
+                    error: Some(secrets::mask(&error, &base.effective_secrets)),
                     size: 0,
                 },
             };
@@ -385,7 +407,7 @@ mod tests {
     use cyberapi_core::prefs::{SendPrefs, Timeouts};
     use cyberapi_core::response::{Exchange, HttpStats};
     use cyberapi_core::send::PreparedRequest;
-    use cyberapi_core::template::{NoEnv, NoFiles};
+    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
     use cyberapi_http::{HttpEngine, SendFuture};
     use cyberapi_store::{MemoryStore, NewCollection, Storage};
     use std::collections::HashSet;
@@ -436,6 +458,7 @@ mod tests {
                 engine: engine.clone(),
                 files: Arc::new(NoFiles("no files")),
                 env: Arc::new(NoEnv("no env")),
+                op: Arc::new(NoOp("no op")),
                 user_agent: "CyberAPI/test".into(),
                 timeouts: Timeouts::default(),
                 sending: SendPrefs::default(),
@@ -533,6 +556,7 @@ mod tests {
                 engine: engine.clone(),
                 files: Arc::new(NoFiles("no files")),
                 env: Arc::new(NoEnv("no env")),
+                op: Arc::new(NoOp("no op")),
                 user_agent: "CyberAPI/test".into(),
                 timeouts: Timeouts::default(),
                 sending: SendPrefs::default(),
@@ -580,6 +604,174 @@ mod tests {
                 cookies.is_empty(),
                 "load test responses must not mutate the project's CookieStore"
             );
+        });
+    }
+
+    struct LoadMaskOp;
+    impl cyberapi_core::template::OpReader for LoadMaskOp {
+        fn read(&self, refs: &[String]) -> Op {
+            Op::Read(
+                refs.iter()
+                    .map(|r| (r.clone(), Some("op-load-secret".to_string())))
+                    .collect(),
+            )
+        }
+    }
+
+    struct FailingLoadEngine;
+    impl HttpEngine for FailingLoadEngine {
+        fn send(&self, request: PreparedRequest) -> SendFuture {
+            let url = request.url;
+            Box::pin(async move {
+                Err(cyberapi_http::SendError::Connect {
+                    message: format!("dial {url} failed"),
+                })
+            })
+        }
+    }
+
+    async fn load_mask_sender(with_shared_script: bool) -> (Sender, CollectionId) {
+        let storage = MemoryStore::new().storage();
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "LoadMask".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("collection");
+        let mut inherited = cyberapi_core::inherit::Inherited::default();
+        if with_shared_script {
+            inherited.shared_scripts.push(ScriptLayer {
+                scope: cyberapi_core::script::ScriptScope::Project,
+                source: "pm.shared.noop = function() {};".into(),
+            });
+        }
+        let sender = Sender {
+            storage,
+            engine: Arc::new(FailingLoadEngine),
+            files: Arc::new(NoFiles("no files")),
+            env: Arc::new(NoEnv("no env")),
+            op: Arc::new(LoadMaskOp),
+            user_agent: "CyberAPI/test".into(),
+            timeouts: Timeouts::default(),
+            sending: SendPrefs::default(),
+            inherited,
+            environment: None,
+            tokens: Default::default(),
+            secrets: Default::default(),
+            runtime: Vec::new(),
+            cookie_scope: Default::default(),
+            scripts: Default::default(),
+        };
+        (sender, collection.id)
+    }
+
+    #[test]
+    fn op_secrets_are_masked_in_unscripted_load_errors() {
+        use cyberapi_core::auth::Auth;
+        use cyberapi_core::oauth::{Grant, OAuth2};
+
+        futures::executor::block_on(async {
+            let plan = Plan {
+                senders: 1,
+                limit: Limit::Count(1),
+            };
+            let op_url = r#"https://{{op("op://V/I/host")}}.test/items"#;
+            let bad_op_url = r#"https://{{op("op://V/I/host")}}:[invalid"#;
+            let (sender, collection) = load_mask_sender(false).await;
+            let samples = Arc::new(Mutex::new(Vec::<Sample>::new()));
+            let out = samples.clone();
+            load(
+                sender.clone(),
+                collection.clone(),
+                HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: op_url.into(),
+                    ..Default::default()
+                },
+                Answers::default(),
+                plan,
+                Arc::new(move |sample| out.lock().expect("samples").push(sample)),
+            )
+            .await
+            .expect("load finishes");
+            let err = samples.lock().expect("samples")[0].error.clone().expect("error");
+            assert!(!err.contains("op-load-secret"), "{err}");
+            assert!(err.contains("••••"), "{err}");
+
+            let oauth_err = load(
+                sender,
+                collection,
+                HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "https://api.example.com/ok".into(),
+                    auth: Auth::OAuth2(Box::new(OAuth2 {
+                        grant: Grant::ClientCredentials,
+                        token_url: bad_op_url.into(),
+                        client_id: "c".into(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+                Answers::default(),
+                plan,
+                Arc::new(|_| {}),
+            )
+            .await
+            .expect_err("oauth error");
+            assert!(!oauth_err.contains("op-load-secret"), "{oauth_err}");
+            assert!(oauth_err.contains("••••"), "{oauth_err}");
+        });
+    }
+
+    #[test]
+    fn op_secrets_are_masked_in_scripted_load_errors() {
+        use cyberapi_core::auth::Auth;
+        use cyberapi_core::oauth::{Grant, OAuth2};
+
+        futures::executor::block_on(async {
+            let plan = Plan {
+                senders: 1,
+                limit: Limit::Count(1),
+            };
+            let op_url = r#"https://{{op("op://V/I/host")}}.test/items"#;
+            let bad_op_url = r#"https://{{op("op://V/I/host")}}:[invalid"#;
+            let (sender, collection) = load_mask_sender(true).await;
+            for (uri, auth) in [
+                (bad_op_url, Auth::None),
+                (
+                    "https://api.example.com/ok",
+                    Auth::OAuth2(Box::new(OAuth2 {
+                        grant: Grant::ClientCredentials,
+                        token_url: bad_op_url.into(),
+                        client_id: "c".into(),
+                        ..Default::default()
+                    })),
+                ),
+                (op_url, Auth::None),
+            ] {
+                let samples = Arc::new(Mutex::new(Vec::<Sample>::new()));
+                let out = samples.clone();
+                load(
+                    sender.clone(),
+                    collection.clone(),
+                    HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: uri.into(),
+                        auth,
+                        ..Default::default()
+                    },
+                    Answers::default(),
+                    plan,
+                    Arc::new(move |sample| out.lock().expect("samples").push(sample)),
+                )
+                .await
+                .expect("scripted load runs");
+                let err = samples.lock().expect("samples")[0].error.clone().expect("sample error");
+                assert!(!err.contains("op-load-secret"), "{err}");
+                assert!(err.contains("••••"), "{err}");
+            }
         });
     }
 }

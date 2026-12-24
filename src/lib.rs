@@ -27,6 +27,8 @@ mod local_items;
 #[cfg(not(target_family = "wasm"))]
 mod master_key;
 mod mcp_local;
+#[cfg(not(target_family = "wasm"))]
+mod op_cli;
 mod pacing;
 #[cfg(not(target_family = "wasm"))]
 mod paths;

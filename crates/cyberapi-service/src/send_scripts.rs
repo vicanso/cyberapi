@@ -439,6 +439,7 @@ pub(crate) struct ResolveSharedArgs<'a> {
     pub runtime: RuntimeValues,
     pub row_vars: &'a [(String, String)],
     pub inputs: &'a Inputs,
+    pub secrets: &'a secrets::SecretValues,
 }
 
 /// A13: resolves all pending `{{fn(...)}}` calls targeting exported shared-script
@@ -501,7 +502,7 @@ pub(crate) async fn resolve_shared_templates(args: ResolveSharedArgs<'_>) -> Res
             },
         };
         let mut out = args.sender.scripts.0.run_phase(input).await;
-        mask_phase_output(&mut out, &args.sender.secrets);
+        mask_phase_output(&mut out, args.secrets);
         logs.extend(out.logs);
         if let Some(error) = out.error {
             return Err(SendFailure::PreScript {

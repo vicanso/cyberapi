@@ -12,6 +12,7 @@ use cyberapi_core::CollectionId;
 use cyberapi_core::certificates;
 use cyberapi_core::model::HttpRequest;
 use cyberapi_core::oauth::{self, Grant, KeptToken, KeptTokens, OAuthLogin, Token};
+use cyberapi_core::secrets;
 use cyberapi_core::send::PreparedRequest;
 use cyberapi_core::template::Answers;
 use std::sync::Mutex;
@@ -264,6 +265,7 @@ pub struct CodeGrant {
     prepared: PreparedRequest,
     verifier: String,
     pub state: String,
+    effective_secrets: secrets::SecretValues,
 }
 
 impl CodeGrant {
@@ -284,6 +286,7 @@ impl CodeGrant {
             &self.state,
             &oauth::code_challenge(&self.verifier),
         )
+        .map_err(|error| secrets::mask(&error, &self.effective_secrets))
     }
 }
 
@@ -304,9 +307,11 @@ pub async fn prepare_code(
     answers: &Answers,
 ) -> Result<CodeGrant, String> {
     let sender = sender.for_request(request);
-    let (prepared, _) = send::prepare(&sender, collection, request, answers, Unanswered::Stops, None, &[])
+    let outcome = send::prepare_outcome(&sender, collection, request, answers, Unanswered::Stops, None, &[])
         .await
         .map_err(|error| error.to_string())?;
+    let prepared = outcome.prepared;
+    let effective_secrets = outcome.effective_secrets;
     let Some(login) = prepared.oauth.clone() else {
         return Err("OAuth 2.0: this is not an authorization-code or implicit sign-in".into());
     };
@@ -323,12 +328,14 @@ pub async fn prepare_code(
         return Err("OAuth 2.0: there is no token URL".into());
     }
     // Reject a URL the browser cannot open before anything listens.
-    oauth::authorize_url(&login, &oauth::redirect_uri(1), "state", "challenge")?;
+    oauth::authorize_url(&login, &oauth::redirect_uri(1), "state", "challenge")
+        .map_err(|error| secrets::mask(&error, &effective_secrets))?;
     Ok(CodeGrant {
         login,
         prepared,
         verifier: oauth::code_verifier(&random_bytes()?),
         state: oauth::code_verifier(&random_bytes()?),
+        effective_secrets,
     })
 }
 
@@ -346,9 +353,17 @@ pub async fn exchange_code(sender: &Sender, grant: &CodeGrant, bound: u16, code:
         .login
         .code_request(&grant.prepared, code, &redirect, &grant.verifier);
     asking.tls = certificates::tls_for(&sender.sending.certificates, &asking.url);
-    let exchange = sender.engine.send(asking).await.map_err(|error| error.to_string())?;
-    let token = oauth::read_token(exchange.status, &exchange.body)
-        .map_err(|why| format!("OAuth 2.0: no token from {}: {why}", grant.login.token_url))?;
+    let exchange = sender
+        .engine
+        .send(asking)
+        .await
+        .map_err(|error| secrets::mask(&error.to_string(), &grant.effective_secrets))?;
+    let token = oauth::read_token(exchange.status, &exchange.body).map_err(|why| {
+        secrets::mask(
+            &format!("OAuth 2.0: no token from {}: {why}", grant.login.token_url),
+            &grant.effective_secrets,
+        )
+    })?;
     sender.tokens.keep(sender, &grant.login.key(), token, now()).await;
     Ok(())
 }

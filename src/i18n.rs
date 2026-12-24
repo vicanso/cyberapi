@@ -175,6 +175,40 @@ fn imported_notice_in(locale: &str, apis: usize, folders: usize, again: Option<(
     text
 }
 
+/// What to tell the reader about a template error, with actionable hints.
+pub fn template_error(error: &cyberapi_core::template::TemplateError) -> String {
+    use cyberapi_core::template::TemplateError;
+    match error {
+        TemplateError::EnvUnset { name } => t!("editor.env_unset", name = name).into(),
+        TemplateError::OpUnset { reference } => t!("editor.op_unset", reference = reference).into(),
+        TemplateError::OpUnread { reference, message } => {
+            t!("editor.op_unread", reference = reference, reason = message).into()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// What to tell the reader when preparing or sending a request fails.
+pub fn send_failure(failure: &cyberapi_service::SendFailure) -> String {
+    use cyberapi_core::send::PrepareError;
+    use cyberapi_service::SendFailure;
+    match failure {
+        SendFailure::Prepare {
+            source: PrepareError::Template { source },
+        } => template_error(source),
+        SendFailure::Prepare {
+            source: PrepareError::Environment { name, within },
+        } => match within {
+            Some(within) => t!("editor.environment_missing_in", name = name, within = within).into(),
+            None => t!("editor.environment_missing", name = name).into(),
+        },
+        SendFailure::Prepare {
+            source: PrepareError::GraphQlVariables { message },
+        } => t!("editor.graphql_variables_broken", reason = message).into(),
+        other => other.to_string(),
+    }
+}
+
 /// Why a text cannot be imported (F10.2), after "Cannot import:". The JSON
 /// reader's own words stay as they are, where they say where it went wrong.
 pub fn import_error(error: &ImportError) -> String {
@@ -292,5 +326,28 @@ mod tests {
         });
         assert_ne!(mgr, edt);
         assert!(!mgr.trim().is_empty());
+    }
+
+    #[test]
+    fn op_template_errors_map_to_actionable_localized_hints() {
+        use cyberapi_core::template::TemplateError;
+        let unset = TemplateError::OpUnset {
+            reference: "op://Vault/Item/key".into(),
+        };
+        let unread = TemplateError::OpUnread {
+            reference: "op://Vault/Item/key".into(),
+            message: "not signed in".into(),
+        };
+        for locale in super::LOCALES {
+            rust_i18n::set_locale(locale);
+            let u = super::template_error(&unset);
+            let r = super::template_error(&unread);
+            assert!(u.contains("op://Vault/Item/key"), "{locale}: {u}");
+            assert!(
+                r.contains("op://Vault/Item/key") && r.contains("not signed in"),
+                "{locale}: {r}"
+            );
+        }
+        rust_i18n::set_locale("en");
     }
 }

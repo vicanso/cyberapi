@@ -19,7 +19,7 @@ use cyberapi_core::cookie::CookieScope;
 use cyberapi_core::import::ImportBundle;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::sync::ProjectConfig;
-use cyberapi_core::template::{NoEnv, NoFiles};
+use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
 use cyberapi_http::HttpEngine;
 use cyberapi_service::Sender;
 use cyberapi_service::source_sync::merge_source_bundle;
@@ -250,6 +250,7 @@ async fn fetch_and_parse(service: &SourceSyncService, url: &str) -> Result<Impor
         engine: counted,
         files: Arc::new(NoFiles("scheduled source sync cannot read local files")),
         env: Arc::new(NoEnv("scheduled source sync cannot read server environment variables")),
+        op: Arc::new(NoOp("scheduled source sync cannot read 1Password secrets")),
         user_agent: format!("CyberAPI/{}", cyberapi_core::version::VERSION),
         timeouts: Timeouts::default(),
         sending: SendPrefs::default(),

@@ -7,7 +7,7 @@
 //! with what went each way ([`keep`]).
 
 use crate::oauth;
-use crate::send::{SendFailure, Sender, Unanswered, add_cookies, keep_cookies, kept, prepare};
+use crate::send::{SendFailure, Sender, Unanswered, add_cookies, keep_cookies, kept, prepare_outcome};
 use cyberapi_core::grpc::{self, GrpcBody, ReplyReader};
 use cyberapi_core::model::{ContentType, HttpMethod};
 use cyberapi_core::response::{Exchange, HttpResponse, HttpStats, SentRequest, StreamEnd, StreamInfo};
@@ -52,6 +52,16 @@ pub struct CallHead {
     cookie_url: String,
     stats: HttpStats,
     sent: SentRequest,
+    secrets: secrets::SecretValues,
+}
+
+/// A rendered gRPC stream message: plaintext wire text/bytes and a
+/// secret-masked representation for live/history logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrpcMessage {
+    pub wire: String,
+    pub shown: String,
+    pub framed: Vec<u8>,
 }
 
 /// Opens `request`'s call. The message the editor holds is not sent: it is
@@ -65,7 +75,7 @@ pub async fn connect(
 ) -> Result<Connected, SendFailure> {
     let sender = sender.for_request(&request);
     let grpc = GrpcBody::read(&request.body);
-    let (mut prepared, globals) = prepare(
+    let outcome = prepare_outcome(
         &sender,
         &collection,
         &request,
@@ -75,6 +85,9 @@ pub async fn connect(
         &[],
     )
     .await?;
+    let mut prepared = outcome.prepared;
+    let globals = outcome.globals;
+    let effective_secrets = outcome.effective_secrets;
     prepared.body.clear();
     let own_cookie = prepared.header("cookie").map(str::to_string);
     if own_cookie.is_none() {
@@ -84,16 +97,16 @@ pub async fn connect(
     let jar = prepared.header("cookie").is_some() && prepared.header("cookie") != own_cookie.as_deref();
     let sent = secrets::mask_sent(
         send::sent_request(&prepared, &request, &sender.inherited, &globals, jar, "HTTP/2"),
-        &sender.secrets,
+        &effective_secrets,
     );
-    let shown_url = secrets::mask(&prepared.url, &sender.secrets);
+    let shown_url = secrets::mask(&prepared.url, &effective_secrets);
     let cookie_url = prepared.url.clone();
     let failed = |error: String| HttpResponse {
         api: api.clone(),
         collection: collection.clone(),
         request: request.clone(),
         url: shown_url.clone(),
-        error: Some(error),
+        error: Some(secrets::mask(&error, &effective_secrets)),
         latency: Duration::from_millis(1),
         sent: Some(sent.clone()),
         ..Default::default()
@@ -119,6 +132,7 @@ pub async fn connect(
                 cookie_url,
                 stats,
                 sent,
+                secrets: effective_secrets.clone(),
             },
         }))),
         Err(error) => Ok(Connected::Kept(Box::new(
@@ -135,6 +149,18 @@ pub async fn message(
     request: cyberapi_core::model::HttpRequest,
     answers: Answers,
 ) -> Result<(String, Vec<u8>), SendFailure> {
+    let msg = prepared_message(sender, collection, request, answers).await?;
+    Ok((msg.wire, msg.framed))
+}
+
+/// Renders and frames a gRPC stream message, returning plaintext wire text/bytes
+/// plus a secret-masked representation for live/history logs.
+pub async fn prepared_message(
+    sender: Sender,
+    collection: CollectionId,
+    request: cyberapi_core::model::HttpRequest,
+    answers: Answers,
+) -> Result<GrpcMessage, SendFailure> {
     let sender = sender.for_request(&request);
     let grpc = GrpcBody::read(&request.body);
     // Rendered as text, so the gRPC encoder is not asked to send the call.
@@ -142,12 +168,15 @@ pub async fn message(
     carrier.method = HttpMethod::Post;
     carrier.content_type = ContentType::Plain;
     carrier.body = grpc.message.clone();
-    let (prepared, _) = prepare(&sender, &collection, &carrier, &answers, Unanswered::Stops, None, &[]).await?;
-    let text = String::from_utf8_lossy(&prepared.body).into_owned();
-    let framed = grpc.framed_message(&text).map_err(|message| SendFailure::Prepare {
-        source: PrepareError::Grpc { message },
+    let outcome = prepare_outcome(&sender, &collection, &carrier, &answers, Unanswered::Stops, None, &[]).await?;
+    let wire = String::from_utf8_lossy(&outcome.prepared.body).into_owned();
+    let shown = secrets::mask(&wire, &outcome.effective_secrets);
+    let framed = grpc.framed_message(&wire).map_err(|message| SendFailure::Prepare {
+        source: PrepareError::Grpc {
+            message: secrets::mask(&message, &outcome.effective_secrets),
+        },
     })?;
-    Ok((text, framed))
+    Ok(GrpcMessage { wire, shown, framed })
 }
 
 /// The call, once it ended, in the API's history.
@@ -171,8 +200,16 @@ pub async fn keep(
         &head.cookie_url,
     )
     .await;
-    let (body, arrivals) = grpc::transcript(&messages);
-    let lasted = messages.last().map_or(0, |(_, _, at)| *at);
+    let masked_messages: Vec<(bool, String, u64)> = if head.secrets.is_empty() {
+        messages
+    } else {
+        messages
+            .into_iter()
+            .map(|(sent, text, at)| (sent, secrets::mask(&text, &head.secrets), at))
+            .collect()
+    };
+    let (body, arrivals) = grpc::transcript(&masked_messages);
+    let lasted = masked_messages.last().map_or(0, |(_, _, at)| *at);
     let response = HttpResponse {
         api: head.api,
         collection: head.collection,
@@ -198,7 +235,7 @@ mod tests {
     use cyberapi_core::grpc::Definitions;
     use cyberapi_core::model::{HttpRequest, VariableCategory};
     use cyberapi_core::prefs::{SendPrefs, Timeouts};
-    use cyberapi_core::template::{NoEnv, NoFiles};
+    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
     use cyberapi_http::{CallFuture, HttpEngine, OpenFuture, PreparedRequest, SendError, SendFuture};
     use cyberapi_store::{MemoryStore, NewCollection, NewVariable};
     use futures::channel::mpsc;
@@ -331,6 +368,7 @@ mod tests {
                 engine: engine.clone(),
                 files: Arc::new(NoFiles("no files")),
                 env: Arc::new(NoEnv("no environment")),
+                op: Arc::new(NoOp("no 1Password")),
                 user_agent: "CyberAPI/test".into(),
                 timeouts: Timeouts::default(),
                 sending: SendPrefs::default(),
@@ -401,6 +439,109 @@ mod tests {
                 [("sent", r#"{"id":"7"}"#), ("received", r#"{"id":"8"}"#)]
             );
             assert_eq!(events[1].at, Some(9));
+        });
+    }
+
+    #[test]
+    fn op_secrets_are_masked_in_grpc_head_and_message_logs() {
+        struct MockOp;
+        impl cyberapi_core::template::OpReader for MockOp {
+            fn read(&self, refs: &[String]) -> cyberapi_core::template::Op {
+                cyberapi_core::template::Op::Read(
+                    refs.iter()
+                        .map(|r| (r.clone(), Some("GRPC_OP_SECRET".to_string())))
+                        .collect(),
+                )
+            }
+        }
+        pollster::block_on(async {
+            let storage = MemoryStore::new().storage();
+            let collection = storage
+                .collections()
+                .create(NewCollection {
+                    name: "p".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("project")
+                .id;
+            let api = storage
+                .tree()
+                .create_api(collection.clone(), None, "upload".into())
+                .await
+                .expect("api")
+                .item
+                .id;
+            let engine = Arc::new(Engine::default());
+            let sender = Sender {
+                storage,
+                engine: engine.clone(),
+                files: Arc::new(NoFiles("no files")),
+                env: Arc::new(NoEnv("no environment")),
+                op: Arc::new(MockOp),
+                user_agent: "CyberAPI/test".into(),
+                timeouts: Timeouts::default(),
+                sending: SendPrefs::default(),
+                inherited: Default::default(),
+                environment: None,
+                tokens: Default::default(),
+                secrets: Default::default(),
+                runtime: Vec::new(),
+                cookie_scope: Default::default(),
+                scripts: Default::default(),
+            };
+            let mut req = upload();
+            req.headers.push(cyberapi_core::model::KvParam {
+                key: "x-op".into(),
+                value: r#"{{op("op://V/I/h")}}"#.into(),
+                enabled: true,
+                ..Default::default()
+            });
+            let mut body = GrpcBody::read(&req.body);
+            body.message = r#"{"id":"{{op("op://V/I/m")}}"}"#.into();
+            req.body = body.to_body();
+
+            let Connected::Open(opened) =
+                connect(sender.clone(), collection.clone(), api, req.clone(), Answers::default())
+                    .await
+                    .expect("connected")
+            else {
+                panic!("expected open call");
+            };
+            let asked = engine.asked.lock().expect("asked").pop().expect("asked");
+            assert_eq!(asked.header("x-op"), Some("GRPC_OP_SECRET"));
+
+            let msg = prepared_message(sender.clone(), collection, req, Answers::default())
+                .await
+                .expect("prepared_message");
+            assert_eq!(msg.wire, r#"{"id":"GRPC_OP_SECRET"}"#);
+            assert_eq!(msg.shown, r#"{"id":"••••"}"#);
+
+            let kept = keep(
+                sender,
+                opened.head,
+                Some(200),
+                Vec::new(),
+                Vec::new(),
+                vec![(true, msg.wire, 4)],
+                StreamEnd::Closed,
+            )
+            .await;
+            let sent = kept.sent.as_ref().expect("sent");
+            assert_eq!(
+                sent.headers.iter().find(|h| h.name == "x-op").map(|h| h.value.as_str()),
+                Some("••••")
+            );
+            let transcript = String::from_utf8_lossy(&kept.body);
+            assert!(!transcript.contains("GRPC_OP_SECRET"), "{transcript}");
+            assert!(transcript.contains("••••"), "{transcript}");
+            assert_eq!(
+                kept.stream_events()
+                    .iter()
+                    .map(|e| (e.event.as_str(), e.data.as_str()))
+                    .collect::<Vec<_>>(),
+                [("sent", r#"{"id":"••••"}"#)]
+            );
         });
     }
 }

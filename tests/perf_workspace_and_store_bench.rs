@@ -10,7 +10,7 @@ use cyberapi_core::model::{HttpMethod, HttpRequest, VariableCategory};
 use cyberapi_core::response::{Exchange, HttpResponse, HttpStats};
 use cyberapi_core::run::RunOptions;
 use cyberapi_core::secrets::SecretValues;
-use cyberapi_core::template::{Answers, NoEnv, NoFiles};
+use cyberapi_core::template::{Answers, NoEnv, NoFiles, NoOp};
 use cyberapi_core::{CollectionId, ItemId};
 use cyberapi_gui::WorkspaceView;
 use cyberapi_gui::states::AppStore;
@@ -464,6 +464,7 @@ fn bench_05_runner_scripts_and_variables() {
         engine: Arc::new(MockRunnerEngine),
         files: Arc::new(NoFiles("none")),
         env: Arc::new(NoEnv("none")),
+        op: Arc::new(NoOp("none")),
         user_agent: "CyberAPI-Bench/1.0".into(),
         timeouts: Default::default(),
         sending: Default::default(),

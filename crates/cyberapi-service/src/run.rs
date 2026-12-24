@@ -228,7 +228,7 @@ mod tests {
     use cyberapi_core::prefs::{SendPrefs, Timeouts};
     use cyberapi_core::response::{Exchange, HttpStats};
     use cyberapi_core::send::PreparedRequest;
-    use cyberapi_core::template::{NoEnv, NoFiles};
+    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
     use cyberapi_http::{HttpEngine, SendFuture};
     use cyberapi_store::{MemoryStore, NewCollection, Storage};
     use std::sync::Mutex;
@@ -281,6 +281,7 @@ mod tests {
                 engine,
                 files: Arc::new(NoFiles("no files")),
                 env: Arc::new(NoEnv("no env")),
+                op: Arc::new(NoOp("no op")),
                 user_agent: "CyberAPI/test".into(),
                 timeouts: Timeouts::default(),
                 sending: SendPrefs::default(),

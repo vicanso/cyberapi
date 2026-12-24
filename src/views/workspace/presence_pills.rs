@@ -178,6 +178,7 @@ mod tests {
             engine: Arc::new(DummyEngine),
             files: Arc::new(cyberapi_core::template::NoFiles("none")),
             env: Arc::new(cyberapi_core::template::NoEnv("none")),
+            op: Arc::new(cyberapi_core::template::NoOp("none")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Default::default(),
             sending: SendPrefs::default(),

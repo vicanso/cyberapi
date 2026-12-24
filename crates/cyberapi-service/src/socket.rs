@@ -6,7 +6,7 @@
 //! the request's body as it is then, its templates rendered ([`message`]).
 
 use crate::oauth;
-use crate::send::{SendFailure, Sender, Unanswered, add_cookies, keep_cookies, kept, prepare};
+use crate::send::{SendFailure, Sender, Unanswered, add_cookies, keep_cookies, kept, prepare_outcome};
 use cyberapi_core::response::{Exchange, HttpResponse, HttpStats, SentRequest, StreamEnd, StreamInfo};
 use cyberapi_core::secrets;
 use cyberapi_core::send::{self, PreparedRequest};
@@ -47,6 +47,15 @@ pub struct SocketHead {
     headers: Vec<(String, String)>,
     stats: HttpStats,
     sent: SentRequest,
+    secrets: secrets::SecretValues,
+}
+
+/// A rendered WebSocket message: plaintext for the wire, and secret-masked
+/// for live transcript / saved history logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SocketMessage {
+    pub wire: String,
+    pub shown: String,
 }
 
 /// Opens `request`'s connection — the API's, as the editor holds it.
@@ -59,10 +68,13 @@ pub async fn connect(
     answers: Answers,
 ) -> Result<Connected, SendFailure> {
     let sender = sender.for_request(&request);
-    let (mut prepared, globals) =
-        prepare(&sender, &collection, &request, &answers, Unanswered::Stops, None, &[]).await?;
     // The body is the first message's, not the handshake's.
-    prepared.body.clear();
+    let mut handshake = request.clone();
+    handshake.body.clear();
+    let outcome = prepare_outcome(&sender, &collection, &handshake, &answers, Unanswered::Stops, None, &[]).await?;
+    let mut prepared = outcome.prepared;
+    let globals = outcome.globals;
+    let effective_secrets = outcome.effective_secrets;
     let own_cookie = prepared.header("cookie").map(str::to_string);
     if own_cookie.is_none() {
         let mut asked = as_http(&prepared);
@@ -73,15 +85,15 @@ pub async fn connect(
     let jar = prepared.header("cookie").is_some() && prepared.header("cookie") != own_cookie.as_deref();
     let sent = secrets::mask_sent(
         send::sent_request(&prepared, &request, &sender.inherited, &globals, jar, "HTTP/1.1"),
-        &sender.secrets,
+        &effective_secrets,
     );
-    let shown_url = secrets::mask(&prepared.url, &sender.secrets);
+    let shown_url = secrets::mask(&prepared.url, &effective_secrets);
     let failed = |error: String| HttpResponse {
         api: api.clone(),
         collection: collection.clone(),
         request: request.clone(),
         url: shown_url.clone(),
-        error: Some(error),
+        error: Some(secrets::mask(&error, &effective_secrets)),
         latency: Duration::from_millis(1),
         sent: Some(sent.clone()),
         ..Default::default()
@@ -112,6 +124,7 @@ pub async fn connect(
                     headers: socket.headers,
                     stats: socket.stats,
                     sent,
+                    secrets: effective_secrets.clone(),
                 },
             })))
         }
@@ -156,9 +169,24 @@ pub async fn message(
     request: cyberapi_core::model::HttpRequest,
     answers: Answers,
 ) -> Result<String, SendFailure> {
+    prepared_message(sender, collection, request, answers)
+        .await
+        .map(|msg| msg.wire)
+}
+
+/// Renders a WebSocket message, returning both the plaintext wire payload and
+/// the secret-masked version for live/history logs.
+pub async fn prepared_message(
+    sender: Sender,
+    collection: CollectionId,
+    request: cyberapi_core::model::HttpRequest,
+    answers: Answers,
+) -> Result<SocketMessage, SendFailure> {
     let sender = sender.for_request(&request);
-    let (prepared, _) = prepare(&sender, &collection, &request, &answers, Unanswered::Stops, None, &[]).await?;
-    Ok(String::from_utf8_lossy(&prepared.body).into_owned())
+    let outcome = prepare_outcome(&sender, &collection, &request, &answers, Unanswered::Stops, None, &[]).await?;
+    let wire = String::from_utf8_lossy(&outcome.prepared.body).into_owned();
+    let shown = secrets::mask(&wire, &outcome.effective_secrets);
+    Ok(SocketMessage { wire, shown })
 }
 
 /// The connection, once it ended, in the API's history: how it opened,
@@ -169,8 +197,22 @@ pub async fn keep(
     messages: Vec<(bool, Frame, u64)>,
     ended: StreamEnd,
 ) -> HttpResponse {
-    let (body, arrivals) = ws::transcript(&messages);
-    let lasted = messages.last().map_or(0, |(_, _, at)| *at);
+    let masked_messages: Vec<(bool, Frame, u64)> = if head.secrets.is_empty() {
+        messages
+    } else {
+        messages
+            .into_iter()
+            .map(|(sent, frame, at)| {
+                let frame = match frame {
+                    Frame::Text(text) => Frame::Text(secrets::mask(&text, &head.secrets)),
+                    other => other,
+                };
+                (sent, frame, at)
+            })
+            .collect()
+    };
+    let (body, arrivals) = ws::transcript(&masked_messages);
+    let lasted = masked_messages.last().map_or(0, |(_, _, at)| *at);
     let response = HttpResponse {
         api: head.api,
         collection: head.collection,
@@ -208,7 +250,7 @@ mod tests {
     use cyberapi_core::model::{HttpMethod, HttpRequest};
     use cyberapi_core::prefs::{SendPrefs, Timeouts};
     use cyberapi_core::response::HeaderSource;
-    use cyberapi_core::template::{NoEnv, NoFiles};
+    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
     use cyberapi_http::{HttpEngine, OpenFuture, SendError, SendFuture, Socket};
     use cyberapi_store::{MemoryStore, NewCollection, Storage};
     use futures::StreamExt as _;
@@ -286,6 +328,7 @@ mod tests {
             engine: engine.clone(),
             files: Arc::new(NoFiles("no files")),
             env: Arc::new(NoEnv("no environment")),
+            op: Arc::new(NoOp("no 1Password")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Timeouts::default(),
             sending: SendPrefs::default(),
@@ -474,6 +517,80 @@ mod tests {
                 unopened.error
             );
             assert_eq!(storage.history().list(collection, api).await.expect("history").len(), 2);
+        });
+    }
+
+    #[test]
+    fn op_secrets_are_masked_in_socket_head_and_message_logs() {
+        struct MockOp;
+        impl cyberapi_core::template::OpReader for MockOp {
+            fn read(&self, refs: &[String]) -> cyberapi_core::template::Op {
+                cyberapi_core::template::Op::Read(
+                    refs.iter()
+                        .map(|r| (r.clone(), Some("ws-op-secret".to_string())))
+                        .collect(),
+                )
+            }
+        }
+        pollster::block_on(async {
+            let (_storage, engine, mut sender, collection, api) = setup().await;
+            sender.op = Arc::new(MockOp);
+            let req = HttpRequest {
+                method: HttpMethod::WebSocket,
+                uri: r#"ws://{{op("op://V/I/sub")}}.test/chat"#.into(),
+                headers: vec![cyberapi_core::model::KvParam {
+                    key: "X-Op".into(),
+                    value: r#"{{op("op://V/I/h")}}"#.into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                body: r#"{"token":"{{op("op://V/I/m")}}"}"#.into(),
+                ..Default::default()
+            };
+            let Connected::Open(socket) =
+                connect(sender.clone(), collection.clone(), api, req.clone(), Answers::default())
+                    .await
+                    .expect("connected")
+            else {
+                panic!("expected open socket");
+            };
+            let asked = engine.asked.lock().expect("asked")[0].clone();
+            assert_eq!(asked.url, "ws://ws-op-secret.test/chat");
+            assert_eq!(asked.header("x-op"), Some("ws-op-secret"));
+
+            let msg = prepared_message(sender.clone(), collection, req, Answers::default())
+                .await
+                .expect("prepared_message");
+            assert_eq!(msg.wire, r#"{"token":"ws-op-secret"}"#);
+            assert_eq!(msg.shown, r#"{"token":"••••"}"#);
+
+            let kept = keep(
+                sender,
+                socket.head,
+                vec![
+                    (true, Frame::Text(msg.shown), 5),
+                    (false, Frame::Text("echo ws-op-secret".into()), 8),
+                ],
+                StreamEnd::Stopped,
+            )
+            .await;
+            assert!(!kept.url.contains("ws-op-secret"), "{}", kept.url);
+            assert!(kept.url.contains("••••"), "{}", kept.url);
+            let sent = kept.sent.as_ref().expect("sent");
+            assert_eq!(
+                sent.headers.iter().find(|h| h.name == "X-Op").map(|h| h.value.as_str()),
+                Some("••••")
+            );
+            let transcript = String::from_utf8_lossy(&kept.body);
+            assert!(!transcript.contains("ws-op-secret"), "{transcript}");
+            assert!(transcript.contains("••••"), "{transcript}");
+            assert_eq!(
+                kept.stream_events()
+                    .iter()
+                    .map(|e| (e.event.as_str(), e.data.as_str()))
+                    .collect::<Vec<_>>(),
+                [(ws::SENT, r#"{"token":"••••"}"#), (ws::RECEIVED, "echo ••••")]
+            );
         });
     }
 }

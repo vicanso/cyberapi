@@ -24,7 +24,9 @@
 //! for each [`Needs::prompts`] names and hands the answers in [`Answers`].
 //! `env(NAME)` (D2) is one of this machine's environment variables, read by
 //! the caller's [`EnvReader`] for each [`Needs::env`] names: the desktop's;
-//! a page has none, and the bridge never gives its own.
+//! a page has none, and the bridge never gives its own. `op("op://...")`
+//! (R10) reads an external secret from 1Password CLI via [`OpReader`]:
+//! desktop and CLI only; a page, the bridge, scripts, and MCP use [`NoOp`].
 
 use crate::script::{SharedTemplateCall, SharedTemplateOutcome};
 use base64::Engine as _;
@@ -89,6 +91,12 @@ pub enum TemplateError {
     /// D2: `env` where no machine's variables are read: why.
     #[snafu(display("env({name}): {message}"))]
     EnvUnread { name: String, message: String },
+    /// R10: `op("op://...")` reference could not be found in 1Password.
+    #[snafu(display("1Password secret {reference} could not be read or does not exist"))]
+    OpUnset { reference: String },
+    /// R10: `op` where 1Password CLI cannot be read here or failed: why.
+    #[snafu(display("op({reference}): {message}"))]
+    OpUnread { reference: String, message: String },
     /// A13: a shared script helper threw, timed out, or failed serialization.
     #[snafu(display("{name}: {message}"))]
     SharedScript { name: String, message: String },
@@ -143,6 +151,60 @@ impl Default for Env {
     }
 }
 
+/// Reads external secrets from 1Password CLI (`op read --no-newline <ref>`)
+/// for `op("op://...")` (R10). Desktop and CLI only: a page, the bridge,
+/// scripts, and MCP never invoke `op`.
+pub trait OpReader {
+    /// `refs`, each `op://` reference's value or `None` where not found; or
+    /// why none can be read here.
+    fn read(&self, refs: &[String]) -> Op;
+}
+
+/// No 1Password CLI: every `op` fails with `message`.
+pub struct NoOp(pub &'static str);
+
+impl OpReader for NoOp {
+    fn read(&self, _: &[String]) -> Op {
+        Op::Unread(self.0.to_string())
+    }
+}
+
+/// What `op` reads (R10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// The references [`Needs::op`] named: each one's value, or `None`
+    /// where not found.
+    Read(HashMap<String, Option<String>>),
+    /// None can be read here, and why.
+    Unread(String),
+}
+
+impl Default for Op {
+    fn default() -> Self {
+        Self::Read(HashMap::new())
+    }
+}
+
+impl Op {
+    /// All resolved non-empty secret values gathered in [`Op::Read`] (never errors).
+    pub fn resolved_values(&self) -> impl Iterator<Item = &str> {
+        let map = match self {
+            Self::Read(map) => Some(map),
+            Self::Unread(_) => None,
+        };
+        map.into_iter().flat_map(|m| m.values()).flatten().map(String::as_str)
+    }
+}
+
+/// Whether `reference` is a well-formed 1Password secret reference (`op://...`)
+/// with a non-empty path and no control characters.
+pub fn is_valid_op_ref(reference: &str) -> bool {
+    reference
+        .strip_prefix("op://")
+        .is_some_and(|rest| !rest.trim().is_empty())
+        && !reference.chars().any(char::is_control)
+}
+
 /// What the expressions of some text need from the world.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Needs {
@@ -155,6 +217,8 @@ pub struct Needs {
     pub prompts: Vec<Prompt>,
     /// The environment variables `env` reads, each once.
     pub env: Vec<String>,
+    /// R10: the 1Password secret references `op` reads, each once.
+    pub op: Vec<String>,
 }
 
 impl Needs {
@@ -171,6 +235,11 @@ impl Needs {
         for name in other.env {
             if !self.env.contains(&name) {
                 self.env.push(name);
+            }
+        }
+        for reference in other.op {
+            if !self.op.contains(&reference) {
+                self.op.push(reference);
             }
         }
     }
@@ -289,6 +358,8 @@ pub struct Inputs {
     pub answers: Answers,
     /// This machine's environment variables, for `env`.
     pub env: Env,
+    /// R10: external 1Password secrets gathered before rendering, for `op`.
+    pub op: Op,
     /// The local time's offset from UTC, in seconds, for `now`.
     pub utc_offset: i32,
     /// What `uuid`, `random` and `randomString` draw from.
@@ -403,6 +474,7 @@ pub fn is_known_function(name: &str) -> bool {
             | "of"
             | "prompt"
             | "env"
+            | "op"
             | "timestamp"
             | "ts"
             | "uuid"
@@ -474,6 +546,9 @@ pub fn needs(text: &str) -> Needs {
                 }
             }
             (Some("env"), [name]) if !name.is_empty() && !needs.env.contains(name) => needs.env.push(name.clone()),
+            (Some("op"), [reference]) if is_valid_op_ref(reference) && !needs.op.contains(reference) => {
+                needs.op.push(reference.clone());
+            }
             _ => {}
         }
     }
@@ -589,6 +664,7 @@ fn evaluate_depth(expr: &Expr, inputs: &Inputs, files: &dyn FileReader, depth: u
                 })
             }
             "env" => Value::Text(env(&value, inputs)?),
+            "op" => Value::Text(op(&value, inputs)?),
             "timestamp" | "ts" => Value::Text(inputs.now.to_string()),
             "uuid" => Value::Text(uuid(&inputs.draws)),
             "random" => Value::Text(random(&value, &inputs.draws)?.to_string()),
@@ -835,6 +911,35 @@ fn env(value: &Value, inputs: &Inputs) -> Result<String, TemplateError> {
     }
 }
 
+const OP_EXPECTED: &str = "a 1Password reference starting with op://";
+
+/// R10: the 1Password secret `op("op://...")` names: one gathered beforehand,
+/// by the reference written in it. Never embeds resolved secret values in errors.
+fn op(value: &Value, inputs: &Inputs) -> Result<String, TemplateError> {
+    let [reference] = params(value)
+        .try_into()
+        .map_err(|_| params_error("op", value, OP_EXPECTED))?;
+    if !is_valid_op_ref(&reference) {
+        return Err(params_error("op", value, OP_EXPECTED));
+    }
+    match &inputs.op {
+        Op::Unread(message) => Err(TemplateError::OpUnread {
+            reference,
+            message: message.clone(),
+        }),
+        Op::Read(read) => match read.get(&reference) {
+            Some(Some(found)) => Ok(found.clone()),
+            Some(None) => Err(TemplateError::OpUnset { reference }),
+            // Named by another function's result: not looked for.
+            None => Err(params_error(
+                "op",
+                value,
+                "a 1Password reference starting with op://, as written",
+            )),
+        },
+    }
+}
+
 fn read(value: &Value, files: &dyn FileReader) -> Result<Vec<u8>, TemplateError> {
     let (file, dir) = value.file_params();
     files
@@ -1071,6 +1176,10 @@ mod tests {
             env: Env::Read(HashMap::from([
                 ("TOKEN".to_string(), Some("t-env".to_string())),
                 ("UNSET".to_string(), None),
+            ])),
+            op: Op::Read(HashMap::from([
+                ("op://Vault/Item/token".to_string(), Some("op-secret-99".to_string())),
+                ("op://Vault/Item/missing".to_string(), None),
             ])),
             utc_offset: 8 * 3600,
             draws: Draws::new(7),
@@ -1317,6 +1426,7 @@ mod tests {
                 picks_file: true,
                 prompts: Vec::new(),
                 env: Vec::new(),
+                op: Vec::new(),
             }
         );
     }
@@ -1348,6 +1458,64 @@ mod tests {
         assert_eq!(
             needs("{{env(A)}} {{base64.env(B)}} {{env(A)}} {{env.value(C)}}").env,
             ["A", "B"]
+        );
+    }
+
+    #[test]
+    fn op_reads_valid_references_and_rejects_bad_prefixes_and_noop() {
+        assert_eq!(
+            run(r#"Bearer {{op("op://Vault/Item/token")}}"#).as_deref(),
+            Ok("Bearer op-secret-99")
+        );
+        assert_eq!(
+            run("{{md5.op('op://Vault/Item/token')}}"),
+            run("{{md5(op-secret-99)}}"),
+            "in a chain"
+        );
+        assert_eq!(
+            run(r#"{{op("op://Vault/Item/missing")}}"#),
+            Err(TemplateError::OpUnset {
+                reference: "op://Vault/Item/missing".into()
+            })
+        );
+        for bad in [
+            "{{op()}}",
+            r#"{{op("http://example.com")}}"#,
+            r#"{{op("op://")}}"#,
+            r#"{{op("op://   ")}}"#,
+            r#"{{op("op://v/i/f", "extra")}}"#,
+        ] {
+            assert!(matches!(run(bad), Err(TemplateError::Params { .. })), "{bad}");
+        }
+        assert!(
+            matches!(
+                run(r#"{{op("op://Vault/Item/other")}}"#),
+                Err(TemplateError::Params { .. })
+            ),
+            "not gathered"
+        );
+        let page = Inputs {
+            op: NoOp("a page has none").read(&["op://Vault/Item/token".into()]),
+            ..inputs()
+        };
+        assert_eq!(
+            render(r#"{{op("op://Vault/Item/token")}}"#, &page, &Files),
+            Err(TemplateError::OpUnread {
+                reference: "op://Vault/Item/token".into(),
+                message: "a page has none".into(),
+            })
+        );
+        // Invalid ref fails validation even when NoOp is active.
+        assert!(matches!(
+            render(r#"{{op("not-op://x")}}"#, &page, &Files),
+            Err(TemplateError::Params { .. })
+        ));
+        assert_eq!(
+            needs(
+                r#"{{op("op://V/A/1")}} {{b64.op('op://V/B/2')}} {{op("op://V/A/1")}} {{op("bad")}} {{op.value(X)}}"#
+            )
+            .op,
+            ["op://V/A/1", "op://V/B/2"]
         );
     }
 
@@ -1468,6 +1636,7 @@ mod tests {
             "g",
             "get",
             "env",
+            "op",
             "prompt",
             "hmacSha256",
             "value",

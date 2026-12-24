@@ -123,7 +123,7 @@ mod tests {
     use crate::states::{AppStore, WorkspaceState};
     use cyberapi_core::model::{HttpMethod, HttpRequest};
     use cyberapi_core::prefs::{AppPrefs, SendPrefs, Timeouts};
-    use cyberapi_core::template::{NoEnv, NoFiles};
+    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
     use cyberapi_http::{Exchange, HttpEngine, PreparedRequest, SendFuture};
     use cyberapi_service::Sender;
     use cyberapi_store::{MemoryStore, NewCollection};
@@ -195,6 +195,7 @@ mod tests {
             engine,
             files: Arc::new(NoFiles("none")),
             env: Arc::new(NoEnv("none")),
+            op: Arc::new(NoOp("none")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Timeouts::default(),
             sending: SendPrefs::default(),

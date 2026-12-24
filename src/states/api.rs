@@ -107,6 +107,12 @@ fn not_sent(failure: SendFailure) -> ApiEvent {
                 source: TemplateError::EnvUnset { name },
             },
         } => ApiEvent::EnvUnset(name),
+        SendFailure::Prepare {
+            source:
+                PrepareError::Template {
+                    source: ref err @ (TemplateError::OpUnset { .. } | TemplateError::OpUnread { .. }),
+                },
+        } => ApiEvent::NotSent(crate::i18n::template_error(err)),
         other => ApiEvent::NotSent(other.to_string()),
     }
 }
@@ -1685,26 +1691,29 @@ impl ApiState {
         self.hidden_logs_for = None;
         remember_typed(&self.collection, &answers.prompts, cx);
         self.note_tab_send(cx);
-        let call = socket::message(self.sender(cx), self.collection.clone(), self.request.clone(), answers);
+        let call = socket::prepared_message(self.sender(cx), self.collection.clone(), self.request.clone(), answers);
         cx.spawn(async move |this, cx| {
             let rendered = cx.background_spawn(call).await;
             let _ = this.update(cx, |this, cx| match rendered {
-                Ok(text) => this.say(text, cx),
+                Ok(msg) => this.say(msg.wire, msg.shown, cx),
                 Err(failure) => cx.emit(not_sent(failure)),
             });
         })
         .detach();
     }
 
-    fn say(&mut self, text: String, cx: &mut Context<Self>) {
+    fn say(&mut self, wire: String, shown: String, cx: &mut Context<Self>) {
         let Some(socket) = self.socket.as_mut() else { return };
         if socket.cut {
             return;
         }
-        let frame = Frame::Text(text);
         let at = socket.opened.elapsed().as_millis() as u64;
-        if socket.outgoing.unbounded_send(SocketOut::Send(frame.clone())).is_ok() {
-            self.keep_message(true, frame, at);
+        if socket
+            .outgoing
+            .unbounded_send(SocketOut::Send(Frame::Text(wire)))
+            .is_ok()
+        {
+            self.keep_message(true, Frame::Text(shown), at);
         }
         cx.notify();
     }
@@ -1917,25 +1926,26 @@ impl ApiState {
         self.hidden_logs_for = None;
         remember_typed(&self.collection, &answers.prompts, cx);
         self.note_tab_send(cx);
-        let call = grpc_stream::message(self.sender(cx), self.collection.clone(), self.request.clone(), answers);
+        let call =
+            grpc_stream::prepared_message(self.sender(cx), self.collection.clone(), self.request.clone(), answers);
         cx.spawn(async move |this, cx| {
             let rendered = cx.background_spawn(call).await;
             let _ = this.update(cx, |this, cx| match rendered {
-                Ok((text, framed)) => this.say_grpc(text, framed, cx),
+                Ok(msg) => this.say_grpc(msg.shown, msg.framed, cx),
                 Err(failure) => cx.emit(not_sent(failure)),
             });
         })
         .detach();
     }
 
-    fn say_grpc(&mut self, text: String, framed: Vec<u8>, cx: &mut Context<Self>) {
+    fn say_grpc(&mut self, shown: String, framed: Vec<u8>, cx: &mut Context<Self>) {
         let Some(call) = self.call.as_mut() else { return };
         if call.finished || call.cut {
             return;
         }
         let at = call.opened.elapsed().as_millis() as u64;
         if call.outgoing.unbounded_send(CallOut::Data(framed)).is_ok() {
-            let text = if text.trim().is_empty() { "{}".into() } else { text };
+            let text = if shown.trim().is_empty() { "{}".into() } else { shown };
             self.turn(true, text, at, cx);
         }
         cx.notify();

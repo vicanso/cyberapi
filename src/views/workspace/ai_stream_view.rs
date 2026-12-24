@@ -425,6 +425,7 @@ mod tests {
             engine: Arc::new(NoEngine),
             files: Arc::new(NoFiles("no files in tests")),
             env: Arc::new(cyberapi_core::template::NoEnv("no environment in tests")),
+            op: Arc::new(cyberapi_core::template::NoOp("no 1Password in tests")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Timeouts::default(),
             sending: SendPrefs::default(),

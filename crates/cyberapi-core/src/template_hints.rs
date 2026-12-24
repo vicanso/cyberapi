@@ -53,7 +53,7 @@ const fn function(
 
 /// Every function [`crate::template::evaluate`] knows, the ones a request
 /// reaches for most first.
-pub const FUNCTIONS: [Function; 26] = [
+pub const FUNCTIONS: [Function; 27] = [
     function("value", None, true, false),
     function("get", Some("g"), true, false),
     function("timestamp", Some("ts"), false, false),
@@ -80,6 +80,7 @@ pub const FUNCTIONS: [Function; 26] = [
     function("readFile", Some("rf"), true, true),
     function("openFile", Some("of"), false, true),
     function("env", None, true, true),
+    function("op", None, true, true),
 ];
 
 /// An API `get` can read, as the list names it.
@@ -1013,15 +1014,18 @@ mod tests {
             ["readTextFile", "readFile"],
             "in a chain"
         );
-        // A page has no files or environment variables to read.
+        // A page has no files, environment variables, or 1Password CLI to read.
         let page = Sources {
             machine: false,
             ..sources()
         };
         assert_eq!(
             labels("{{|", &page).len(),
-            sources().custom.len() + FUNCTIONS.len() - 4 + DYNAMIC_VARS.len()
+            sources().custom.len() + FUNCTIONS.len() - 5 + DYNAMIC_VARS.len()
         );
+        assert!(labels("{{|", &sources()).contains(&"op".to_string()));
+        assert!(!labels("{{|", &page).contains(&"op".to_string()));
+        assert_eq!(chosen("{{o|", "op"), "{{op(|");
     }
 
     #[test]

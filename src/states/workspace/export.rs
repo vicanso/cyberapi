@@ -69,7 +69,7 @@ impl WorkspaceState {
             let result = cx.background_spawn(call).await;
             let _ = this.update(cx, |_, cx| match result {
                 Ok(code) => cx.emit(WorkspaceEvent::Code(target, code)),
-                Err(failure) => cx.emit(WorkspaceEvent::CurlFailed(failure.to_string())),
+                Err(failure) => cx.emit(WorkspaceEvent::CurlFailed(crate::i18n::send_failure(&failure))),
             });
         })
         .detach();

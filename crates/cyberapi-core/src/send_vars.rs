@@ -2,11 +2,8 @@
 //! unresolved `{{variable}}` detection for HTTP/GraphQL/gRPC/WebSocket requests.
 
 use crate::inherit::Inherited;
-use crate::model::{HttpMethod, HttpRequest, Variable, VariableCategory, path_param_names, split_env_prefix};
-use crate::send::{
-    append_body_texts, enabled, global_headers, raw_path_param, strip_json_comments, templated_texts,
-    uri_templated_tail,
-};
+use crate::model::{HttpRequest, Variable, VariableCategory, path_param_names, split_env_prefix};
+use crate::send::{append_body_texts, enabled, global_headers, raw_path_param, templated_texts, uri_templated_tail};
 use crate::template;
 
 fn is_bare_var_name(name: &str) -> bool {
@@ -201,9 +198,6 @@ fn collect_explicit_var_refs(
     }
     let mut body_texts = Vec::new();
     append_body_texts(&mut body_texts, request);
-    if request.method == HttpMethod::WebSocket && request.body.contains("{{") {
-        body_texts.push(strip_json_comments(&request.body).into());
-    }
     for text in body_texts {
         scan_template_var_refs(text.as_ref(), &mut refs, false);
     }
@@ -329,7 +323,7 @@ mod tests {
     use crate::auth::Auth;
     use crate::graphql::GraphQlBody;
     use crate::grpc::GrpcBody;
-    use crate::model::{ContentType, KvParam};
+    use crate::model::{ContentType, HttpMethod, KvParam};
     use pretty_assertions::assert_eq;
 
     fn kv(key: &str, value: &str) -> KvParam {
@@ -556,6 +550,7 @@ mod tests {
                 "prompt": "{{prompt(OTP)}}",
                 "file": "{{openFile()}}",
                 "env": "{{env(HOME)}}",
+                "op": "{{op(\"op://Vault/Item/token\")}}",
                 "shared": "{{mySharedHelper(foo)}}",
                 "chained_ok": "{{b64.value(defined_custom)}}",
                 "chained_missing": "{{b64.value(missing_body)}}",

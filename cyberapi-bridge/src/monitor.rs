@@ -14,7 +14,7 @@ use cyberapi_core::run_record::{
     RunRecord, RunStepRecord, RunTrigger, StepInput, StepStatus, sanitize_text, step_from_result,
 };
 use cyberapi_core::secrets::SecretValues;
-use cyberapi_core::template::{Answers, NoEnv, NoFiles};
+use cyberapi_core::template::{Answers, NoEnv, NoFiles, NoOp};
 use cyberapi_core::tree::Tree;
 use cyberapi_core::{CollectionId, Timestamp, inherit, version};
 use cyberapi_http::HttpEngine;
@@ -306,6 +306,7 @@ async fn run_claimed(
         engine: counted_engine.clone(),
         files: Arc::new(NoFiles("scheduled monitors cannot read local files")),
         env: Arc::new(NoEnv("scheduled monitors cannot read server environment variables")),
+        op: Arc::new(NoOp("scheduled monitors cannot read 1Password secrets")),
         user_agent: format!("CyberAPI/{} (monitor)", version::VERSION),
         timeouts: Timeouts::default(),
         sending: SendPrefs::default(),

@@ -6,7 +6,7 @@
 //! WebSocket's is [`Started::Http`]: the caller sends it as a request.
 
 use crate::oauth;
-use crate::send::{SendFailure, Sender, Unanswered, add_cookies, keep_cookies, kept, prepare};
+use crate::send::{SendFailure, Sender, Unanswered, add_cookies, keep_cookies, kept, prepare_outcome};
 use cyberapi_core::graphql_ws::{self, Message};
 use cyberapi_core::model::{ContentType, HttpRequest};
 use cyberapi_core::response::{Exchange, HttpResponse, HttpStats, RESPONSE_LIMIT, SentRequest, StreamEnd, StreamInfo};
@@ -54,6 +54,7 @@ struct Head {
     headers: Vec<(String, String)>,
     stats: HttpStats,
     sent: SentRequest,
+    secrets: secrets::SecretValues,
 }
 
 /// One result, as the panel shows it while the subscription is open.
@@ -74,13 +75,17 @@ pub async fn subscribe(
     answers: Answers,
 ) -> Result<Started, SendFailure> {
     let sender = sender.for_request(&request);
-    let (mut prepared, globals) =
-        prepare(&sender, &collection, &request, &answers, Unanswered::Stops, None, &[]).await?;
+    let outcome = prepare_outcome(&sender, &collection, &request, &answers, Unanswered::Stops, None, &[]).await?;
+    let mut prepared = outcome.prepared;
+    let globals = outcome.globals;
+    let effective_secrets = outcome.effective_secrets;
     if request.content_type != ContentType::GraphQl || !graphql_ws::is_socket_url(&prepared.url) {
         return Ok(Started::Http);
     }
     let payload = graphql_payload(&request, &prepared).map_err(|message| SendFailure::Prepare {
-        source: PrepareError::GraphQlVariables { message },
+        source: PrepareError::GraphQlVariables {
+            message: secrets::mask(&message, &effective_secrets),
+        },
     })?;
     // The handshake carries no body. The query goes in `subscribe`.
     prepared.body.clear();
@@ -110,15 +115,15 @@ pub async fn subscribe(
     let jar = prepared.header("cookie").is_some() && prepared.header("cookie") != own_cookie.as_deref();
     let sent = secrets::mask_sent(
         send::sent_request(&prepared, &request, &sender.inherited, &globals, jar, "HTTP/1.1"),
-        &sender.secrets,
+        &effective_secrets,
     );
-    let shown_url = secrets::mask(&prepared.url, &sender.secrets);
+    let shown_url = secrets::mask(&prepared.url, &effective_secrets);
     let failed = |error: String| HttpResponse {
         api: api.clone(),
         collection: collection.clone(),
         request: request.clone(),
         url: shown_url.clone(),
-        error: Some(error),
+        error: Some(secrets::mask(&error, &effective_secrets)),
         latency: Duration::from_millis(1),
         sent: Some(sent.clone()),
         ..Default::default()
@@ -173,6 +178,7 @@ pub async fn subscribe(
         headers: headers.clone(),
         stats,
         sent: sent.clone(),
+        secrets: effective_secrets.clone(),
     };
     let authorization = prepared.header("authorization");
     if outgoing
@@ -300,9 +306,23 @@ async fn drive_within(
                         .outgoing
                         .unbounded_send(SocketOut::Send(Frame::Text(graphql_ws::pong(payload.as_ref()))));
                 }
-                Message::Next(data) => note(&mut body, &mut arrivals, &events, graphql_ws::NEXT, data, at),
+                Message::Next(data) => note(
+                    &mut body,
+                    &mut arrivals,
+                    &events,
+                    graphql_ws::NEXT,
+                    secrets::mask(&data, &subscription.head.secrets),
+                    at,
+                ),
                 Message::Error(data) => {
-                    note(&mut body, &mut arrivals, &events, graphql_ws::ERROR, data, at);
+                    note(
+                        &mut body,
+                        &mut arrivals,
+                        &events,
+                        graphql_ws::ERROR,
+                        secrets::mask(&data, &subscription.head.secrets),
+                        at,
+                    );
                     if !stopping {
                         ended = StreamEnd::Closed;
                     }
@@ -320,12 +340,19 @@ async fn drive_within(
                         message: if why.is_empty() {
                             "the server rejected the connection".into()
                         } else {
-                            why
+                            secrets::mask(&why, &subscription.head.secrets)
                         },
                     };
                     break;
                 }
-                Message::Other(text) => note(&mut body, &mut arrivals, &events, "message", text, at),
+                Message::Other(text) => note(
+                    &mut body,
+                    &mut arrivals,
+                    &events,
+                    "message",
+                    secrets::mask(&text, &subscription.head.secrets),
+                    at,
+                ),
                 Message::Ack | Message::Pong => {}
             },
             SocketIn::Message(Frame::Binary(bytes)) => {
@@ -340,7 +367,9 @@ async fn drive_within(
             }
             SocketIn::Failed(message) => {
                 if !stopping {
-                    ended = StreamEnd::Failed { message };
+                    ended = StreamEnd::Failed {
+                        message: secrets::mask(&message, &subscription.head.secrets),
+                    };
                 }
                 break;
             }
@@ -460,7 +489,7 @@ mod tests {
     use cyberapi_core::model::HttpMethod;
     use cyberapi_core::prefs::{SendPrefs, Timeouts};
     use cyberapi_core::response::StreamEnd;
-    use cyberapi_core::template::{NoEnv, NoFiles};
+    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
     use cyberapi_http::{HttpEngine, OpenFuture, SendError, SendFuture, Socket};
     use cyberapi_store::{MemoryStore, NewCollection, Storage};
     use futures::channel::mpsc;
@@ -524,6 +553,7 @@ mod tests {
             engine: engine.clone(),
             files: Arc::new(NoFiles("no files")),
             env: Arc::new(NoEnv("no environment")),
+            op: Arc::new(NoOp("no 1Password")),
             user_agent: "CyberAPI/test".into(),
             timeouts: Timeouts::default(),
             sending: SendPrefs::default(),
@@ -723,6 +753,102 @@ mod tests {
                 .map(|heard| heard.data)
                 .collect();
             assert_eq!(heard.len(), 3, "what came while closing is still told: {heard:?}");
+        });
+    }
+
+    #[test]
+    fn op_secrets_are_masked_in_graphql_ws_head_and_messages() {
+        struct MockOp;
+        impl cyberapi_core::template::OpReader for MockOp {
+            fn read(&self, refs: &[String]) -> cyberapi_core::template::Op {
+                cyberapi_core::template::Op::Read(
+                    refs.iter()
+                        .map(|r| (r.clone(), Some("gql-op-secret".to_string())))
+                        .collect(),
+                )
+            }
+        }
+        pollster::block_on(async {
+            let (_storage, engine, mut sender, collection, api) = setup().await;
+            sender.op = Arc::new(MockOp);
+            let req = HttpRequest {
+                method: HttpMethod::Post,
+                uri: r#"wss://{{op("op://V/I/sub")}}.test/graphql"#.into(),
+                content_type: ContentType::GraphQl,
+                headers: vec![cyberapi_core::model::KvParam {
+                    key: "X-Op".into(),
+                    value: r#"{{op("op://V/I/h")}}"#.into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                body: GraphQlBody {
+                    query: r#"subscription { ping(token: "{{op("op://V/I/q")}}") }"#.into(),
+                    ..Default::default()
+                }
+                .to_body(),
+                auth: Auth::Bearer {
+                    token: r#"{{op("op://V/I/t")}}"#.into(),
+                },
+                ..Default::default()
+            };
+            let opening = subscribe(sender.clone(), collection, api, req, Answers::default());
+            let serving = async {
+                let (mut sent, told) = wait_server(&engine).await;
+                let init = sent.next().await.expect("init");
+                assert!(matches!(init, SocketOut::Send(Frame::Text(text)) if text.contains("Bearer gql-op-secret")));
+                told.unbounded_send((
+                    SocketIn::Message(Frame::Text("{\"type\":\"connection_ack\"}".into())),
+                    1,
+                ))
+                .expect("ack");
+                let sub = sent.next().await.expect("subscribe");
+                assert!(matches!(sub, SocketOut::Send(Frame::Text(text)) if text.contains("gql-op-secret")));
+                (sent, told)
+            };
+            let (started, (_sent, told)) = futures::future::join(opening, serving).await;
+            let Started::Open(subscription) = started.expect("opened") else {
+                panic!("expected open subscription");
+            };
+            let asked = engine.asked.lock().expect("asked")[0].clone();
+            assert_eq!(asked.url, "wss://gql-op-secret.test/graphql");
+            assert_eq!(asked.header("x-op"), Some("gql-op-secret"));
+
+            let (events_tx, mut events) = mpsc::unbounded();
+            let (_stop_tx, stop_rx) = oneshot::channel();
+            let driving = drive(sender, *subscription, events_tx, stop_rx);
+            let feeding = async {
+                told.unbounded_send((
+                    SocketIn::Message(Frame::Text(
+                        r#"{"id":"1","type":"next","payload":{"data":{"echo":"gql-op-secret"}}}"#.into(),
+                    )),
+                    5,
+                ))
+                .expect("next");
+                told.unbounded_send((SocketIn::Failed("socket err gql-op-secret".into()), 9))
+                    .expect("failed");
+            };
+            let (response, _) = futures::future::join(driving, feeding).await;
+
+            let heard = events.next().await.expect("heard");
+            assert!(!heard.data.contains("gql-op-secret"), "{}", heard.data);
+            assert!(heard.data.contains("••••"), "{}", heard.data);
+
+            assert!(!response.url.contains("gql-op-secret"), "{}", response.url);
+            assert!(response.url.contains("••••"), "{}", response.url);
+            let sent = response.sent.as_ref().expect("sent");
+            assert_eq!(
+                sent.headers.iter().find(|h| h.name == "X-Op").map(|h| h.value.as_str()),
+                Some("••••")
+            );
+            let transcript = String::from_utf8_lossy(&response.body);
+            assert!(!transcript.contains("gql-op-secret"), "{transcript}");
+            assert!(transcript.contains("••••"), "{transcript}");
+            assert_eq!(
+                response.stream.as_ref().map(|s| &s.ended),
+                Some(&StreamEnd::Failed {
+                    message: "socket err ••••".into(),
+                })
+            );
         });
     }
 }

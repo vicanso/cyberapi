@@ -47,6 +47,40 @@ impl EnvReader for ShellEnv {
     }
 }
 
+/// Returns the desktop's effective `PATH` by merging the process `PATH` with
+/// the user's login shell `PATH` (when launched from Finder or Dock), preserving
+/// order and removing duplicates.
+pub fn effective_path() -> Option<std::ffi::OsString> {
+    let mut shell = SHELL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if shell.is_none() {
+        match login_shell() {
+            Ok(exported) => *shell = Some(exported),
+            Err(why) => tracing::warn!("the login shell's environment could not be read: {why}"),
+        }
+    }
+    let shell_path = shell.as_ref().and_then(|map| map.get("PATH").cloned());
+    drop(shell);
+
+    let mut merged: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(process_path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&process_path) {
+            if !dir.as_os_str().is_empty() && !merged.contains(&dir) {
+                merged.push(dir);
+            }
+        }
+    }
+    if let Some(shell_path) = shell_path {
+        for dir in std::env::split_paths(&shell_path) {
+            if !dir.as_os_str().is_empty() && !merged.contains(&dir) {
+                merged.push(dir);
+            }
+        }
+    }
+    (!merged.is_empty())
+        .then(|| std::env::join_paths(merged).ok())
+        .flatten()
+}
+
 /// What the login shell exports, as an interactive one sets it up.
 #[cfg(unix)]
 fn login_shell() -> Result<HashMap<String, String>, String> {

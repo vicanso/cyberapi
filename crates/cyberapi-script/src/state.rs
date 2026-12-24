@@ -6,7 +6,7 @@ use cyberapi_core::script::{
     MAX_SCRIPT_TESTS_PER_PHASE, RuntimeMutation, ScriptInfo, ScriptLogEntry, ScriptLogLevel, ScriptPhase,
     ScriptRequestDraft, ScriptResponseView, ScriptScope, ScriptTestResult, ScriptVariableLayers, clip_utf8,
 };
-use cyberapi_core::template::{Answers, Draws, Env, Inputs};
+use cyberapi_core::template::{Answers, Draws, Env, Inputs, Op};
 use rquickjs::convert::Coerced;
 use rquickjs::object::Property;
 use rquickjs::{
@@ -150,6 +150,7 @@ impl LayerState {
             responses: Default::default(),
             answers: Answers::default(),
             env: Env::Unread("host environment variables are unavailable inside scripts".to_string()),
+            op: Op::Unread("1Password op() templates are unavailable inside scripts".to_string()),
             utc_offset: 0,
             draws: Draws::new(seed),
             shared: Default::default(),

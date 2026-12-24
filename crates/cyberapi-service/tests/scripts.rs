@@ -13,7 +13,7 @@ use cyberapi_core::run::RunOptions;
 use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::send::PreparedRequest;
-use cyberapi_core::template::{Answers, NoEnv, NoFiles};
+use cyberapi_core::template::{Answers, NoEnv, NoFiles, NoOp, Op, OpReader};
 use cyberapi_http::{HttpEngine, SendFuture};
 use cyberapi_service::mcp::{execute_send_api, get_api, prepare_send_api};
 use cyberapi_service::{RunStep, ScriptEngine, SendFailure, SendMeta, SendOptions, Sender, load, run_with_options};
@@ -73,6 +73,7 @@ fn make_sender(storage: &Storage, engine: Arc<dyn HttpEngine>) -> Sender {
         engine,
         files: Arc::new(NoFiles("no files")),
         env: Arc::new(NoEnv("no env")),
+        op: Arc::new(NoOp("no op")),
         user_agent: "CyberAPI/test".into(),
         timeouts: Timeouts::default(),
         sending: SendPrefs::default(),
@@ -851,5 +852,125 @@ fn spilled_body_passes_omitted_marker_to_post_response_script() {
         assert_eq!(out.response.body_file_size, Some(80 * 1024 * 1024));
         assert_eq!(out.response.script_tests.len(), 1);
         assert!(out.response.script_tests[0].passed, "{:?}", out.response.script_tests);
+    });
+}
+
+#[test]
+fn resolved_op_secrets_are_masked_in_sent_history_and_script_console_output() {
+    struct MockOp;
+    impl OpReader for MockOp {
+        fn read(&self, refs: &[String]) -> Op {
+            Op::Read(
+                refs.iter()
+                    .map(|r| {
+                        (
+                            r.clone(),
+                            (r == "op://Prod/API/key").then(|| "OP_SECRET_42".to_string()),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    pollster::block_on(async {
+        let storage = MemoryStore::new().storage();
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "OpScript".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("collection");
+        storage
+            .tree()
+            .set_project_settings(
+                collection.id.clone(),
+                ProjectSettings {
+                    shared_script: r#"
+                        export function leakCheck(v) {
+                            console.log("shared-saw:", v);
+                            return "wrapped-" + v;
+                        }
+                    "#
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("settings");
+        let api = storage
+            .tree()
+            .create_api(collection.id.clone(), None, "OpCall".into())
+            .await
+            .expect("api");
+        let data = storage.tree().load(collection.id.clone()).await.expect("tree");
+
+        let engine = Arc::new(MockEngine::default());
+        engine.route(
+            "https://api.test/op?secret=OP_SECRET_42",
+            200,
+            r#"{"echo":"OP_SECRET_42"}"#,
+        );
+
+        let mut sender = make_sender(&storage, engine.clone());
+        sender.op = Arc::new(MockOp);
+        sender.inherited = inherited(&data, &api.item.id);
+
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            uri: r#"https://api.test/op?secret={{op("op://Prod/API/key")}}"#.into(),
+            content_type: ContentType::Json,
+            headers: vec![KvParam {
+                key: "X-Wrapped".into(),
+                value: r#"{{leakCheck.op("op://Prod/API/key")}}"#.into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            body: r#"{"token":"{{op("op://Prod/API/key")}}"}"#.into(),
+            post_response_script: r#"
+                console.log("echoed:", pm.response.text());
+                pm.test("no secret in failure", () => {
+                    throw new Error("bad OP_SECRET_42");
+                });
+            "#
+            .into(),
+            ..Default::default()
+        };
+
+        let out = cyberapi_service::send_detailed(
+            sender,
+            collection.id.clone(),
+            api.item.id.clone(),
+            req,
+            SendOptions::default(),
+        )
+        .await
+        .expect("send_detailed");
+
+        // On wire, the resolved secret went out.
+        let wire = &engine.sent.lock().expect("sent")[0];
+        assert!(wire.url.contains("OP_SECRET_42"));
+        assert_eq!(wire.header("x-wrapped"), Some("wrapped-OP_SECRET_42"));
+
+        // In SentRequest history, console logs, and test errors, the op secret is masked to ••••.
+        let sent = out.response.sent.as_ref().expect("sent");
+        assert!(!sent.url.contains("OP_SECRET_42"), "{}", sent.url);
+        assert!(sent.url.contains("••••"), "{}", sent.url);
+        assert_eq!(sent.body.as_deref(), Some(r#"{"token":"••••"}"#));
+        let x_wrapped = sent.headers.iter().find(|h| h.name == "X-Wrapped").expect("X-Wrapped");
+        assert_eq!(x_wrapped.value, "wrapped-••••");
+
+        let log_messages: Vec<&str> = out.response.script_logs.iter().map(|l| l.message.as_str()).collect();
+        assert!(
+            log_messages.iter().all(|m| !m.contains("OP_SECRET_42")),
+            "{log_messages:?}"
+        );
+        assert!(log_messages.iter().any(|m| m.contains("••••")), "{log_messages:?}");
+        assert_eq!(out.response.script_tests.len(), 1);
+        let err = out.response.script_tests[0].error.as_deref().unwrap_or("");
+        assert!(!err.contains("OP_SECRET_42"), "{err}");
+        assert!(err.contains("••••"), "{err}");
     });
 }

@@ -8,7 +8,7 @@ use cyberapi_core::comments::{MentionAccount, NewComment};
 use cyberapi_core::model::HttpRequest;
 use cyberapi_core::prefs::{AppPrefs, RequestTab, SendPrefs, TextPrefs, Timeouts};
 use cyberapi_core::sync::CopyBinding;
-use cyberapi_core::template::{NoEnv, NoFiles};
+use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
 use cyberapi_core::{AccountId, ItemId};
 use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
 use cyberapi_service::Sender;
@@ -109,6 +109,7 @@ fn sender_for(storage: cyberapi_store::Storage) -> Sender {
         engine: Arc::new(NoEngine),
         files: Arc::new(NoFiles("no files in tests")),
         env: Arc::new(NoEnv("no environment in tests")),
+        op: Arc::new(NoOp("no 1Password in tests")),
         user_agent: "test".into(),
         timeouts: Timeouts::default(),
         sending: SendPrefs::default(),

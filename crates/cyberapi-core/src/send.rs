@@ -460,6 +460,8 @@ pub(crate) fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, 
         let graphql = GraphQlBody::read(&request.body);
         texts.push(graphql.query.into());
         texts.push(strip_json_comments(&graphql.variables).into());
+    } else if request.method == HttpMethod::WebSocket {
+        texts.push(strip_json_comments(&request.body).into());
     } else if request.method.has_body() {
         if request.content_type.is_key_value() {
             texts.extend(

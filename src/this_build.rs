@@ -1030,6 +1030,19 @@ pub fn env() -> Arc<dyn cyberapi_core::template::EnvReader + Send + Sync> {
     ))
 }
 
+/// Reads 1Password CLI (`op read --no-newline <ref>`) secrets for `op` (R10).
+/// Desktop only: the browser build passes [`cyberapi_core::template::NoOp`].
+#[cfg(not(target_family = "wasm"))]
+pub fn op() -> Arc<dyn cyberapi_core::template::OpReader + Send + Sync> {
+    Arc::new(crate::op_cli::OpCli)
+}
+#[cfg(target_family = "wasm")]
+pub fn op() -> Arc<dyn cyberapi_core::template::OpReader + Send + Sync> {
+    Arc::new(cyberapi_core::template::NoOp(
+        "the browser build cannot read 1Password secrets",
+    ))
+}
+
 /// `.proto` files compiled for a gRPC call's definitions: what they import
 /// is looked for beside each, then in the folders above it (an import
 /// names a file from the root of its tree); Google's own are built in. A

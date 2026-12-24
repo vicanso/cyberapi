@@ -249,6 +249,7 @@ async fn hover_provider_and_preview_tooltips_render_multi_layer_chain_and_mask_s
         engine: Arc::new(NoEngine),
         files: Arc::new(NoFiles("no files in tests")),
         env: Arc::new(cyberapi_core::template::NoEnv("no environment in tests")),
+        op: Arc::new(cyberapi_core::template::NoOp("no 1Password in tests")),
         user_agent: "CyberAPI/test".into(),
         timeouts: Timeouts::default(),
         sending: SendPrefs::default(),

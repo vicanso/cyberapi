@@ -18,7 +18,7 @@ use cyberapi_core::inherit;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::run::{self as rules, Values};
 use cyberapi_core::sync::ProjectConfig;
-use cyberapi_core::template::{Answers, BaseDir, Env, EnvReader, FileReader};
+use cyberapi_core::template::{Answers, BaseDir, Env, EnvReader, FileReader, Op, OpReader, is_valid_op_ref};
 use cyberapi_core::tree::{ItemKind, Tree};
 use cyberapi_core::{ItemId, version};
 use cyberapi_http::{NativeEngine, TargetPolicy};
@@ -138,6 +138,115 @@ impl EnvReader for ProcessEnv {
                 .map(|name| (name.clone(), std::env::var(name).ok()))
                 .collect(),
         )
+    }
+}
+
+/// `op("op://...")` (R10): reads 1Password CLI (`op read --no-newline <ref>`)
+/// directly without a shell, timeout-bounded, cached in process RAM only.
+#[derive(Default)]
+struct ProcessOp {
+    cache: Mutex<HashMap<String, String>>,
+}
+
+impl OpReader for ProcessOp {
+    fn read(&self, refs: &[String]) -> Op {
+        let mut read = HashMap::with_capacity(refs.len());
+        for reference in refs {
+            if !is_valid_op_ref(reference) {
+                read.insert(reference.clone(), None);
+                continue;
+            }
+            if let Some(cached) = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(reference)
+                .cloned()
+            {
+                read.insert(reference.clone(), Some(cached));
+                continue;
+            }
+            match read_one_op(reference) {
+                Ok(Some(secret)) => {
+                    self.cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(reference.clone(), secret.clone());
+                    read.insert(reference.clone(), Some(secret));
+                }
+                Ok(None) => {
+                    read.insert(reference.clone(), None);
+                }
+                Err(reason) => return Op::Unread(reason),
+            }
+        }
+        Op::Read(read)
+    }
+}
+
+fn read_one_op(reference: &str) -> Result<Option<String>, String> {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = match Command::new("op")
+        .args(["read", "--no-newline", reference])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("1Password CLI (`op`) was not found in PATH".into());
+        }
+        Err(error) => return Err(format!("failed to start `op`: {error}")),
+    };
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = out_tx.send(bytes);
+    });
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        let _ = err_tx.send(bytes);
+    });
+    let deadline = Instant::now() + WAIT;
+    let Ok(out_bytes) = out_rx.recv_timeout(WAIT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("1Password CLI (`op`) timed out after {}s", WAIT.as_secs()));
+    };
+    let Ok(err_bytes) = err_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("1Password CLI (`op`) timed out after {}s", WAIT.as_secs()));
+    };
+    let status = child.wait().map_err(|_| "failed waiting for `op`".to_string())?;
+    if status.success() {
+        let secret = String::from_utf8(out_bytes).map_err(|_| "1Password secret is not valid UTF-8".to_string())?;
+        return Ok((!secret.is_empty()).then_some(secret));
+    }
+    let stderr_text = String::from_utf8_lossy(&err_bytes).trim().to_string();
+    let lower = stderr_text.to_ascii_lowercase();
+    if lower.contains("could not be found")
+        || lower.contains("could not find")
+        || lower.contains("isn't an item")
+        || lower.contains("is not an item")
+        || lower.contains("does not exist")
+        || lower.contains("no such field")
+        || (lower.contains("not found") && !lower.contains("command not found"))
+    {
+        Ok(None)
+    } else if stderr_text.is_empty() {
+        Err(format!("1Password CLI (`op`) exited with status {status}"))
+    } else {
+        Err(stderr_text)
     }
 }
 
@@ -366,6 +475,7 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         engine: Arc::new(NativeEngine::new(handle, TargetPolicy::Anywhere).with_proxies()),
         files: Arc::new(Files { base }),
         env: Arc::new(ProcessEnv),
+        op: Arc::new(ProcessOp::default()),
         user_agent: format!("CyberAPI/{} (cli)", version::VERSION),
         timeouts: Timeouts::default(),
         sending: SendPrefs {
