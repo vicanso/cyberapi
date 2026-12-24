@@ -20,9 +20,9 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, anchored,
-    deferred, div, px,
+    App, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, anchored, deferred, div, px,
 };
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, Hover,
@@ -133,8 +133,8 @@ impl HintSource {
         }
     }
 
-    /// UI-9: compact multi-line tooltip for single-line fields (KV values, URI)
-    /// containing `{{value(...)}}` references; `None` when there are none.
+    /// UI-9: compact multi-line tooltip for single-line fields (KV values, Auth)
+    /// containing `{{...}}` references; `None` when there are none.
     pub fn preview_tooltip(&self, text: &str, cx: &App) -> Option<String> {
         let vars = template_hints::referenced_vars(text);
         if vars.is_empty() {
@@ -142,7 +142,38 @@ impl HintSource {
         }
         let mut seen = HashSet::new();
         let mut lines = Vec::new();
-        for var in vars {
+        for mut var in vars {
+            var.kind = template_hints::VarRefKind::Value;
+            if !seen.insert((var.kind, var.name.clone())) {
+                continue;
+            }
+            if let Some(resolved) = self.resolve(&var, cx) {
+                lines.push(format_preview_line(&resolved));
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// UI-9: compact multi-line tooltip for the URL address bar, previewing
+    /// leading `{{ENV}}` (`EnvPrefix`), in-path `{{var}}`/`{{value(var)}}`
+    /// (`Value`), and `:param`/`{param}` path parameters (`Value`).
+    pub fn preview_uri_tooltip(&self, uri: &str, cx: &App) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut lines = Vec::new();
+        for var in template_hints::referenced_vars(uri) {
+            if !seen.insert((var.kind, var.name.clone())) {
+                continue;
+            }
+            if let Some(resolved) = self.resolve(&var, cx) {
+                lines.push(format_preview_line(&resolved));
+            }
+        }
+        for name in cyberapi_core::model::path_param_names(uri) {
+            let var = VarRef {
+                name,
+                kind: template_hints::VarRefKind::Value,
+                range: 0..0,
+            };
             if !seen.insert((var.kind, var.name.clone())) {
                 continue;
             }
@@ -322,9 +353,10 @@ impl HoverProvider for EditorHover {
     fn hover(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<gpui_kit::Result<Option<Hover>>> {
         let (line, start) = caret_line(text, offset);
         let col = offset.saturating_sub(start);
-        let Some(var_ref) = template_hints::expression_at(&line, col) else {
+        let Some(mut var_ref) = template_hints::expression_at(&line, col) else {
             return Task::ready(Ok(None));
         };
+        var_ref.kind = template_hints::VarRefKind::Value;
         let Some(resolved) = self.0.resolve(&var_ref, cx) else {
             return Task::ready(Ok(None));
         };
@@ -537,4 +569,155 @@ pub fn apply(input: &Entity<InputState>, hint: &Hint, window: &mut Window, cx: &
         input.replace(hint.insert.clone(), window, cx);
         input.focus(window, cx);
     });
+}
+
+/// Inline `{{` template hint menu attached to a single-line [`InputState`]
+/// (such as the URL address bar).
+pub struct InputHints {
+    input: Entity<InputState>,
+    source: HintSource,
+    menu: Option<FieldHints>,
+    hints_later: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl InputHints {
+    pub fn new(input: Entity<InputState>, source: HintSource, cx: &mut Context<Self>) -> Self {
+        let weak = cx.entity().downgrade();
+        let input_weak = input.downgrade();
+        let change = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.refresh(cx),
+            InputEvent::Blur => this.close(cx),
+            _ => {}
+        });
+        // Intercept Enter/Tab/arrows/Escape before `InputState` action bindings
+        // so accepting a hint never emits `InputEvent::PressEnter` (which sends).
+        let keystrokes = cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(this) = weak.upgrade() else { return };
+            let Some(input) = input_weak.upgrade() else { return };
+            if !this.read(cx).is_open() || !input.read(cx).focus_handle(cx).is_focused(window) {
+                return;
+            }
+            let handled = this.update(cx, |this, cx| {
+                let key_event = KeyDownEvent {
+                    keystroke: event.keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                this.handle_key(&key_event, window, cx)
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        Self {
+            input,
+            source,
+            menu: None,
+            hints_later: None,
+            _subscriptions: vec![change, keystrokes],
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.hints_later = None;
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let input = self.input.read(cx);
+            (input.value().to_string(), input.cursor())
+        };
+        self.hints_later = None;
+        match self.source.hints(&text, caret, cx) {
+            Hints::Now(hints) => self.menu = FieldHints::new(0, hints),
+            Hints::Later(hints) => {
+                self.menu = None;
+                let input = self.input.downgrade();
+                self.hints_later = Some(cx.spawn(async move |this, cx| {
+                    let hints = hints.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(input) = input.upgrade() else { return };
+                        let state = input.read(cx);
+                        if state.value().as_ref() != text || state.cursor() != caret {
+                            return;
+                        }
+                        this.menu = FieldHints::new(0, hints);
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.menu.as_mut() else {
+            return false;
+        };
+        match menu.key(event) {
+            HintKey::Moved => {
+                cx.notify();
+                true
+            }
+            HintKey::Choose(hint) => {
+                self.choose(hint, window, cx);
+                true
+            }
+            HintKey::Close => {
+                self.menu = None;
+                cx.notify();
+                true
+            }
+            HintKey::Leave => {
+                self.menu = None;
+                cx.notify();
+                false
+            }
+            HintKey::Pass => false,
+        }
+    }
+
+    pub fn choose(&mut self, hint: Hint, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        apply(&self.input, &hint, window, cx);
+        cx.notify();
+    }
+
+    /// Wraps `child` in a full-width relative container and renders the hint
+    /// popover beneath it when open. Callers should observe `entity` so arrow
+    /// navigation, blur, and async completions re-render the host.
+    pub fn render_around(entity: &Entity<Self>, child: impl IntoElement, cx: &App) -> gpui_kit::Div {
+        let state = entity.read(cx);
+        let weak = entity.downgrade();
+        div()
+            .w_full()
+            .relative()
+            .child(child)
+            .when_some(state.menu.as_ref(), |box_div, menu| {
+                let box_weak = weak.clone();
+                box_div
+                    .capture_key_down(move |event, window, cx| {
+                        let handled = weak
+                            .update(cx, |this, cx| this.handle_key(event, window, cx))
+                            .unwrap_or(false);
+                        if handled {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(menu.render(
+                        move |hint, window, cx| {
+                            let _ = box_weak.update(cx, |this, cx| this.choose(hint, window, cx));
+                        },
+                        cx,
+                    ))
+            })
+    }
 }

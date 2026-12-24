@@ -284,31 +284,56 @@ pub fn hints(text: &str, caret: usize, sources: &Sources) -> Vec<Hint> {
         }
     };
     match spot {
-        // A name is an identifier: its start, or its alias's, followed by
-        // unchained `$random*` dynamic variables.
+        // A name is an identifier: its start, or its alias's; when not chained
+        // after `.`, matching variables from `sources.custom` (custom +
+        // environment) come first, followed by built-in and shared functions,
+        // fuzzy variable matches, and `$random*` dynamic variables.
         Spot::Function { typed, chained } => {
             let lower = typed.to_lowercase();
-            let mut out: Vec<Hint> = FUNCTIONS
-                .iter()
-                .filter(|function| sources.machine || !function.on_machine)
-                .filter(|function| {
-                    [Some(function.name), function.alias]
-                        .into_iter()
-                        .flatten()
-                        .any(|name| name.to_lowercase().starts_with(&lower))
-                })
-                .map(|function| {
-                    let edit = if !function.takes_parameter {
-                        let (braces, kept) = closing_braces(after);
-                        (format!("{}(){braces}", function.name), kept)
-                    } else if after.starts_with('(') {
-                        (function.name.to_string(), 0)
-                    } else {
-                        (format!("{}(", function.name), 0)
+            let mut out: Vec<Hint> = Vec::new();
+            let (braces, kept) = closing_braces(after);
+            let mut fuzzy_vars = Vec::new();
+            if !chained {
+                for (name, value) in &sources.custom {
+                    if name.trim().is_empty() {
+                        continue;
+                    }
+                    let Some(var_rank) = rank(name, typed) else {
+                        continue;
                     };
-                    hint(function.name.to_string(), HintKind::Function(*function), edit)
-                })
-                .collect();
+                    let item = hint(
+                        name.clone(),
+                        HintKind::Custom(value.clone()),
+                        (format!("{name}{braces}"), kept),
+                    );
+                    if var_rank == 0 {
+                        out.push(item);
+                    } else {
+                        fuzzy_vars.push(item);
+                    }
+                }
+            }
+            out.extend(
+                FUNCTIONS
+                    .iter()
+                    .filter(|function| sources.machine || !function.on_machine)
+                    .filter(|function| {
+                        [Some(function.name), function.alias]
+                            .into_iter()
+                            .flatten()
+                            .any(|name| name.to_lowercase().starts_with(&lower))
+                    })
+                    .map(|function| {
+                        let edit = if !function.takes_parameter {
+                            (format!("{}(){braces}", function.name), kept)
+                        } else if after.starts_with('(') {
+                            (function.name.to_string(), 0)
+                        } else {
+                            (format!("{}(", function.name), 0)
+                        };
+                        hint(function.name.to_string(), HintKind::Function(*function), edit)
+                    }),
+            );
             out.extend(
                 sources
                     .shared_functions
@@ -317,7 +342,6 @@ pub fn hints(text: &str, caret: usize, sources: &Sources) -> Vec<Hint> {
                     .filter(|sf| sf.name.to_lowercase().starts_with(&lower))
                     .map(|sf| {
                         let edit = if !sf.takes_parameter {
-                            let (braces, kept) = closing_braces(after);
                             (format!("{}(){braces}", sf.name), kept)
                         } else if after.starts_with('(') {
                             (sf.name.clone(), 0)
@@ -328,7 +352,9 @@ pub fn hints(text: &str, caret: usize, sources: &Sources) -> Vec<Hint> {
                     }),
             );
             if !chained {
-                let (braces, kept) = closing_braces(after);
+                if !typed.is_empty() {
+                    out.extend(fuzzy_vars);
+                }
                 out.extend(
                     DYNAMIC_VARS
                         .iter()
@@ -481,8 +507,18 @@ fn spot<'a>(before: &'a str) -> Option<Spot<'a>> {
                     .then_some(Spot::DynamicVar(inner));
             }
             let chained = inner.contains('.');
-            let typed = inner.rsplit('.').next().unwrap_or(inner);
-            identifier(typed).then_some(Spot::Function { typed, chained })
+            if chained {
+                let typed = inner.rsplit('.').next().unwrap_or(inner);
+                identifier(typed).then_some(Spot::Function { typed, chained: true })
+            } else {
+                inner
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')
+                    .then_some(Spot::Function {
+                        typed: inner,
+                        chained: false,
+                    })
+            }
         }
         Some(paren) => {
             let name = inner[..paren].rsplit('.').next().unwrap_or_default();
@@ -685,24 +721,28 @@ pub fn referenced_vars(text: &str) -> Vec<VarRef> {
     found
 }
 
-/// UI-9 / M2: resolves `name` in `category` following CyberAPI's precedence:
-/// session extracted value -> API own non-empty variable -> nearest folder
-/// variable -> active named environment -> shared project layer -> undefined.
+/// UI-9 / M2: inputs required by [`resolve_with_source`].
+pub struct ResolveContext<'a> {
+    pub variables: &'a [Variable],
+    pub secret_ids: &'a [VariableId],
+    pub active_env: Option<(&'a EnvironmentId, &'a str)>,
+    /// Nearest folder first (`inherit::folders_above` order).
+    pub folders: &'a [(&'a str, &'a [KvParam])],
+    pub api_own: &'a [KvParam],
+    pub extracted: &'a [ExtractedPreview<'a>],
+}
+
+/// UI-9 / M2: resolves `name` for `kind` following CyberAPI's precedence:
+/// session extracted value -> API own non-empty variable (`Value` only) ->
+/// nearest folder variable -> active named environment -> shared project layer ->
+/// undefined. For `VarRefKind::Value`, checks `Custom` before falling back to
+/// `Environment`; pure self-references pass through and composite ones expand
+/// against the underlying layer.
 ///
 /// Secret variables always return a masked value (`secrets::MASK`) when
 /// non-empty, never leaking the underlying secret.
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_with_source(
-    name: &str,
-    category: VariableCategory,
-    variables: &[Variable],
-    secret_ids: &[VariableId],
-    active_env: Option<(&EnvironmentId, &str)>,
-    folders: &[(&str, &[KvParam])],
-    api_own: &[KvParam],
-    extracted: &[ExtractedPreview<'_>],
-) -> ResolvedVar {
-    if let Some(entry) = extracted.iter().rev().find(|entry| entry.name == name) {
+pub fn resolve_with_source(name: &str, kind: VarRefKind, cx: &ResolveContext<'_>) -> ResolvedVar {
+    if let Some(entry) = cx.extracted.iter().rev().find(|entry| entry.name == name) {
         let source = if entry.api_name.is_empty() {
             VarSource::Runtime
         } else {
@@ -715,31 +755,8 @@ pub fn resolve_with_source(
             secret: false,
         };
     }
-    if let Some(kv) = api_own
-        .iter()
-        .rev()
-        .find(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
-    {
-        return ResolvedVar {
-            name: name.to_string(),
-            value: Some(kv.value.clone()),
-            source: VarSource::ApiOwn,
-            secret: false,
-        };
-    }
-    // `folders` is nearest-first (as `inherit::folders_above` returns).
-    for (folder_name, vars) in folders {
-        if let Some(kv) = vars.iter().rev().find(|kv| kv.enabled && kv.key.trim() == name) {
-            return ResolvedVar {
-                name: name.to_string(),
-                value: Some(kv.value.clone()),
-                source: VarSource::Folder((*folder_name).to_string()),
-                secret: false,
-            };
-        }
-    }
     let mask_if_secret = |v: &Variable| {
-        let secret = secret_ids.contains(&v.id);
+        let secret = cx.secret_ids.contains(&v.id);
         let value = if secret {
             if v.value.is_empty() {
                 String::new()
@@ -751,36 +768,90 @@ pub fn resolve_with_source(
         };
         (value, secret)
     };
-    if let Some((env_id, env_name)) = active_env
-        && let Some(v) = variables
+    let lookup_project = |cat: VariableCategory| -> Option<(String, VarSource, bool)> {
+        if let Some((env_id, env_name)) = cx.active_env
+            && let Some(v) = cx
+                .variables
+                .iter()
+                .find(|v| v.category == cat && v.enabled && v.environment.as_ref() == Some(env_id) && v.name == name)
+        {
+            let (value, secret) = mask_if_secret(v);
+            return Some((value, VarSource::NamedEnv(env_name.to_string()), secret));
+        }
+        if let Some(v) = cx
+            .variables
             .iter()
-            .find(|v| v.category == category && v.enabled && v.environment.as_ref() == Some(env_id) && v.name == name)
-    {
-        let (value, secret) = mask_if_secret(v);
-        return ResolvedVar {
+            .find(|v| v.category == cat && v.enabled && v.environment.is_none() && v.name == name)
+        {
+            let (value, secret) = mask_if_secret(v);
+            return Some((value, VarSource::Shared, secret));
+        }
+        None
+    };
+    let mut current: Option<(String, VarSource, bool)> = match kind {
+        VarRefKind::EnvPrefix => lookup_project(VariableCategory::Environment),
+        VarRefKind::Value => {
+            lookup_project(VariableCategory::Custom).or_else(|| lookup_project(VariableCategory::Environment))
+        }
+    };
+    // `cx.folders` is nearest-first (`inherit::folders_above`); walk outermost to nearest.
+    for (folder_name, vars) in cx.folders.iter().rev() {
+        for kv in vars.iter().filter(|kv| kv.enabled && kv.key.trim() == name) {
+            if crate::inherit::is_self_reference(name, &kv.value) {
+                continue;
+            }
+            current = Some(
+                if kv.value.contains("{{")
+                    && let Some((lower_val, _, lower_secret)) = &current
+                {
+                    (
+                        crate::inherit::expand_self_reference(name, &kv.value, lower_val),
+                        VarSource::Folder((*folder_name).to_string()),
+                        *lower_secret,
+                    )
+                } else {
+                    (kv.value.clone(), VarSource::Folder((*folder_name).to_string()), false)
+                },
+            );
+        }
+    }
+    if kind == VarRefKind::Value {
+        for kv in cx
+            .api_own
+            .iter()
+            .filter(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
+        {
+            if crate::inherit::is_self_reference(name, &kv.value) {
+                continue;
+            }
+            current = Some(
+                if kv.value.contains("{{")
+                    && let Some((lower_val, _, lower_secret)) = &current
+                {
+                    (
+                        crate::inherit::expand_self_reference(name, &kv.value, lower_val),
+                        VarSource::ApiOwn,
+                        *lower_secret,
+                    )
+                } else {
+                    (kv.value.clone(), VarSource::ApiOwn, false)
+                },
+            );
+        }
+    }
+    match current {
+        Some((value, source, secret)) => ResolvedVar {
             name: name.to_string(),
             value: Some(value),
-            source: VarSource::NamedEnv(env_name.to_string()),
+            source,
             secret,
-        };
-    }
-    if let Some(v) = variables
-        .iter()
-        .find(|v| v.category == category && v.enabled && v.environment.is_none() && v.name == name)
-    {
-        let (value, secret) = mask_if_secret(v);
-        return ResolvedVar {
+        },
+        None => ResolvedVar {
             name: name.to_string(),
-            value: Some(value),
-            source: VarSource::Shared,
-            secret,
-        };
-    }
-    ResolvedVar {
-        name: name.to_string(),
-        value: None,
-        source: VarSource::Undefined,
-        secret: false,
+            value: None,
+            source: VarSource::Undefined,
+            secret: false,
+        },
     }
 }
 
@@ -851,19 +922,26 @@ mod tests {
 
     #[test]
     fn braces_open_the_functions_and_dynamic_vars() {
-        let all: Vec<&str> = FUNCTIONS
-            .iter()
-            .map(|function| function.name)
+        let all: Vec<&str> = ["token", "tenant"]
+            .into_iter()
+            .chain(FUNCTIONS.iter().map(|function| function.name))
             .chain(DYNAMIC_VARS.iter().map(|var| var.name))
             .collect();
         assert_eq!(labels("{{|", &sources()), all);
         assert_eq!(labels(r#"{"a": "{{|"}"#, &sources()), all, "in a JSON string");
+        assert_eq!(
+            labels("{{to|", &sources()),
+            ["token"],
+            "bare {{var}} matches prefix directly"
+        );
+        assert_eq!(chosen("{{to|", "token"), "{{token}}|");
+        assert_eq!(chosen("{{to|}}", "token"), "{{token}}|");
         assert_eq!(labels("{{m|", &sources()), ["md5"], "a name's start only");
         assert_eq!(labels("{{RTF|", &sources()), ["readTextFile"], "by its alias, any case");
         assert_eq!(
             labels("{{b64.|", &sources()).len(),
             FUNCTIONS.len(),
-            "dynamic vars do not chain after '.'"
+            "dynamic vars and bare variables do not chain after '.'"
         );
         assert_eq!(
             labels("{{b64.re|", &sources()),
@@ -875,7 +953,10 @@ mod tests {
             machine: false,
             ..sources()
         };
-        assert_eq!(labels("{{|", &page).len(), FUNCTIONS.len() - 4 + DYNAMIC_VARS.len());
+        assert_eq!(
+            labels("{{|", &page).len(),
+            sources().custom.len() + FUNCTIONS.len() - 4 + DYNAMIC_VARS.len()
+        );
     }
 
     #[test]
@@ -1248,6 +1329,15 @@ mod tests {
                 None,
             ),
             make_var("v4", "OFF", "nope", false, VariableCategory::Custom, None),
+            make_var("v5", "REALM", "prod-realm", true, VariableCategory::Environment, None),
+            make_var(
+                "v6",
+                "HOST",
+                "https://custom.test",
+                true,
+                VariableCategory::Custom,
+                None,
+            ),
         ];
         let secret_ids = [secret_id];
         let inner_folder = [KvParam {
@@ -1271,13 +1361,15 @@ mod tests {
         // Extracted value overrides API own, folder, and env.
         let r = resolve_with_source(
             "HOST",
-            VariableCategory::Environment,
-            &vars,
-            &secret_ids,
-            Some((&staging_id, "Staging")),
-            &[("Users", &inner_folder)],
-            &api_own,
-            &extracted,
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Users", &inner_folder)],
+                api_own: &api_own,
+                extracted: &extracted,
+            },
         );
         assert_eq!(r.value.as_deref(), Some("https://extracted.test"));
         assert_eq!(r.source, VarSource::Extracted("Login".into()));
@@ -1290,69 +1382,185 @@ mod tests {
         }];
         let r = resolve_with_source(
             "HOST",
-            VariableCategory::Environment,
-            &vars,
-            &secret_ids,
-            Some((&staging_id, "Staging")),
-            &[("Users", &inner_folder)],
-            &api_own,
-            &runtime_entry,
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Users", &inner_folder)],
+                api_own: &api_own,
+                extracted: &runtime_entry,
+            },
         );
         assert_eq!(r.value.as_deref(), Some("https://script.test"));
         assert_eq!(r.source, VarSource::Runtime);
 
-        // API own overrides folder and env.
+        // API own overrides folder and env for VarRefKind::Value, while EnvPrefix ignores api_own.
         let r = resolve_with_source(
             "HOST",
-            VariableCategory::Environment,
-            &vars,
-            &secret_ids,
-            Some((&staging_id, "Staging")),
-            &[("Users", &inner_folder)],
-            &api_own,
-            &[],
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Users", &inner_folder)],
+                api_own: &api_own,
+                extracted: &[],
+            },
         );
         assert_eq!(r.value.as_deref(), Some("https://api.test"));
         assert_eq!(r.source, VarSource::ApiOwn);
 
+        let r_prefix = resolve_with_source(
+            "HOST",
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Users", &inner_folder)],
+                api_own: &api_own,
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_prefix.value.as_deref(), Some("https://folder.test"));
+        assert_eq!(r_prefix.source, VarSource::Folder("Users".into()));
+
         // Folder overrides named env.
         let r = resolve_with_source(
             "HOST",
-            VariableCategory::Environment,
-            &vars,
-            &secret_ids,
-            Some((&staging_id, "Staging")),
-            &[("Users", &inner_folder)],
-            &[],
-            &[],
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Users", &inner_folder)],
+                api_own: &[],
+                extracted: &[],
+            },
         );
         assert_eq!(r.value.as_deref(), Some("https://folder.test"));
         assert_eq!(r.source, VarSource::Folder("Users".into()));
 
-        // Named env overrides shared.
+        // Named env overrides shared for EnvPrefix; Custom overrides Environment for Value.
         let r = resolve_with_source(
             "HOST",
-            VariableCategory::Environment,
-            &vars,
-            &secret_ids,
-            Some((&staging_id, "Staging")),
-            &[],
-            &[],
-            &[],
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
         );
         assert_eq!(r.value.as_deref(), Some("https://staging.test"));
         assert_eq!(r.source, VarSource::NamedEnv("Staging".into()));
 
+        let r_custom_over_env = resolve_with_source(
+            "HOST",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_custom_over_env.value.as_deref(), Some("https://custom.test"));
+        assert_eq!(r_custom_over_env.source, VarSource::Shared);
+
+        // VarRefKind::Value falls back to Environment when Custom has no entry.
+        let r_env_fallback = resolve_with_source(
+            "REALM",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_env_fallback.value.as_deref(), Some("prod-realm"));
+        assert_eq!(r_env_fallback.source, VarSource::Shared);
+
+        // VarRefKind::EnvPrefix stays strict to Environment (ignores Custom-only variables).
+        let r_prefix_strict = resolve_with_source(
+            "API_KEY",
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_prefix_strict.value, None);
+        assert_eq!(r_prefix_strict.source, VarSource::Undefined);
+
+        // Pure self-references in api_own/folders pass through to underlying Environment;
+        // composite self-references expand against the lower layer.
+        let self_api = [KvParam {
+            key: "REALM".into(),
+            value: "{{REALM}}".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let r_self_pass = resolve_with_source(
+            "REALM",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[],
+                api_own: &self_api,
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_self_pass.value.as_deref(), Some("prod-realm"));
+        assert_eq!(r_self_pass.source, VarSource::Shared);
+
+        let comp_folder = [KvParam {
+            key: "REALM".into(),
+            value: "sub-{{REALM}}".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let r_comp = resolve_with_source(
+            "REALM",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[("Auth", &comp_folder)],
+                api_own: &self_api,
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_comp.value.as_deref(), Some("sub-prod-realm"));
+        assert_eq!(r_comp.source, VarSource::Folder("Auth".into()));
+
         // Shared fallback when no named env active.
         let r = resolve_with_source(
             "HOST",
-            VariableCategory::Environment,
-            &vars,
-            &secret_ids,
-            None,
-            &[],
-            &[],
-            &[],
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
         );
         assert_eq!(r.value.as_deref(), Some("https://shared.test"));
         assert_eq!(r.source, VarSource::Shared);
@@ -1360,20 +1568,33 @@ mod tests {
         // Secret is masked.
         let r = resolve_with_source(
             "API_KEY",
-            VariableCategory::Custom,
-            &vars,
-            &secret_ids,
-            None,
-            &[],
-            &[],
-            &[],
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
         );
         assert_eq!(r.value.as_deref(), Some(secrets::MASK));
         assert_eq!(r.source, VarSource::Shared);
         assert!(r.secret);
 
         // Disabled variable is undefined.
-        let r = resolve_with_source("OFF", VariableCategory::Custom, &vars, &secret_ids, None, &[], &[], &[]);
+        let r = resolve_with_source(
+            "OFF",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[],
+                api_own: &[],
+                extracted: &[],
+            },
+        );
         assert_eq!(r.value, None);
         assert_eq!(r.source, VarSource::Undefined);
     }

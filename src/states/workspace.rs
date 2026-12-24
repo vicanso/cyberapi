@@ -63,6 +63,8 @@ use tracing::warn;
 
 #[path = "workspace_dir.rs"]
 mod dir;
+#[path = "workspace_hints.rs"]
+mod workspace_hints;
 
 /// F1: the most tabs open at once; opening one more closes the one shown
 /// longest ago. Each open tab's editor is kept, with its answers.
@@ -1600,27 +1602,6 @@ impl WorkspaceState {
                 .is_some_and(|unasked| unasked.0.contains(&self.collection.id))
     }
 
-    /// #81: `request.uri` with its leading `{{VARIABLE}}` and path parameters
-    /// resolved in `environment` (after folder, API, and session extracted
-    /// variable overrides, with secrets masked), so the production confirmation
-    /// dialog shows where the request will go.
-    pub fn resolved_uri_for(&self, api: &ItemId, request: &HttpRequest, environment: Option<&EnvironmentId>) -> String {
-        let mut variables = self.environments_for(environment);
-        let runtime = self.runtime_values();
-        let values = self.inherited(api).values(&request.variables, &runtime);
-        if !values.is_empty() {
-            variables = cyberapi_core::run::with_values(&variables, &values);
-        }
-        let base = cyberapi_core::send::resolve_uri(&request.uri, &variables);
-        cyberapi_core::model::replace_path_params(&base, |name| {
-            values
-                .iter()
-                .rev()
-                .find(|(key, val)| key == name && !val.is_empty())
-                .map(|(_, val)| val.clone())
-        })
-    }
-
     /// D6: no more asking before sends in production in this project, until
     /// the app quits.
     pub fn stop_asking(&self, cx: &mut gpui_kit::App) {
@@ -1697,209 +1678,6 @@ impl WorkspaceState {
     /// #66: what the project sets for its APIs.
     pub fn project_settings(&self) -> &ProjectSettings {
         &self.data.settings
-    }
-
-    /// M6 / M2: what a template's `{{` offers: the enabled custom variables,
-    /// folder/API overrides, session-extracted runtime variables, and shared
-    /// script functions for `target`, plus the APIs (with the edited API last).
-    pub fn hint_sources_for(&self, target: HintTarget<'_>, machine: bool) -> template_hints::Sources {
-        let mut custom: Vec<(String, String)> = self
-            .in_environment(&self.custom)
-            .into_iter()
-            .filter(|variable| variable.enabled)
-            .map(|variable| self.shown_secret(variable))
-            .map(|variable| (variable.name, variable.value))
-            .collect();
-        let runtime = self.runtime_values();
-        let effective_api: Option<&ItemId> = match target {
-            HintTarget::Opened => self.opened(),
-            HintTarget::Api(id) => Some(id),
-            HintTarget::Project | HintTarget::Folder(_) => None,
-        };
-        let extra = match target {
-            HintTarget::Opened | HintTarget::Api(_) => {
-                if let Some(api) = effective_api {
-                    let own = self
-                        .data
-                        .apis
-                        .iter()
-                        .find(|found| &found.id == api)
-                        .map(|found| found.request.variables.clone())
-                        .unwrap_or_default();
-                    self.inherited(api).values(&own, &runtime)
-                } else {
-                    runtime
-                }
-            }
-            HintTarget::Folder(folder_id) => {
-                let mut inh = inherit::inherited(&self.data, folder_id);
-                if let Some(folder) = self.folder(folder_id) {
-                    inh.variables.extend(folder.settings.variables.iter().cloned());
-                }
-                inh.values(&[], &runtime)
-            }
-            HintTarget::Project => runtime,
-        };
-        for (name, value) in extra {
-            custom.retain(|(given, _)| *given != name);
-            custom.push((name, value));
-        }
-        for api in &self.data.apis {
-            for name in enabled_extraction_names(&api.request.extractions) {
-                if !custom.iter().any(|(given, _)| given == &name) {
-                    custom.push((name, String::new()));
-                }
-            }
-        }
-        let shared_functions = match target {
-            HintTarget::Api(api) => self.inherited(api).shared_exports(),
-            HintTarget::Opened => self
-                .opened()
-                .map(|api| self.inherited(api).shared_exports())
-                .unwrap_or_else(|| {
-                    cyberapi_core::shared_script::parse_exports(
-                        &self.data.settings.shared_script,
-                        &cyberapi_core::script::ScriptScope::Project,
-                    )
-                }),
-            HintTarget::Folder(folder_id) => cyberapi_core::shared_script::effective_exports(
-                &inherit::shared_layers_for_folder(&self.data, folder_id),
-            ),
-            HintTarget::Project => cyberapi_core::shared_script::parse_exports(
-                &self.data.settings.shared_script,
-                &cyberapi_core::script::ScriptScope::Project,
-            ),
-        };
-        template_hints::Sources {
-            custom,
-            apis: template_hints::apis(&self.tree, effective_api),
-            machine,
-            response: None,
-            shared_functions,
-        }
-    }
-
-    pub fn hint_sources(&self, machine: bool) -> template_hints::Sources {
-        self.hint_sources_for(HintTarget::Opened, machine)
-    }
-
-    /// UI-9 / M2: resolves a `{{value(NAME)}}`, bare `{{NAME}}`, or leading
-    /// `{{ENV}}` variable with its effective value and source layer for `api` in
-    /// `environment`, keeping secret values masked.
-    pub fn resolve_var(
-        &self,
-        name: &str,
-        kind: template_hints::VarRefKind,
-        api: Option<&ItemId>,
-        api_variables: Option<&[cyberapi_core::model::KvParam]>,
-        environment: Option<&EnvironmentId>,
-    ) -> template_hints::ResolvedVar {
-        let (category, source_vars) = match kind {
-            template_hints::VarRefKind::Value => (VariableCategory::Custom, &self.custom),
-            template_hints::VarRefKind::EnvPrefix => (VariableCategory::Environment, &self.environment),
-        };
-        let masked_vars: Vec<Variable> = source_vars
-            .iter()
-            .cloned()
-            .map(|variable| self.shown_secret(variable))
-            .collect();
-        let active_env = environment.and_then(|id| {
-            self.named
-                .iter()
-                .find(|env| &env.id == id)
-                .map(|env| (&env.id, env.name.as_str()))
-        });
-        let target_api = api.or_else(|| self.opened());
-        let above = target_api
-            .map(|id| inherit::folders_above(&self.data, id))
-            .unwrap_or_default();
-        let folders: Vec<(&str, &[cyberapi_core::model::KvParam])> = above
-            .iter()
-            .map(|folder| (folder.name.as_str(), folder.settings.variables.as_slice()))
-            .collect();
-        let stored_own: Vec<cyberapi_core::model::KvParam> = if api_variables.is_none() {
-            target_api
-                .and_then(|id| self.data.apis.iter().find(|found| &found.id == id))
-                .map(|found| found.request.variables.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let own = api_variables.unwrap_or(&stored_own);
-        let extracted_named: Vec<(String, String, String)> = self
-            .runtime
-            .0
-            .iter()
-            .map(|(name, value)| {
-                let api_name = match self.runtime_sources.get(name) {
-                    Some(RuntimeSource::Extracted(id)) => self.api_display_name(id),
-                    Some(RuntimeSource::Script) => String::new(),
-                    None => self
-                        .extraction_producer_for(name)
-                        .map(|id| self.api_display_name(&id))
-                        .unwrap_or_default(),
-                };
-                (name.clone(), value.clone(), api_name)
-            })
-            .collect();
-        let extracted_preview: Vec<template_hints::ExtractedPreview<'_>> = extracted_named
-            .iter()
-            .map(|(name, value, api_name)| template_hints::ExtractedPreview {
-                name: name.as_str(),
-                value: value.as_str(),
-                api_name: api_name.as_str(),
-            })
-            .collect();
-        template_hints::resolve_with_source(
-            name,
-            category,
-            &masked_vars,
-            self.secret_variables(),
-            active_env,
-            &folders,
-            own,
-            &extracted_preview,
-        )
-    }
-
-    /// M6: the JSON of `api`'s last answer, which a `get` path's fields
-    /// come from: as read before, or read now. One that cannot be read is
-    /// not kept, so the next asks again.
-    pub fn answer(&mut self, api: ItemId, cx: &mut Context<Self>) -> Task<Option<Arc<serde_json::Value>>> {
-        if let Some(known) = self.answers.get(&api) {
-            return Task::ready(known.clone());
-        }
-        let call = self
-            .sender
-            .storage
-            .history()
-            .latest(self.collection.id.clone(), vec![api.clone()]);
-        cx.spawn(async move |this, cx| {
-            let found = match cx.background_spawn(call).await {
-                Ok(responses) => responses
-                    .into_iter()
-                    .find(|response| response.api == api)
-                    .and_then(|response| response.body_json())
-                    .map(Arc::new),
-                Err(error) => {
-                    warn!(%error, "an API's last answer could not be read");
-                    return None;
-                }
-            };
-            let _ = this.update(cx, |this, _| this.answers.insert(api, found.clone()));
-            found
-        })
-    }
-
-    /// `api`'s last answer as read before, if it was: `Some(None)` for one
-    /// with no JSON answer.
-    pub fn known_answer(&self, api: &ItemId) -> Option<Option<Arc<serde_json::Value>>> {
-        self.answers.get(api).cloned()
-    }
-
-    /// `api` answered: the answer its fields were read from is not the last.
-    pub fn forget_answer(&mut self, api: &ItemId) {
-        self.answers.remove(api);
     }
 
     /// A3: what a run sends with: the stores and engine of this project,
@@ -5855,6 +5633,127 @@ mod tests {
         cx.run_until_parked();
         let names = state.read_with(cx, |state, _| state.hint_sources(false).custom.len());
         assert_eq!(names, 2);
+    }
+
+    #[gpui_kit::test]
+    async fn hints_and_preview_include_env_vars_mask_secrets_and_penetrate_self_refs(cx: &mut TestAppContext) {
+        let storage = MemoryStore::new().storage();
+        let collection = project(&storage).await;
+        let staging = storage
+            .variables()
+            .create_environment(collection.id.clone(), "Staging".into())
+            .await
+            .expect("env");
+        storage
+            .variables()
+            .create(NewVariable {
+                collection: collection.id.clone(),
+                category: VariableCategory::Environment,
+                name: "iam_auth_host".into(),
+                value: "https://auth.staging.test".into(),
+                enabled: true,
+                environment: Some(staging.id.clone()),
+            })
+            .await
+            .expect("host");
+        storage
+            .variables()
+            .create(NewVariable {
+                collection: collection.id.clone(),
+                category: VariableCategory::Environment,
+                name: "realm".into(),
+                value: "staging-realm".into(),
+                enabled: true,
+                environment: Some(staging.id.clone()),
+            })
+            .await
+            .expect("realm");
+        let secret_env = storage
+            .variables()
+            .create(NewVariable {
+                collection: collection.id.clone(),
+                category: VariableCategory::Environment,
+                name: "client_secret".into(),
+                value: String::new(),
+                enabled: true,
+                environment: Some(staging.id.clone()),
+            })
+            .await
+            .expect("secret env");
+
+        let state = open(&storage, collection.clone(), cx);
+        state.update(cx, |state, cx| {
+            state.set_environment(Some(staging.id.clone()), cx);
+            state.set_secret(&secret_env, true, cx);
+            state.set_secret_value(secret_env.id.clone(), "top-secret".into(), cx);
+            state.create_api(None, "token".into(), cx);
+        });
+        cx.run_until_parked();
+        let token_id = find(&state, "token", cx);
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "{{iam_auth_host}}/auth/realms/:realm/clients/{{client_secret}}".into(),
+            variables: vec![cyberapi_core::model::KvParam {
+                key: "realm".into(),
+                value: "{{realm}}".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        storage
+            .tree()
+            .save_request(collection.id.clone(), token_id.clone(), req.clone())
+            .await
+            .expect("save");
+        state.update(cx, |state, cx| state.reload(cx));
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            let sources = state.hint_sources_for(HintTarget::Api(&token_id), false);
+            assert!(
+                sources
+                    .custom
+                    .contains(&("iam_auth_host".into(), "https://auth.staging.test".into()))
+            );
+            assert!(sources.custom.contains(&("realm".into(), "staging-realm".into())));
+            assert!(
+                sources
+                    .custom
+                    .contains(&("client_secret".into(), cyberapi_core::secrets::MASK.into()))
+            );
+
+            // Hovering `{{realm}}` inside `:realm` penetrates the self-ref to Staging env.
+            let resolved_realm = state.resolve_var(
+                "realm",
+                template_hints::VarRefKind::Value,
+                Some(&token_id),
+                Some(&req.variables),
+                Some(&staging.id),
+            );
+            assert_eq!(resolved_realm.value.as_deref(), Some("staging-realm"));
+            assert_eq!(
+                resolved_realm.source,
+                template_hints::VarSource::NamedEnv("Staging".into())
+            );
+
+            // Hovering `{{client_secret}}` shows masked secret from Staging env.
+            let resolved_secret = state.resolve_var(
+                "client_secret",
+                template_hints::VarRefKind::Value,
+                Some(&token_id),
+                Some(&req.variables),
+                Some(&staging.id),
+            );
+            assert_eq!(resolved_secret.value.as_deref(), Some(cyberapi_core::secrets::MASK));
+            assert!(resolved_secret.secret);
+
+            // `resolved_uri_for` expands leading `{{iam_auth_host}}`, `:realm`, and `{{client_secret}}`.
+            assert_eq!(
+                state.resolved_uri_for(&token_id, &req, Some(&staging.id)),
+                "https://auth.staging.test/auth/realms/staging-realm/clients/••••"
+            );
+        });
     }
 
     /// A13: `hint_sources_for` surfaces nearest-wins shared script exports and

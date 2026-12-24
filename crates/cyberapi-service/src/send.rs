@@ -3205,4 +3205,82 @@ mod tests {
         .expect("code");
         assert!(fetch_code.contains("signed at copy time"), "{fetch_code}");
     }
+
+    #[test]
+    fn issue_109_send_and_curl_resolve_environment_vars_in_self_ref_path_params_and_url_templates() {
+        let setup = setup(ok(200, "{}"));
+        variable(
+            &setup,
+            VariableCategory::Environment,
+            "iam_auth_host",
+            "https://iam.test",
+        );
+        variable(&setup, VariableCategory::Environment, "realm", "acme");
+
+        // Case 1: `:realm` path parameter set to `{{realm}}` (Issue #109 screenshot).
+        let api1 = new_api(&setup, "token-path-param");
+        let req1 = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "{{iam_auth_host}}/auth/realms/:realm/protocol/openid-connect/token".into(),
+            variables: vec![kv("realm", "{{realm}}")],
+            ..Default::default()
+        };
+        let res1 = pollster::block_on(send(
+            setup.sender.clone(),
+            setup.collection.clone(),
+            api1,
+            req1.clone(),
+            Answers::default(),
+        ))
+        .expect("sent req1");
+        assert_eq!(res1.status, Some(200));
+        assert_eq!(
+            setup.engine.sent.lock().expect("sent")[0].url,
+            "https://iam.test/auth/realms/acme/protocol/openid-connect/token"
+        );
+        let curl1 = pollster::block_on(code(
+            setup.sender.clone(),
+            setup.collection.clone(),
+            req1,
+            Answers::default(),
+            CodeTarget::Curl,
+        ))
+        .expect("curl1");
+        assert!(
+            curl1.contains("https://iam.test/auth/realms/acme/protocol/openid-connect/token"),
+            "{curl1}"
+        );
+
+        // Case 2: direct `{{realm}}` in URL path.
+        let api2 = new_api(&setup, "token-url-template");
+        let req2 = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "{{iam_auth_host}}/auth/realms/{{realm}}/protocol/openid-connect/token".into(),
+            ..Default::default()
+        };
+        pollster::block_on(send(
+            setup.sender.clone(),
+            setup.collection.clone(),
+            api2,
+            req2.clone(),
+            Answers::default(),
+        ))
+        .expect("sent req2");
+        assert_eq!(
+            setup.engine.sent.lock().expect("sent")[1].url,
+            "https://iam.test/auth/realms/acme/protocol/openid-connect/token"
+        );
+        let curl2 = pollster::block_on(code(
+            setup.sender,
+            setup.collection,
+            req2,
+            Answers::default(),
+            CodeTarget::Curl,
+        ))
+        .expect("curl2");
+        assert!(
+            curl2.contains("https://iam.test/auth/realms/acme/protocol/openid-connect/token"),
+            "{curl2}"
+        );
+    }
 }

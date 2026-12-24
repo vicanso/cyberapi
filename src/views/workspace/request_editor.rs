@@ -75,6 +75,7 @@ pub struct RequestEditor {
     workspace: Entity<WorkspaceState>,
     api: Entity<ApiState>,
     uri: Entity<InputState>,
+    uri_hints: Entity<template_hints::InputHints>,
     body: Entity<EditorState>,
     /// R1: editable `Content-Type` header override for `ContentType::Binary`
     /// (placeholder shows the MIME type guessed from the selected filename).
@@ -349,6 +350,7 @@ impl RequestEditor {
                 .default_value(uri_field_text(&request, query_in_url))
         });
         let hints = HintSource::for_api(&workspace, &api);
+        let uri_hints = cx.new(|cx| template_hints::InputHints::new(uri.clone(), hints.clone(), cx));
         let body = body_state(&request, &hints, window, cx);
         let binary_content_type = cx.new(|cx| {
             InputState::new(window, cx)
@@ -599,11 +601,13 @@ impl RequestEditor {
             this.sync_body_tree_if_shown(cx);
             cx.notify();
         }));
+        subscriptions.push(cx.observe(&uri_hints, |_, _, cx| cx.notify()));
         let json_tree = cx.new(JsonTree::new);
         let mut editor = Self {
             workspace,
             api,
             uri,
+            uri_hints,
             body,
             binary_content_type,
             graphql,
@@ -1171,6 +1175,7 @@ impl RequestEditor {
             input.set_value(rest, window, cx);
             input.set_placeholder(uri_placeholder(request.method), window, cx);
         });
+        self.uri_hints.update(cx, |hints, cx| hints.close(cx));
         self.body = body_state(&request, &self.hints, window, cx);
         self._subscriptions.push(Self::watch_body(&self.body, window, cx));
         self._subscriptions
@@ -1884,17 +1889,43 @@ impl RequestEditor {
         }
     }
 
+    /// Leading `{{ENV}}` choices offered in the URL bar's environment picker
+    /// (excludes API path parameters so `:param` rows never leak into it).
+    fn url_prefix_choices(
+        &self,
+        effective_env: Option<&cyberapi_core::EnvironmentId>,
+        cx: &App,
+    ) -> Vec<(String, String)> {
+        let workspace = self.workspace.read(cx);
+        let base_vars = workspace.environments_for(effective_env);
+        let mut environments: Vec<(String, String)> = base_vars
+            .iter()
+            .map(|variable| (variable.name.clone(), variable.value.clone()))
+            .collect();
+        // D5: folders' variables and session runtime values stand in for the
+        // environment's of the same names.
+        let api_id = self.api.read(cx).api().clone();
+        let runtime_values = workspace.runtime_values();
+        for (name, value) in workspace
+            .inherited(&api_id)
+            .values_over(&base_vars, &[], &runtime_values)
+        {
+            environments.retain(|(given, _)| *given != name);
+            environments.push((name, value));
+        }
+        environments
+    }
+
     fn render_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let col_rems = self.column_slot.width_rems(window, cx);
         let compact_bar = col_rems < 25.0;
         let compact_send = col_rems < 22.0;
         // What the bar shows of the request, not its body (PERF-10).
-        let (uri, variables, method, content_type, client_streams) = {
+        let (uri, method, content_type, client_streams) = {
             let api = self.api.read(cx);
             let request = api.request();
             (
                 request.uri.clone(),
-                request.variables.clone(),
                 request.method,
                 request.content_type,
                 request.method == HttpMethod::Grpc && api.grpc_body().client_streams(),
@@ -1909,26 +1940,8 @@ impl RequestEditor {
             .read(cx)
             .effective_environment(self.workspace.read(cx))
             .map(|env| &env.id);
-        let mut environments: Vec<(String, String)> = self
-            .workspace
-            .read(cx)
-            .environments_for(effective_env)
-            .into_iter()
-            .map(|variable| (variable.name, variable.value))
-            .collect();
-        // D5: the folders' variables and the API's own stand in for the
-        // environment's of the same names.
+        let environments = self.url_prefix_choices(effective_env, cx);
         let api_id = self.api.read(cx).api().clone();
-        let runtime_values = self.workspace.read(cx).runtime_values();
-        for (name, value) in self
-            .workspace
-            .read(cx)
-            .inherited(&api_id)
-            .values(&variables, &runtime_values)
-        {
-            environments.retain(|(given, _)| *given != name);
-            environments.push((name, value));
-        }
         // What the prefix stands for: the address the request goes to.
         // A prefix nothing enabled stands for is sent as it is written.
         let env_resolved = env.as_ref().map(|name| {
@@ -1936,7 +1949,7 @@ impl RequestEditor {
                 name,
                 cyberapi_core::template_hints::VarRefKind::EnvPrefix,
                 Some(&api_id),
-                Some(&variables),
+                None,
                 effective_env,
             )
         });
@@ -1950,24 +1963,31 @@ impl RequestEditor {
             (Some(name), _) => t!("editor.environment_missing", name = name).to_string(),
             (None, _) => t!("editor.environment").to_string(),
         };
-        // UI-9: when the address bar references `{{ENV}}` or `{{value(...)}}`,
+        // UI-9: when the address bar references `{{ENV}}`, `{{var}}`, or `:param`,
         // hovering over the URI input previews the resolved URL and variable layers.
-        let uri_tooltip = {
-            let var_preview = self.hints.preview_tooltip(&uri, cx);
-            if env.is_some() || var_preview.is_some() {
-                let resolved_uri =
-                    self.workspace
-                        .read(cx)
-                        .resolved_uri_for(&api_id, self.api.read(cx).request(), effective_env);
-                let mut lines = vec![t!("hints.resolved_uri", uri = resolved_uri).to_string()];
-                if let Some(vars) = var_preview {
-                    lines.push(vars);
-                }
-                Some(lines.join("\n"))
-            } else {
-                None
-            }
-        };
+        let uri_tooltip = (!self.uri_hints.read(cx).is_open())
+            .then(|| {
+                let full_uri = self.current_full_uri(cx);
+                let var_preview = self.hints.preview_uri_tooltip(&full_uri, cx);
+                (env.is_some() || var_preview.is_some()).then(|| {
+                    let request = self.api.read(cx).request();
+                    let resolved_uri = if full_uri == request.uri {
+                        self.workspace
+                            .read(cx)
+                            .resolved_uri_for(&api_id, request, effective_env)
+                    } else {
+                        let mut draft = request.clone();
+                        draft.uri = full_uri;
+                        self.workspace.read(cx).resolved_uri_for(&api_id, &draft, effective_env)
+                    };
+                    let mut lines = vec![t!("hints.resolved_uri", uri = resolved_uri).to_string()];
+                    if let Some(vars) = var_preview {
+                        lines.push(vars);
+                    }
+                    lines.join("\n")
+                })
+            })
+            .flatten();
         let this = cx.entity().downgrade();
         let paste = this.clone();
         let method_menu = {
@@ -2069,96 +2089,99 @@ impl RequestEditor {
         let env_color = if env_value.is_some() { theme.info } else { theme.warning };
         // F4.1–F4.4: the method, the environment and the URI read as one
         // address, the way a browser's bar does.
-        let address =
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .h(px(30.))
-                .items_center()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.input)
-                .bg(theme.background)
-                .child(
-                    Button::new("request-method")
-                        .ghost()
-                        .small()
-                        .compact()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                // As wide as OPTIONS for every method: the
-                                // address after it stays put from one API
-                                // to the next.
-                                .child(
-                                    div()
-                                        .when(!compact_bar, |el| el.w(rems(3.5)))
-                                        .text_xs()
-                                        .font_bold()
-                                        .text_color(method_color)
-                                        .child(method.as_str()),
-                                )
-                                .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
-                        )
-                        .dropdown_menu_with_anchor(Anchor::TopLeft, method_menu),
-                )
-                .child(div().w(px(1.)).h(px(16.)).bg(hairline))
-                .child(
-                    Button::new("request-env")
-                        .ghost()
-                        .xsmall()
-                        .ml_1()
-                        .child(match &env {
-                            // The whole name; a long one is cut, and the
-                            // tooltip and the menu still give it all.
-                            // UI-3: a small chevron beside the name shows at a
-                            // glance that the environment prefix is a picker.
-                            Some(name) => h_flex()
-                                .gap_1()
-                                .items_center()
-                                .px_1p5()
-                                .rounded(theme.radius)
-                                .bg(env_color.opacity(0.14))
-                                .text_color(env_color)
-                                .text_xs()
-                                .font_medium()
-                                .child(
-                                    div()
-                                        .max_w(if compact_bar { rems(4.5) } else { rems(8.) })
-                                        .truncate()
-                                        .child(name.clone()),
-                                )
-                                .child(Icon::new(IconName::ChevronDown).xsmall().text_color(env_color)),
-                            None => h_flex()
-                                .gap_1()
-                                .items_center()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(
-                                    div()
-                                        .when(compact_bar, |el| el.max_w(rems(3.5)).truncate())
-                                        .child(t!("editor.environment").to_string()),
-                                )
-                                .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
+        let address = h_flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .h(px(30.))
+            .items_center()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.input)
+            .bg(theme.background)
+            .child(
+                Button::new("request-method")
+                    .ghost()
+                    .small()
+                    .compact()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            // As wide as OPTIONS for every method: the
+                            // address after it stays put from one API
+                            // to the next.
+                            .child(
+                                div()
+                                    .when(!compact_bar, |el| el.w(rems(3.5)))
+                                    .text_xs()
+                                    .font_bold()
+                                    .text_color(method_color)
+                                    .child(method.as_str()),
+                            )
+                            .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
+                    )
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, method_menu),
+            )
+            .child(div().w(px(1.)).h(px(16.)).bg(hairline))
+            .child(
+                Button::new("request-env")
+                    .ghost()
+                    .xsmall()
+                    .ml_1()
+                    .child(match &env {
+                        // The whole name; a long one is cut, and the
+                        // tooltip and the menu still give it all.
+                        // UI-3: a small chevron beside the name shows at a
+                        // glance that the environment prefix is a picker.
+                        Some(name) => h_flex()
+                            .gap_1()
+                            .items_center()
+                            .px_1p5()
+                            .rounded(theme.radius)
+                            .bg(env_color.opacity(0.14))
+                            .text_color(env_color)
+                            .text_xs()
+                            .font_medium()
+                            .child(
+                                div()
+                                    .max_w(if compact_bar { rems(4.5) } else { rems(8.) })
+                                    .truncate()
+                                    .child(name.clone()),
+                            )
+                            .child(Icon::new(IconName::ChevronDown).xsmall().text_color(env_color)),
+                        None => h_flex()
+                            .gap_1()
+                            .items_center()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                div()
+                                    .when(compact_bar, |el| el.max_w(rems(3.5)).truncate())
+                                    .child(t!("editor.environment").to_string()),
+                            )
+                            .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
+                    })
+                    .tooltip(env_tooltip)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, env_menu),
+            )
+            .child(
+                div()
+                    .id("request-uri")
+                    .flex_1()
+                    .when(compact_bar, |el| el.min_w(rems(3.5)))
+                    .when(!compact_bar, |el| el.min_w_0())
+                    .when_some(uri_tooltip, |el, tip| {
+                        el.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         })
-                        .tooltip(env_tooltip)
-                        .dropdown_menu_with_anchor(Anchor::TopLeft, env_menu),
-                )
-                .child(
-                    div()
-                        .id("request-uri")
-                        .flex_1()
-                        .when(compact_bar, |el| el.min_w(rems(3.5)))
-                        .when(!compact_bar, |el| el.min_w_0())
-                        .when_some(uri_tooltip, |el, tip| {
-                            el.tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                            })
-                        })
-                        .child(Input::new(&self.uri).small().appearance(false).on_paste(
-                            move |clipboard, window, cx| {
+                    })
+                    .child(template_hints::InputHints::render_around(
+                        &self.uri_hints,
+                        Input::new(&self.uri)
+                            .small()
+                            .appearance(false)
+                            .on_paste(move |clipboard, window, cx| {
                                 // A pasted cURL command fills the request in rather
                                 // than landing in the field. A pasted URL lands,
                                 // and its query then goes to the list (#50).
@@ -2179,47 +2202,48 @@ impl RequestEditor {
                                         false
                                     })
                                     .unwrap_or(false)
-                            },
-                        )),
-                )
-                // Send sits in the bar, not in `Input::suffix`. The field is 24px
-                // tall once its own padding is in, and suffix is for an icon.
-                .child(
-                    match sending {
-                        // E1: a WebSocket connects, and is closed or given up.
-                        _ if method == HttpMethod::WebSocket => self.socket_button(sending, compact_send, cx),
-                        // E2: a method that streams from the client connects.
-                        _ if client_streams => self.grpc_call_button(sending, compact_send, cx),
-                        // E3: a GraphQL API written at a WebSocket address subscribes.
-                        None if content_type == ContentType::GraphQl
-                            && cyberapi_core::graphql_ws::written_as_socket(&uri) =>
-                        {
-                            self.graphql_subscribe_button(compact_send, cx)
-                        }
-                        // An event stream coming is stopped, and kept.
-                        Some(started) => Button::new("request-send")
-                            .danger()
-                            .small()
-                            .label(format!(
-                                "{} {}",
-                                if streaming {
-                                    t!("editor.stop_stream")
-                                } else {
-                                    t!("editor.cancel_send")
-                                },
-                                super::waited(started, streaming)
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                        None => Button::new("request-send")
-                            .primary()
-                            .small()
-                            .icon(gpui_kit::assets::IconName::Send)
-                            .when(!compact_send, |btn| btn.label(t!("editor.send").to_string()))
-                            .tooltip_with_action(t!("editor.send").to_string(), &SendAction, Some(KEY_CONTEXT))
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                            }),
+                        cx,
+                    )),
+            )
+            // Send sits in the bar, not in `Input::suffix`. The field is 24px
+            // tall once its own padding is in, and suffix is for an icon.
+            .child(
+                match sending {
+                    // E1: a WebSocket connects, and is closed or given up.
+                    _ if method == HttpMethod::WebSocket => self.socket_button(sending, compact_send, cx),
+                    // E2: a method that streams from the client connects.
+                    _ if client_streams => self.grpc_call_button(sending, compact_send, cx),
+                    // E3: a GraphQL API written at a WebSocket address subscribes.
+                    None if content_type == ContentType::GraphQl
+                        && cyberapi_core::graphql_ws::written_as_socket(&uri) =>
+                    {
+                        self.graphql_subscribe_button(compact_send, cx)
                     }
-                    .mr_1(),
-                );
+                    // An event stream coming is stopped, and kept.
+                    Some(started) => Button::new("request-send")
+                        .danger()
+                        .small()
+                        .label(format!(
+                            "{} {}",
+                            if streaming {
+                                t!("editor.stop_stream")
+                            } else {
+                                t!("editor.cancel_send")
+                            },
+                            super::waited(started, streaming)
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    None => Button::new("request-send")
+                        .primary()
+                        .small()
+                        .icon(gpui_kit::assets::IconName::Send)
+                        .when(!compact_send, |btn| btn.label(t!("editor.send").to_string()))
+                        .tooltip_with_action(t!("editor.send").to_string(), &SendAction, Some(KEY_CONTEXT))
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                }
+                .mr_1(),
+            );
         let can_load = this_build::load_tests()
             && method != HttpMethod::WebSocket
             && !client_streams
@@ -3826,5 +3850,108 @@ mod tests {
             assert_eq!(editor.read_with(cx, |ed, cx| ed.shown_body(cx)), expected);
             assert_eq!(api.read_with(cx, |a, _| a.request().body.clone()), expected);
         }
+    }
+
+    #[gpui_kit::test]
+    async fn url_bar_completes_environment_variables_and_keeps_path_params_out_of_prefix_menu(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let initial = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "{{iam_auth_host}}/auth/realms/:realm/token".into(),
+            variables: vec![
+                KvParam {
+                    key: "realm".into(),
+                    value: "{{realm}}".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                KvParam {
+                    key: "api_only_param".into(),
+                    value: "99".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (workspace, api, editor, _window) = setup_editor(false, initial, cx);
+        let collection = workspace.read_with(cx, |ws, _| ws.collection().id.clone());
+        let storage = cx.read(|cx| AppStore::global(cx).storage().clone());
+        storage
+            .variables()
+            .create(cyberapi_store::NewVariable {
+                collection: collection.clone(),
+                category: cyberapi_core::model::VariableCategory::Environment,
+                name: "iam_auth_host".into(),
+                value: "https://auth.test".into(),
+                enabled: true,
+                environment: None,
+            })
+            .await
+            .expect("host var");
+        storage
+            .variables()
+            .create(cyberapi_store::NewVariable {
+                collection,
+                category: cyberapi_core::model::VariableCategory::Environment,
+                name: "realm".into(),
+                value: "master".into(),
+                enabled: true,
+                environment: None,
+            })
+            .await
+            .expect("realm var");
+        workspace.update(cx, |ws, cx| {
+            ws.refresh_variables(cyberapi_core::model::VariableCategory::Environment, cx);
+        });
+        cx.run_until_parked();
+
+        // `:realm` and `:api_only_param` path variables must not leak into or shadow the
+        // URL environment prefix picker choices.
+        let choices = editor.read_with(cx, |ed, cx| ed.url_prefix_choices(None, cx));
+        assert!(choices.contains(&("iam_auth_host".into(), "https://auth.test".into())));
+        assert!(choices.contains(&("realm".into(), "master".into())));
+        assert!(!choices.iter().any(|(name, _)| name == "api_only_param"));
+
+        // Typing `/auth/realms/{{re` in the URL bar offers `realm` and Enter completes it
+        // without triggering a send.
+        let mut window_editor = None;
+        let render_window: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                let ed = cx.new(|cx| RequestEditor::new(workspace.clone(), api.clone(), window, cx));
+                window_editor = Some(ed.clone());
+                Root::new(ed, window, cx)
+            })
+            .into();
+        let window_editor = window_editor.expect("window editor built");
+        cx.run_until_parked();
+        cx.update_window(render_window, |_, window, cx| {
+            window.render_frame(cx);
+            let uri_input = window_editor.read(cx).uri.clone();
+            uri_input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+                input.replace("/auth/realms/{{re", window, cx);
+            });
+        })
+        .expect("window");
+        cx.run_until_parked();
+
+        assert!(window_editor.read_with(cx, |ed, cx| ed.uri_hints.read(cx).is_open()));
+
+        cx.update_window(render_window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .expect("window");
+        cx.run_until_parked();
+
+        assert_eq!(
+            window_editor.read_with(cx, |ed, cx| ed.shown_uri(cx)),
+            "/auth/realms/{{realm}}"
+        );
+        assert!(!window_editor.read_with(cx, |ed, cx| ed.uri_hints.read(cx).is_open()));
+        assert!(api.read_with(cx, |a, _| a.sending_since().is_none()));
     }
 }

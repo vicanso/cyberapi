@@ -161,7 +161,7 @@ pub(crate) fn merge_variables(
     for (name, value) in row_vars {
         cyberapi_core::run::set(&mut given, name, value.clone());
     }
-    let values = inherited.values(own_vars, &given);
+    let values = inherited.values_over(&filtered, own_vars, &given);
     if values.is_empty() {
         filtered
     } else {
@@ -217,18 +217,48 @@ pub(crate) fn script_variable_layers(
         }
     }
     shared_env_vars.extend(active_env_vars);
-    let folder_vars = inherited
-        .variables
-        .iter()
-        .filter(|kv| kv.enabled && !kv.key.trim().is_empty())
-        .map(|kv| (kv.key.trim().to_string(), kv.value.clone()))
-        .collect();
-    let api_vars = request
-        .variables
-        .iter()
-        .filter(|kv| kv.enabled && !kv.key.trim().is_empty() && !kv.value.is_empty())
-        .map(|kv| (kv.key.trim().to_string(), kv.value.clone()))
-        .collect();
+    fn lookup_pairs<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        pairs
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, val)| val.as_str())
+    }
+    let mut folder_vars: Vec<(String, String)> = Vec::new();
+    for kv in inherited.variables.iter().filter(|kv| kv.enabled) {
+        let name = kv.key.trim();
+        if name.is_empty() || cyberapi_core::inherit::is_self_reference(name, &kv.value) {
+            continue;
+        }
+        let val = if kv.value.contains("{{")
+            && let Some(lower) = lookup_pairs(&folder_vars, name)
+                .or_else(|| lookup_pairs(&shared_env_vars, name))
+                .or_else(|| lookup_pairs(&shared_vars, name))
+        {
+            cyberapi_core::inherit::expand_self_reference(name, &kv.value, lower)
+        } else {
+            kv.value.clone()
+        };
+        folder_vars.push((name.to_string(), val));
+    }
+    let mut api_vars: Vec<(String, String)> = Vec::new();
+    for kv in request.variables.iter().filter(|kv| kv.enabled && !kv.value.is_empty()) {
+        let name = kv.key.trim();
+        if name.is_empty() || cyberapi_core::inherit::is_self_reference(name, &kv.value) {
+            continue;
+        }
+        let val = if kv.value.contains("{{")
+            && let Some(lower) = lookup_pairs(&api_vars, name)
+                .or_else(|| lookup_pairs(&folder_vars, name))
+                .or_else(|| lookup_pairs(&shared_env_vars, name))
+                .or_else(|| lookup_pairs(&shared_vars, name))
+        {
+            cyberapi_core::inherit::expand_self_reference(name, &kv.value, lower)
+        } else {
+            kv.value.clone()
+        };
+        api_vars.push((name.to_string(), val));
+    }
     ScriptVariableLayers {
         shared_vars,
         env_name: environment.map(|env| env.name.clone()).unwrap_or_default(),
@@ -278,7 +308,7 @@ pub(crate) async fn cookies_for_pre_request(
         row_vars,
         &[],
     );
-    let preview = send::resolve_uri(&request.uri, &merged);
+    let preview = send::preview_uri(request, &merged, &sender.inherited);
     cookies_for_url(sender, &preview).await
 }
 

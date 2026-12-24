@@ -288,19 +288,20 @@ fn raw_path_param<'a>(
     if let Some((_, val)) = custom.iter().rfind(|(key, val)| key == name && !val.is_empty()) {
         return Some(val.as_str());
     }
-    if let Some(kv) = request
-        .variables
-        .iter()
-        .find(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
-    {
+    if let Some(kv) = request.variables.iter().find(|kv| {
+        kv.enabled
+            && kv.key.trim() == name
+            && !kv.value.is_empty()
+            && !crate::inherit::is_self_reference(name, &kv.value)
+    }) {
         return Some(kv.value.as_str());
     }
-    if let Some(kv) = inherited
-        .variables
-        .iter()
-        .rev()
-        .find(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
-    {
+    if let Some(kv) = inherited.variables.iter().rev().find(|kv| {
+        kv.enabled
+            && kv.key.trim() == name
+            && !kv.value.is_empty()
+            && !crate::inherit::is_self_reference(name, &kv.value)
+    }) {
         return Some(kv.value.as_str());
     }
     variables
@@ -314,9 +315,9 @@ fn raw_path_param<'a>(
         .map(|v| v.value.as_str())
 }
 
-/// F12: resolves the environment prefix and substitutes any `:param` or
-/// `{param}` path placeholders from the request's variables (or inherited /
-/// custom / environment variables).
+/// F12: resolves the environment prefix, substitutes any `:param` or
+/// `{param}` path placeholders (percent-encoded per segment), and evaluates
+/// `{{...}}` template expressions directly in the URL.
 fn resolve_path_uri(
     request: &HttpRequest,
     cx: &Context<'_>,
@@ -324,19 +325,100 @@ fn resolve_path_uri(
 ) -> Result<String, PrepareError> {
     let base = resolve_uri(&request.uri, cx.variables);
     let names = path_param_names(&request.uri);
-    if names.is_empty() {
-        return Ok(base);
-    }
-    let mut rendered_values: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for name in names {
-        if let Some(raw) = raw_path_param(request, cx.variables, cx.inherited, &cx.template.custom, &name) {
-            let val = render(raw)?;
-            if !val.is_empty() {
-                rendered_values.insert(name, encode_uri_component(&val));
+    let with_paths = if names.is_empty() {
+        base
+    } else {
+        let mut rendered_values: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for name in names {
+            if let Some(raw) = raw_path_param(request, cx.variables, cx.inherited, &cx.template.custom, &name) {
+                let val = render(raw)?;
+                if !val.is_empty() {
+                    rendered_values.insert(name, encode_uri_component(&val));
+                }
             }
         }
+        replace_path_params(&base, |name| rendered_values.get(name).cloned())
+    };
+    render(&with_paths)
+}
+
+fn preview_templates(text: &str, custom: &[(String, String)], depth: usize) -> String {
+    if !text.contains("{{") {
+        return text.to_string();
     }
-    Ok(replace_path_params(&base, |name| rendered_values.get(name).cloned()))
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.get(1..).and_then(|tail| tail.find("}}")).map(|at| at + 1) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let inner = &after[..end];
+        let whole = &rest[start..start + 2 + end + 2];
+        let lookup: Option<String> = if let Some(expr) = template::parse_inner(whole, inner) {
+            (expr.chain.as_slice() == ["value"] && expr.params.len() == 1).then(|| expr.params[0].trim().to_string())
+        } else {
+            let trimmed = inner.trim();
+            (!trimmed.is_empty()
+                && !trimmed.starts_with('$')
+                && !trimmed.contains(['(', ')', '.', ' ', '\t', '\r', '\n', '{', '}']))
+            .then(|| trimmed.to_string())
+        };
+        if let Some(name) = lookup.as_deref()
+            && let Some((_, found)) = custom.iter().find(|(k, _)| k == name)
+        {
+            if found.contains("{{") && depth < 4 {
+                out.push_str(&preview_templates(found, custom, depth + 1));
+            } else {
+                out.push_str(found);
+            }
+        } else {
+            out.push_str(whole);
+        }
+        rest = &rest[start + 2 + end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Non-failing URI preview for hover tooltips, production confirmation dialogs,
+/// and pre-request cookie matching: resolves any leading `{{ENV}}` prefix,
+/// substitutes `:param`/`{param}` path parameters, and expands `{{name}}` /
+/// `{{value(name)}}` templates in the URL while leaving dynamic functions intact.
+pub fn preview_uri(request: &HttpRequest, variables: &[Variable], inherited: &Inherited) -> String {
+    let custom = custom_and_env_values(variables);
+    let trimmed = request.uri.trim();
+    let unresolved_prefix = matches!(
+        split_env_prefix(trimmed),
+        (Some(name), _) if !enabled(variables, VariableCategory::Environment).any(|v| v.name == name)
+    );
+    let base = resolve_uri(trimmed, variables);
+    let names = path_param_names(trimmed);
+    let with_paths = if names.is_empty() {
+        base
+    } else {
+        let mut rendered_values: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for name in names {
+            if let Some(raw) = raw_path_param(request, variables, inherited, &custom, &name) {
+                let val = preview_templates(raw, &custom, 0);
+                if !val.is_empty() {
+                    let shown = if val.contains(crate::secrets::MASK) {
+                        val
+                    } else {
+                        encode_uri_component(&val)
+                    };
+                    rendered_values.insert(name, shown);
+                }
+            }
+        }
+        replace_path_params(&base, |name| rendered_values.get(name).cloned())
+    };
+    if unresolved_prefix && let (Some(prefix), tail) = split_env_prefix(&with_paths) {
+        format!("{{{{{prefix}}}}}{}", preview_templates(tail, &custom, 0))
+    } else {
+        preview_templates(&with_paths, &custom, 0)
+    }
 }
 
 /// F5.2: the request with the environment variable resolved and the
@@ -387,6 +469,22 @@ fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, request: &'
     }
 }
 
+/// Returns the URI text evaluated for templates after leading `{{ENV}}` handling:
+/// when the leading prefix resolves to an enabled environment variable, includes
+/// its value (so nested templates inside the host are scanned too); otherwise
+/// returns only the tail after the unresolved prefix so `referenced_variables`
+/// preserves `env_only = true` for that leading name.
+fn uri_templated_tail<'a>(uri: &'a str, variables: &'a [Variable]) -> std::borrow::Cow<'a, str> {
+    let trimmed = uri.trim();
+    match split_env_prefix(trimmed) {
+        (Some(name), rest) => match enabled(variables, VariableCategory::Environment).find(|v| v.name == name) {
+            Some(variable) => format!("{}{rest}", variable.value).into(),
+            None => rest.into(),
+        },
+        (None, _) => trimmed.into(),
+    }
+}
+
 /// Collects every templated text on `request`:
 /// - `prepare_order == false` (`needs`): keeps body-first order + referenced nested vars;
 /// - `prepare_order == true` (`pending_shared_calls`): mirrors exact [`prepare`] evaluation order.
@@ -402,6 +500,9 @@ fn collect_templated_texts<'a>(
     if !prepare_order || grpc {
         append_body_texts(&mut texts, request);
     }
+    if grpc {
+        texts.push(uri_templated_tail(&request.uri, variables));
+    }
     if !grpc {
         if prepare_order {
             for name in path_param_names(&request.uri) {
@@ -409,6 +510,7 @@ fn collect_templated_texts<'a>(
                     texts.push(raw.into());
                 }
             }
+            texts.push(uri_templated_tail(&request.uri, variables));
         }
         texts.extend(
             request
@@ -430,6 +532,7 @@ fn collect_templated_texts<'a>(
                     texts.push(raw.into());
                 }
             }
+            texts.push(uri_templated_tail(&request.uri, variables));
         }
     }
     if grpc && !prepare_order {
@@ -477,8 +580,9 @@ fn collect_templated_texts<'a>(
 }
 
 /// The texts whose template functions run: the body, or its form values;
-/// query and header values (not keys, not the URI); the global headers,
-/// the folders' and the auth it signs in with (#66).
+/// URL templates after the leading environment prefix; path parameter, query,
+/// and header values (not keys); the global headers, the folders' and the
+/// auth it signs in with (#66).
 fn templated_texts<'a>(
     request: &'a HttpRequest,
     variables: &'a [Variable],
@@ -615,18 +719,20 @@ pub fn missing_extractions(
         if extracted.iter().any(|(known, _)| known == name) {
             return true;
         }
-        if request
-            .variables
-            .iter()
-            .any(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
-        {
+        if request.variables.iter().any(|kv| {
+            kv.enabled
+                && kv.key.trim() == name
+                && !kv.value.is_empty()
+                && !crate::inherit::is_self_reference(name, &kv.value)
+        }) {
             return true;
         }
-        if inherited
-            .variables
-            .iter()
-            .any(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
-        {
+        if inherited.variables.iter().any(|kv| {
+            kv.enabled
+                && kv.key.trim() == name
+                && !kv.value.is_empty()
+                && !crate::inherit::is_self_reference(name, &kv.value)
+        }) {
             return true;
         }
         variables.iter().any(|v| {
@@ -1153,7 +1259,8 @@ pub fn grpc_call(
     body: Vec<u8>,
 ) -> Result<PreparedRequest, PrepareError> {
     check_environment(request, cx)?;
-    let address = grpc::address_url(&resolve_uri(&request.uri, cx.variables));
+    let resolved_uri = rendered(&resolve_uri(&request.uri, cx.variables), cx)?;
+    let address = grpc::address_url(&resolved_uri);
     let mut url = url::Url::parse(&address).map_err(|error| PrepareError::Url {
         uri: address.clone(),
         message: error.to_string(),
@@ -2824,5 +2931,140 @@ mod tests {
         let override_prepared = run_prepare(&override_req).expect("override ok");
         assert!(!override_prepared.jwt_bearer);
         assert_eq!(override_prepared.header("authorization"), Some("Bearer manual"));
+    }
+
+    #[test]
+    fn issue_109_self_ref_path_params_and_url_templates_resolve_environment_variables() {
+        let variables = [
+            variable(
+                VariableCategory::Environment,
+                "iam_auth_host",
+                "https://auth.test",
+                true,
+            ),
+            variable(VariableCategory::Environment, "realm", "my-realm", true),
+            variable(VariableCategory::Custom, "client", "portal", true),
+        ];
+        let inputs = Inputs {
+            now: 42,
+            custom: custom_and_env_values(&variables),
+            ..Default::default()
+        };
+        let run_prepare = |req: &HttpRequest, vars: &[Variable], inp: &Inputs| {
+            prepare(
+                req,
+                &Context {
+                    variables: vars,
+                    template: inp,
+                    files: &NoFiles("no files"),
+                    user_agent: "CyberAPI",
+                    timeouts: Timeouts::default(),
+                    accept_invalid_certs: false,
+                    http_version: HttpVersion::Auto,
+                    proxy: &ProxyPrefs::default(),
+                    boundary: "B",
+                    inherited: &Inherited::default(),
+                    environment: None,
+                },
+            )
+        };
+
+        // Case 1: `:realm` path param whose value is self-referential `{{realm}}`.
+        let path_req = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "{{iam_auth_host}}/auth/realms/:realm/protocol/openid-connect/token".into(),
+            variables: vec![kv("realm", "{{realm}}")],
+            ..Default::default()
+        };
+        assert_eq!(
+            run_prepare(&path_req, &variables, &inputs).expect("prepare").url,
+            "https://auth.test/auth/realms/my-realm/protocol/openid-connect/token"
+        );
+
+        // Case 2: direct `{{realm}}` and `{{ts()}}` inside URL path.
+        let tpl_req = HttpRequest {
+            method: HttpMethod::Get,
+            uri: "{{iam_auth_host}}/auth/realms/{{realm}}/items/{{ts()}}".into(),
+            query: vec![kv("client", "{{client}}")],
+            ..Default::default()
+        };
+        assert_eq!(
+            run_prepare(&tpl_req, &variables, &inputs).expect("prepare").url,
+            "https://auth.test/auth/realms/my-realm/items/42?client=portal"
+        );
+
+        // Case 3: `needs` picks up `{{prompt(...)}}` inside URL path.
+        let prompt_req = HttpRequest {
+            uri: "{{iam_auth_host}}/auth/realms/{{prompt(Code)}}/token".into(),
+            ..Default::default()
+        };
+        let gathered = needs(&prompt_req, &variables, &Inherited::default());
+        assert_eq!(gathered.prompts.len(), 1);
+        assert_eq!(gathered.prompts[0].label, "Code");
+
+        // Case 4: `referenced_variables` preserves `env_only = true` for leading `{{baseUrl}}`
+        // while detecting `{{realm}}` in path and self-ref `:realm` for `missing_extractions`.
+        let producers = vec![(
+            crate::ItemId::new("setup"),
+            "Setup".to_string(),
+            vec!["baseUrl".to_string(), "realm".to_string()],
+        )];
+        let custom_base = [variable(
+            VariableCategory::Custom,
+            "baseUrl",
+            "https://wrong.test",
+            true,
+        )];
+        let missing_req = HttpRequest {
+            uri: "{{baseUrl}}/realms/:realm/sub/{{realm}}".into(),
+            variables: vec![kv("realm", "{{realm}}")],
+            ..Default::default()
+        };
+        let refs = referenced_variables(&missing_req, &custom_base, &Inherited::default());
+        assert!(refs.contains(&("baseUrl".into(), true)), "{refs:?}");
+        assert!(refs.contains(&("realm".into(), false)), "{refs:?}");
+        let missing = missing_extractions(&missing_req, &custom_base, &Inherited::default(), &[], &producers);
+        assert_eq!(missing[0].variables, vec!["baseUrl", "realm"]);
+
+        // Missing leading prefix still produces PrepareError::Environment.
+        let unknown_prefix = HttpRequest {
+            uri: "{{NOPE}}/realms/{{realm}}".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            run_prepare(&unknown_prefix, &variables, &inputs),
+            Err(PrepareError::Environment {
+                name: "NOPE".into(),
+                within: None,
+            })
+        );
+    }
+
+    #[test]
+    fn preview_uri_expands_path_params_templates_and_keeps_masked_secrets() {
+        let variables = [
+            variable(VariableCategory::Environment, "HOST", "https://auth.test", true),
+            variable(VariableCategory::Environment, "realm", "master", true),
+            variable(VariableCategory::Environment, "secret_seg", crate::secrets::MASK, true),
+        ];
+        let inherited = Inherited::default();
+        let req = HttpRequest {
+            uri: "{{HOST}}/realms/:realm/tokens/{{secret_seg}}/{{ts()}}".into(),
+            variables: vec![kv("realm", "{{realm}}")],
+            ..Default::default()
+        };
+        assert_eq!(
+            preview_uri(&req, &variables, &inherited),
+            "https://auth.test/realms/master/tokens/••••/{{ts()}}"
+        );
+        let secret_path_req = HttpRequest {
+            uri: "{{HOST}}/realms/:secret_seg/tokens".into(),
+            variables: vec![kv("secret_seg", "{{secret_seg}}")],
+            ..Default::default()
+        };
+        assert_eq!(
+            preview_uri(&secret_path_req, &variables, &inherited),
+            "https://auth.test/realms/••••/tokens"
+        );
     }
 }

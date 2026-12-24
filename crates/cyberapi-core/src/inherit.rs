@@ -30,6 +30,70 @@ pub enum AuthSource {
     },
 }
 
+/// Whether `value` is solely a self-reference to `name` (`{{name}}` or
+/// `{{value(name)}}`), which should pass through to the lower layer instead of
+/// shadowing it.
+pub fn is_self_reference(name: &str, value: &str) -> bool {
+    let name = name.trim();
+    let trimmed = value.trim();
+    if name.is_empty() || trimmed.len() <= 4 || !trimmed.starts_with("{{") || !trimmed.ends_with("}}") {
+        return false;
+    }
+    if trimmed[2..].find("}}") != Some(trimmed.len() - 4) {
+        return false;
+    }
+    let inner = &trimmed[2..trimmed.len() - 2];
+    if inner.trim() == name {
+        return true;
+    }
+    crate::template::parse_inner(trimmed, inner).is_some_and(|expr| {
+        expr.chain.as_slice() == ["value"] && expr.params.len() == 1 && expr.params[0].trim() == name
+    })
+}
+
+/// Expands self-references to `name` inside `value` (`{{name}}`, `{{value(name)}}`,
+/// or `{{fn.value(name)}}`) using `lower` from the underlying variable layer.
+pub fn expand_self_reference(name: &str, value: &str, lower: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || !value.contains("{{") {
+        return value.to_string();
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.get(1..).and_then(|tail| tail.find("}}")).map(|at| at + 1) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let inner = &after[..end];
+        let whole = &rest[start..start + 2 + end + 2];
+        if inner.trim() == name {
+            out.push_str(lower);
+        } else if let Some(expr) = crate::template::parse_inner(whole, inner)
+            && expr.chain.last().map(String::as_str) == Some("value")
+            && expr.params.len() == 1
+            && expr.params[0].trim() == name
+        {
+            if expr.chain.len() == 1 {
+                out.push_str(lower);
+            } else if !lower.contains([',', ')', '\n', '\r']) && !lower.contains("{{") && !lower.contains("}}") {
+                out.push_str(&format!(
+                    "{{{{{}({lower})}}}}",
+                    expr.chain[..expr.chain.len() - 1].join(".")
+                ));
+            } else {
+                out.push_str(whole);
+            }
+        } else {
+            out.push_str(whole);
+        }
+        rest = &rest[start + 2 + end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What an API, or a folder, takes from above it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inherited {
@@ -65,19 +129,58 @@ impl Inherited {
     /// path parameters, then a run's `given`, each in place of what came
     /// before of its name.
     pub fn values(&self, own: &[KvParam], given: &[(String, String)]) -> crate::run::Values {
+        self.values_over(&[], own, given)
+    }
+
+    /// Resolves folder, API `own`, and `given` overrides over `base_vars`, passing
+    /// through pure self-references (`{{name}}` / `{{value(name)}}`) and expanding
+    /// composite self-references (`sub-{{name}}`, `{{b64.value(name)}}`) against the
+    /// lower layer before overwriting it.
+    pub fn values_over(
+        &self,
+        base_vars: &[crate::model::Variable],
+        own: &[KvParam],
+        given: &[(String, String)],
+    ) -> crate::run::Values {
         let mut values = crate::run::Values::new();
-        for kv in &self.variables {
-            let name = kv.key.trim();
-            if kv.enabled && !name.is_empty() {
-                crate::run::set(&mut values, name, kv.value.clone());
+        let lookup = |name: &str, values: &crate::run::Values| -> Option<String> {
+            if let Some((_, val)) = values.iter().rfind(|(k, _)| k == name) {
+                return Some(val.clone());
             }
-        }
-        for kv in own {
-            let name = kv.key.trim();
-            if kv.enabled && !name.is_empty() && !kv.value.is_empty() {
-                crate::run::set(&mut values, name, kv.value.clone());
+            for cat in [
+                crate::model::VariableCategory::Custom,
+                crate::model::VariableCategory::Environment,
+            ] {
+                if let Some(var) = base_vars
+                    .iter()
+                    .find(|v| v.enabled && v.category == cat && v.name == name)
+                {
+                    return Some(var.value.clone());
+                }
             }
-        }
+            None
+        };
+        let apply_layer = |values: &mut crate::run::Values, list: &[KvParam], skip_empty: bool| {
+            for kv in list {
+                let name = kv.key.trim();
+                if !kv.enabled || name.is_empty() || (skip_empty && kv.value.is_empty()) {
+                    continue;
+                }
+                if is_self_reference(name, &kv.value) {
+                    continue;
+                }
+                let next = if kv.value.contains("{{")
+                    && let Some(lower) = lookup(name, values)
+                {
+                    expand_self_reference(name, &kv.value, &lower)
+                } else {
+                    kv.value.clone()
+                };
+                crate::run::set(values, name, next);
+            }
+        };
+        apply_layer(&mut values, &self.variables, false);
+        apply_layer(&mut values, own, true);
         for (name, value) in given {
             crate::run::set(&mut values, name, value.clone());
         }
@@ -455,5 +558,95 @@ mod tests {
         );
         assert_eq!(shared_layers_for_folder(&tree, &"profile".into()).len(), 3);
         assert_eq!(shared_layers_for_folder(&tree, &"users".into()).len(), 2);
+    }
+
+    #[test]
+    fn self_reference_helpers_detect_and_expand_safely() {
+        assert!(is_self_reference("realm", "{{realm}}"));
+        assert!(is_self_reference("realm", " {{ realm }} "));
+        assert!(is_self_reference("realm", "{{value(realm)}}"));
+        assert!(is_self_reference("realm", "{{value('realm')}}"));
+        assert!(!is_self_reference("realm", "{{b64.value(realm)}}"));
+        assert!(!is_self_reference("realm", "sub-{{realm}}"));
+        assert!(!is_self_reference("realm", "{{other}}"));
+        assert!(!is_self_reference("", "{{realm}}"));
+
+        assert_eq!(expand_self_reference("realm", "sub-{{realm}}", "prod"), "sub-prod");
+        assert_eq!(
+            expand_self_reference("realm", "{{value('realm')}}-{{other}}", "prod"),
+            "prod-{{other}}"
+        );
+        assert_eq!(
+            expand_self_reference("realm", "{{b64.value(realm)}}", "prod"),
+            "{{b64(prod)}}"
+        );
+        assert_eq!(
+            expand_self_reference("realm", "{{b64.value(realm)}}", "a,b"),
+            "{{b64.value(realm)}}"
+        );
+    }
+
+    #[test]
+    fn values_over_passes_through_pure_self_refs_and_expands_composites() {
+        use crate::model::{Variable, VariableCategory};
+        let env_var = |cat, name: &str, value: &str| Variable {
+            id: crate::VariableId::new(name),
+            collection: crate::CollectionId::new("col"),
+            category: cat,
+            name: name.into(),
+            value: value.into(),
+            enabled: true,
+            environment: None,
+            created_at: crate::Timestamp::default(),
+            updated_at: crate::Timestamp::default(),
+        };
+        let base = vec![
+            env_var(VariableCategory::Environment, "realm", "master"),
+            env_var(VariableCategory::Custom, "prefix", "pre"),
+        ];
+        let mut tree = tree();
+        tree.folders
+            .iter_mut()
+            .find(|f| f.id.as_str() == "users")
+            .expect("users")
+            .settings
+            .variables = vec![
+            kv("realm", "{{realm}}", true),
+            kv("prefix", "{{prefix}}-users", true),
+            kv("chain", "v1", true),
+        ];
+        tree.folders
+            .iter_mut()
+            .find(|f| f.id.as_str() == "profile")
+            .expect("profile")
+            .settings
+            .variables = vec![kv("chain", "{{chain}}-profile", true)];
+
+        let me = inherited(&tree, &"me".into());
+        let mut resolved = me.values_over(
+            &base,
+            &[
+                kv("realm", "{{realm}}", true),
+                kv("prefix", "{{b64.value(prefix)}}", true),
+            ],
+            &[("given_only".into(), "g".into())],
+        );
+        resolved.sort();
+        assert_eq!(
+            resolved,
+            vec![
+                ("chain".into(), "v1-profile".into()),
+                ("given_only".into(), "g".into()),
+                ("prefix".into(), "{{b64(pre-users)}}".into()),
+            ]
+        );
+        // `given` overrides lower values as the highest layer.
+        let mut with_given = me.values_over(
+            &base,
+            &[kv("realm", "{{realm}}", true)],
+            &[("realm".into(), "forced".into())],
+        );
+        with_given.sort();
+        assert!(with_given.contains(&("realm".into(), "forced".into())));
     }
 }
