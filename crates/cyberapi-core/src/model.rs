@@ -359,7 +359,7 @@ impl Example {
     /// [`Self::BODY_LIMIT`].
     pub fn of(response: &crate::response::HttpResponse, name: &str) -> Option<Self> {
         let status = response.status?;
-        if response.body.len() > Self::BODY_LIMIT || response.body_omitted.is_some() {
+        if response.body.len() > Self::BODY_LIMIT || response.body_omitted.is_some() || response.body_file.is_some() {
             return None;
         }
         let body = String::from_utf8(response.body.clone()).ok()?;

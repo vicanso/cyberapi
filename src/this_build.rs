@@ -663,6 +663,37 @@ pub fn save_to_downloads(name: &str, bytes: &[u8]) -> Result<String, String> {
     web::download(name, bytes)
 }
 
+/// Copies a desktop disk-spilled response file directly to Downloads without
+/// loading its contents into RAM.
+#[cfg(not(target_family = "wasm"))]
+pub fn copy_file_to_downloads(source: &std::path::Path, name: &str) -> Result<String, String> {
+    desktop::copy_file_to_downloads(source, name)
+}
+#[cfg(target_family = "wasm")]
+pub fn copy_file_to_downloads(_source: &std::path::Path, _name: &str) -> Result<String, String> {
+    Err("Streaming downloads from disk run in the desktop app only".into())
+}
+
+/// Opens a desktop disk-spilled response file with the system handler.
+#[cfg(not(target_family = "wasm"))]
+pub fn open_spilled_file(path: &std::path::Path, cx: &gpui_kit::App) -> Result<(), String> {
+    desktop::open_spilled_file(path, cx)
+}
+#[cfg(target_family = "wasm")]
+pub fn open_spilled_file(_path: &std::path::Path, _cx: &gpui_kit::App) -> Result<(), String> {
+    Err("Opening local files runs in the desktop app only".into())
+}
+
+/// Reveals a desktop disk-spilled response file in the system file manager.
+#[cfg(not(target_family = "wasm"))]
+pub fn reveal_spilled_file(path: &std::path::Path, cx: &gpui_kit::App) -> Result<(), String> {
+    desktop::reveal_spilled_file(path, cx)
+}
+#[cfg(target_family = "wasm")]
+pub fn reveal_spilled_file(_path: &std::path::Path, _cx: &gpui_kit::App) -> Result<(), String> {
+    Err("Revealing local files runs in the desktop app only".into())
+}
+
 /// Whether Cmd/Ctrl-N and Shift-Cmd/Ctrl-N reach the app (F3.12), so they
 /// may be shown: a page on Windows or Linux has the browser take Ctrl-N
 /// for a window first. A Mac's browser leaves Ctrl-N to the page.
@@ -1090,6 +1121,38 @@ mod desktop {
         save_unique(&dir, name, bytes)
     }
 
+    pub(super) fn copy_file_to_downloads(source: &Path, name: &str) -> Result<String, String> {
+        let dir = downloads_folder()?;
+        copy_unique_file(&dir, source, name)
+    }
+
+    pub(super) fn copy_unique_file(dir: &Path, source: &Path, name: &str) -> Result<String, String> {
+        use std::io::{BufReader, BufWriter, Write as _};
+        let input = std::fs::File::open(source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let mut reader = BufReader::new(input);
+        save_unique_with(dir, name, |out| {
+            let mut writer = BufWriter::new(out);
+            std::io::copy(&mut reader, &mut writer)?;
+            writer.flush()
+        })
+    }
+
+    pub(super) fn open_spilled_file(path: &Path, cx: &gpui_kit::App) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("{}: response file is no longer on disk", path.display()));
+        }
+        cx.open_with_system(path);
+        Ok(())
+    }
+
+    pub(super) fn reveal_spilled_file(path: &Path, cx: &gpui_kit::App) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("{}: response file is no longer on disk", path.display()));
+        }
+        cx.reveal_path(path);
+        Ok(())
+    }
+
     /// A fresh folder of the temporary one for each body, so the viewer
     /// shows the body's own name.
     pub(super) fn view_outside(name: &str, bytes: &[u8], cx: &gpui_kit::App) -> Result<(), String> {
@@ -1120,6 +1183,15 @@ mod desktop {
 
     /// F15.4: `name`, then `stem-1.ext` … `stem-9.ext`; never over a file.
     pub(super) fn save_unique(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+        use std::io::Write as _;
+        save_unique_with(dir, name, |file| file.write_all(bytes))
+    }
+
+    fn save_unique_with(
+        dir: &Path,
+        name: &str,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<String, String> {
         let name = file_name(name);
         let (stem, extension) = match name.rsplit_once('.') {
             Some((stem, extension)) => (stem.to_string(), format!(".{extension}")),
@@ -1137,8 +1209,11 @@ mod desktop {
                 .open(&candidate)
             {
                 Ok(mut file) => {
-                    use std::io::Write as _;
-                    file.write_all(bytes).map_err(|error| error.to_string())?;
+                    if let Err(error) = write(&mut file) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&candidate);
+                        return Err(error.to_string());
+                    }
                     return Ok(candidate.display().to_string());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1411,6 +1486,11 @@ mod tests {
             first.ends_with("a_b.json") && second.ends_with("a_b-1.json"),
             "{first} {second}"
         );
+        let streamed_src = dir.path().join("source.bin");
+        std::fs::write(&streamed_src, b"streamed-payload").expect("write source");
+        let copied = desktop::copy_unique_file(dir.path(), &streamed_src, "a/b.json").expect("copied");
+        assert!(copied.ends_with("a_b-2.json"), "{copied}");
+        assert_eq!(std::fs::read(&copied).expect("read copied"), b"streamed-payload");
         // A relative name is in the folder it names, where the machine has
         // one: a Linux without XDG user directories (CI's) has none.
         let relative = desktop::resolve("x.json", Some(BaseDir::Download));

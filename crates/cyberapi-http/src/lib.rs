@@ -44,6 +44,8 @@ mod proxy;
 #[cfg(not(target_family = "wasm"))]
 mod socket;
 #[cfg(not(target_family = "wasm"))]
+mod spill;
+#[cfg(not(target_family = "wasm"))]
 mod system_proxy;
 
 pub use cyberapi_core::response::Exchange;
@@ -58,6 +60,8 @@ pub use native::NativeEngine;
 #[cfg(not(target_family = "wasm"))]
 pub use oauth_callback::{CallbackKind, CallbackListener, CallbackOutcome};
 pub use policy::TargetPolicy;
+#[cfg(not(target_family = "wasm"))]
+pub use spill::clean_stale_spills;
 
 use cyberapi_core::response::HttpStats;
 use futures::FutureExt as _;

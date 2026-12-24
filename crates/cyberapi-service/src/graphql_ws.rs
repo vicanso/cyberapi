@@ -28,9 +28,9 @@ pub enum Started {
     /// The rendered address is `http` or `https`: send the request.
     Http,
     /// Open. [`drive`] speaks it and keeps it once it ends.
-    Open(Subscription),
+    Open(Box<Subscription>),
     /// It did not open, or the server rejected it: kept in the history.
-    Kept(HttpResponse),
+    Kept(Box<HttpResponse>),
 }
 
 /// An open subscription, past `connection_ack`, with `subscribe` sent.
@@ -124,7 +124,7 @@ pub async fn subscribe(
         ..Default::default()
     };
     if let Some(why) = no_token {
-        return Ok(Started::Kept(kept(&sender, failed(why)).await));
+        return Ok(Started::Kept(Box::new(kept(&sender, failed(why)).await)));
     }
     let opened = sender.engine.open_socket(prepared.clone()).await;
     let cookies_of = |headers: &[(String, String)]| Exchange {
@@ -160,9 +160,9 @@ pub async fn subscribe(
                 sent: Some(sent),
                 ..Default::default()
             };
-            return Ok(Started::Kept(kept(&sender, response).await));
+            return Ok(Started::Kept(Box::new(kept(&sender, response).await)));
         }
-        Err(error) => return Ok(Started::Kept(kept(&sender, failed(error.to_string())).await)),
+        Err(error) => return Ok(Started::Kept(Box::new(kept(&sender, failed(error.to_string())).await))),
     };
     let head = Head {
         collection: collection.clone(),
@@ -179,27 +179,27 @@ pub async fn subscribe(
         .unbounded_send(SocketOut::Send(Frame::Text(graphql_ws::connection_init(authorization))))
         .is_err()
     {
-        return Ok(Started::Kept(
+        return Ok(Started::Kept(Box::new(
             kept(&sender, failed("the connection closed".into())).await,
-        ));
+        )));
     }
     let mut early = VecDeque::new();
     loop {
         let Some((came, at)) = incoming.next().await else {
-            return Ok(Started::Kept(
+            return Ok(Started::Kept(Box::new(
                 kept(
                     &sender,
                     failed("the server closed the connection before connection_ack".into()),
                 )
                 .await,
-            ));
+            )));
         };
         let SocketIn::Message(frame) = came else {
             let why = match &came {
                 SocketIn::Failed(message) => message.clone(),
                 _ => "the server closed the connection before connection_ack".into(),
             };
-            return Ok(Started::Kept(kept(&sender, failed(why)).await));
+            return Ok(Started::Kept(Box::new(kept(&sender, failed(why)).await)));
         };
         let Frame::Text(text) = frame else {
             early.push_back((SocketIn::Message(frame), at));
@@ -217,7 +217,7 @@ pub async fn subscribe(
                 } else {
                     why
                 };
-                return Ok(Started::Kept(kept(&sender, failed(why)).await));
+                return Ok(Started::Kept(Box::new(kept(&sender, failed(why)).await)));
             }
             Message::Pong => {}
             _ => early.push_back((SocketIn::Message(Frame::Text(text)), at)),
@@ -227,18 +227,18 @@ pub async fn subscribe(
         .unbounded_send(SocketOut::Send(Frame::Text(graphql_ws::subscribe(&payload))))
         .is_err()
     {
-        return Ok(Started::Kept(
+        return Ok(Started::Kept(Box::new(
             kept(&sender, failed("the connection closed".into())).await,
-        ));
+        )));
     }
-    Ok(Started::Open(Subscription {
+    Ok(Started::Open(Box::new(Subscription {
         status,
         headers,
         outgoing,
         incoming,
         early,
         head,
-    }))
+    })))
 }
 
 /// Speaks the subscription until it ends: answers a ping, tells `events`
@@ -619,7 +619,7 @@ mod tests {
 
             let (events_tx, mut events) = mpsc::unbounded();
             let (stop_tx, stop_rx) = oneshot::channel();
-            let driving = drive(sender, subscription, events_tx, stop_rx);
+            let driving = drive(sender, *subscription, events_tx, stop_rx);
             let feeding = async {
                 told.unbounded_send((
                     SocketIn::Message(Frame::Text("{\"type\":\"ping\",\"payload\":{\"n\":1}}".into())),
@@ -696,7 +696,7 @@ mod tests {
             };
             let (events_tx, mut events) = mpsc::unbounded();
             let (_stop_tx, stop_rx) = oneshot::channel();
-            let driving = drive_within(sender, subscription, events_tx, stop_rx, 40);
+            let driving = drive_within(sender, *subscription, events_tx, stop_rx, 40);
             let feeding = async {
                 told.unbounded_send((next(1), 5)).expect("next");
                 told.unbounded_send((next(2), 6)).expect("next");

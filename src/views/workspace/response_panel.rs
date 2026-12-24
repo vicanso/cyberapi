@@ -479,10 +479,11 @@ impl ResponsePanel {
         self.response_view(cx) == JsonView::Tree
     }
 
-    fn shown_json(&self, cx: &App) -> bool {
+    pub(super) fn shown_json(&self, cx: &App) -> bool {
         self.api.read(cx).shown_response().is_some_and(|response| {
             response.error.is_none()
                 && response.body_omitted.is_none()
+                && response.body_file.is_none()
                 && !response.body.is_empty()
                 && response.body_kind() == BodyKind::Json
         })
@@ -1188,12 +1189,14 @@ impl ResponsePanel {
         let copies = shown == ResponseTab::Body
             && response.error.is_none()
             && response.body_omitted.is_none()
+            && response.body_file.is_none()
             && !response.body.is_empty()
             && matches!(response.body_kind(), BodyKind::Json | BodyKind::Text);
         // F7.4: a picture, or its bytes; and the file, opened or kept.
         let pictured = shown == ResponseTab::Body
             && response.error.is_none()
             && response.body_omitted.is_none()
+            && response.body_file.is_none()
             && self.image.is_some();
         TabBar::new("response-tabs")
             .underline()
@@ -1588,6 +1591,9 @@ impl ResponsePanel {
                 cx,
             );
         }
+        if response.body_file.is_some() {
+            return super::spilled_body::render_spilled_body(response, body_size(response), &self.api, cx);
+        }
         // 204, a HEAD: nothing to show, said rather than an empty editor.
         if response.body.is_empty() {
             return note(t!("response.no_body").to_string(), Vec::new(), cx);
@@ -1709,7 +1715,7 @@ impl ResponsePanel {
 
     /// The editor currently shown that [`Self::search`] can search, when
     /// there is one.
-    fn searchable_editor(&self, cx: &App) -> Option<Entity<EditorState>> {
+    pub(super) fn searchable_editor(&self, cx: &App) -> Option<Entity<EditorState>> {
         let api = self.api.read(cx);
         if api.sending_since().is_some() || api.live().is_some() {
             return None;
@@ -1718,7 +1724,11 @@ impl ResponsePanel {
         match self.tab_for(response) {
             ResponseTab::Wire => Some(self.wire.clone()),
             ResponseTab::Body => {
-                if response.error.is_some() || response.body_omitted.is_some() || response.body.is_empty() {
+                if response.error.is_some()
+                    || response.body_omitted.is_some()
+                    || response.body_file.is_some()
+                    || response.body.is_empty()
+                {
                     return None;
                 }
                 if shows_events(response) && self.stream_raw.as_ref() != Some(&response.id) {
@@ -2668,6 +2678,9 @@ fn image_format(kind: ImageType) -> Option<ImageFormat> {
 /// the view wants them (#51), an SVG's text, any other body's bytes.
 /// `limit` is how much text to show. Hex keeps its own `HEX_LIMIT`.
 fn editor_text(response: &HttpResponse, pretty: bool, limit: usize) -> (&'static str, String, Option<usize>, bool) {
+    if response.body_file.is_some() {
+        return ("text", String::new(), None, false);
+    }
     // A body that would make the editor crawl shows its start (#17), and
     // only that start is read (PERF-3).
     let (text, clipped) = match response.body_kind() {
@@ -2748,7 +2761,7 @@ fn grpc_color(status: &GrpcStatus, cx: &App) -> Hsla {
 
 fn body_size(response: &HttpResponse) -> String {
     match response.compression() {
-        Some(_) => format_size(response.body_omitted.unwrap_or(response.body.len() as u64)),
+        Some(_) => format_size(response.decoded_len()),
         None => format_size(response.size()),
     }
 }
@@ -2836,7 +2849,11 @@ fn assertion_pill(passed: usize, total: usize, label: String, compact: bool, col
 
 /// Whether a response's body shows as events: a stream's, whole.
 fn shows_events(response: &HttpResponse) -> bool {
-    response.error.is_none() && response.body_omitted.is_none() && response.notice.is_none() && response.is_stream()
+    response.error.is_none()
+        && response.body_omitted.is_none()
+        && response.body_file.is_none()
+        && response.notice.is_none()
+        && response.is_stream()
 }
 
 fn note(text: String, buttons: Vec<Button>, cx: &mut Context<ResponsePanel>) -> AnyElement {

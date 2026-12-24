@@ -1469,7 +1469,7 @@ impl ApiState {
                 let _ = this.update(cx, |this, cx| this.answered(result, cx));
             }
             Ok(graphql_ws::Started::Kept(response)) => {
-                let _ = this.update(cx, |this, cx| this.answered(Ok(response), cx));
+                let _ = this.update(cx, |this, cx| this.answered(Ok(*response), cx));
             }
             Err(failure) => {
                 let _ = this.update(cx, |this, cx| this.answered(Err(failure), cx));
@@ -1519,7 +1519,7 @@ impl ApiState {
                     return;
                 }
                 let response = cx
-                    .background_spawn(graphql_ws::drive(sender, subscription, events_tx, stop_rx))
+                    .background_spawn(graphql_ws::drive(sender, *subscription, events_tx, stop_rx))
                     .await;
                 let _ = this.update(cx, |this, cx| this.answered(Ok(response), cx));
             }
@@ -1724,9 +1724,9 @@ impl ApiState {
         );
         let task = cx.spawn(async move |this, cx| {
             let opened = match cx.background_spawn(call).await {
-                Ok(grpc_stream::Connected::Open(opened)) => opened,
+                Ok(grpc_stream::Connected::Open(opened)) => *opened,
                 Ok(grpc_stream::Connected::Kept(response)) => {
-                    let _ = this.update(cx, |this, cx| this.answered(Ok(response), cx));
+                    let _ = this.update(cx, |this, cx| this.answered(Ok(*response), cx));
                     return;
                 }
                 Err(failure) => {
@@ -1983,8 +1983,11 @@ impl ApiState {
                 self.pre_script_failure = None;
                 self.hidden_logs_for = None;
                 let response = outcome.response;
-                if response.error.is_none() && !response.body.is_empty() && response.attachment_name().is_some() {
-                    self.save(response.file_name(), response.body.clone(), cx);
+                if response.error.is_none()
+                    && (!response.body.is_empty() || response.body_file.is_some())
+                    && response.attachment_name().is_some()
+                {
+                    self.save_response_body(&response, cx);
                 }
                 let api = self.api.clone();
                 self.store_response(response);
@@ -2015,7 +2018,7 @@ impl ApiState {
             if before.kept() {
                 self.partial.insert(before.id.clone());
                 *before = Arc::new(HttpResponse::clone(before).summary());
-            } else if before.body.len() > HISTORY_BODY_LIMIT {
+            } else if before.body.len() > HISTORY_BODY_LIMIT || before.body_file.is_some() {
                 *before = Arc::new(before.for_history());
             }
         }
@@ -2033,8 +2036,11 @@ impl ApiState {
                 self.hidden_logs_for = None;
                 // F7.5: an answer that names its file is saved as it
                 // arrives — never when chosen from the history.
-                if response.error.is_none() && !response.body.is_empty() && response.attachment_name().is_some() {
-                    self.save(response.file_name(), response.body.clone(), cx);
+                if response.error.is_none()
+                    && (!response.body.is_empty() || response.body_file.is_some())
+                    && response.attachment_name().is_some()
+                {
+                    self.save_response_body(&response, cx);
                 }
                 let api = self.api.clone();
                 let extracted = if self.request.extractions.is_empty() {
@@ -2062,10 +2068,20 @@ impl ApiState {
 
     /// The shown response's body, whole, in the downloads folder.
     pub fn save_body(&mut self, cx: &mut Context<Self>) {
-        if let Some(response) = self.shown_response() {
-            let (name, body) = (response.file_name(), response.body.clone());
-            self.save(name, body, cx);
+        if let Some(response) = self.shown_response().cloned() {
+            self.save_response_body(&response, cx);
         }
+    }
+
+    fn save_response_body(&self, response: &HttpResponse, cx: &mut Context<Self>) {
+        let name = response.file_name();
+        let saving = if let Some(source) = response.body_file.clone() {
+            cx.background_spawn(async move { this_build::copy_file_to_downloads(&source, &name) })
+        } else {
+            let body = response.body.clone();
+            cx.background_spawn(async move { this_build::save_to_downloads(&name, &body) })
+        };
+        self.emit_save(saving, cx);
     }
 
     /// F7.4: the shown body opened outside the app.
@@ -2073,15 +2089,27 @@ impl ApiState {
         let Some(response) = self.shown_response() else {
             return;
         };
-        if let Err(message) =
+        let outcome = if let Some(path) = response.body_file.as_deref() {
+            this_build::open_spilled_file(path, cx)
+        } else {
             this_build::view_outside(&response.file_name(), &response.media_type(), &response.body, cx)
-        {
+        };
+        if let Err(message) = outcome {
             cx.emit(ApiEvent::NotSaved(message));
         }
     }
 
-    fn save(&self, name: String, body: Vec<u8>, cx: &mut Context<Self>) {
-        let saving = cx.background_spawn(async move { this_build::save_to_downloads(&name, &body) });
+    /// Reveals a streamed-to-disk response body file in the system file manager.
+    pub fn reveal_body(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.shown_response().and_then(|response| response.body_file.as_deref()) else {
+            return;
+        };
+        if let Err(message) = this_build::reveal_spilled_file(path, cx) {
+            cx.emit(ApiEvent::NotSaved(message));
+        }
+    }
+
+    fn emit_save(&self, saving: gpui_kit::Task<Result<String, String>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let event = match saving.await {
                 Ok(path) => ApiEvent::Saved(path),

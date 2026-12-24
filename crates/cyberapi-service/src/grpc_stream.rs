@@ -22,9 +22,9 @@ use std::time::Duration;
 /// What connecting came to.
 pub enum Connected {
     /// Open: send on it, hear from it, and [`keep`] it once it ends.
-    Open(OpenedCall),
+    Open(Box<OpenedCall>),
     /// It did not open. Kept in the history.
-    Kept(HttpResponse),
+    Kept(Box<HttpResponse>),
 }
 
 /// An open call.
@@ -99,14 +99,14 @@ pub async fn connect(
         ..Default::default()
     };
     if let Some(why) = no_token {
-        return Ok(Connected::Kept(kept(&sender, failed(why)).await));
+        return Ok(Connected::Kept(Box::new(kept(&sender, failed(why)).await)));
     }
     match sender.engine.open_call(prepared).await {
         Ok(LiveCall {
             stats,
             outgoing,
             incoming,
-        }) => Ok(Connected::Open(OpenedCall {
+        }) => Ok(Connected::Open(Box::new(OpenedCall {
             outgoing,
             incoming,
             reader: grpc.streaming_reader(),
@@ -120,8 +120,10 @@ pub async fn connect(
                 stats,
                 sent,
             },
-        })),
-        Err(error) => Ok(Connected::Kept(kept(&sender, failed(error.to_string())).await)),
+        }))),
+        Err(error) => Ok(Connected::Kept(Box::new(
+            kept(&sender, failed(error.to_string())).await,
+        ))),
     }
 }
 

@@ -109,6 +109,13 @@ pub struct Exchange {
     /// and how it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<StreamInfo>,
+    /// Desktop only: temporary file holding a body streamed to disk (> 64 MiB).
+    /// Skipped in serialization so host paths never cross the wire or DB.
+    #[serde(skip)]
+    pub body_file: Option<std::path::PathBuf>,
+    /// Desktop only: byte size of the decoded body in [`Self::body_file`].
+    #[serde(skip)]
+    pub body_file_size: Option<u64>,
 }
 
 /// How an event stream's body came.
@@ -185,6 +192,13 @@ pub struct HttpResponse {
     /// A5: `pm.test` / post-script outcomes captured during this send.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub script_tests: Vec<crate::script::ScriptTestResult>,
+    /// Desktop only: temporary file holding a body streamed to disk (> 64 MiB).
+    /// Skipped in serialization so host paths never cross the wire or DB.
+    #[serde(skip)]
+    pub body_file: Option<std::path::PathBuf>,
+    /// Desktop only: byte size of the decoded body in [`Self::body_file`].
+    #[serde(skip)]
+    pub body_file_size: Option<u64>,
 }
 
 /// The most of a sent body the history keeps (#58).
@@ -378,6 +392,9 @@ impl HttpResponse {
         }
         let declared = self.content_type();
         if declared.trim().is_empty() {
+            if self.body_file.is_some() {
+                return BodyKind::Binary;
+            }
             return sniffed_kind(&self.body);
         }
         match body_kind(&declared) {
@@ -533,6 +550,8 @@ impl HttpResponse {
         out += "<\n";
         if let Some(size) = self.body_omitted {
             out += &format!("[{} not kept in the history]\n", format_size(size));
+        } else if self.body_file.is_some() {
+            out += &format!("[{} streamed to disk]\n", format_size(self.decoded_len()));
         } else if matches!(self.body_kind(), BodyKind::Json | BodyKind::Text) {
             let (body, cut) = crate::format::text_prefix(&self.body, limit.saturating_sub(out.len()));
             out += &body;
@@ -554,6 +573,14 @@ impl HttpResponse {
         serde_json::from_slice(&self.body).ok()
     }
 
+    /// Decompressed byte length of the response body, accounting for history
+    /// omissions and desktop disk-spilled bodies.
+    pub fn decoded_len(&self) -> u64 {
+        self.body_omitted
+            .or(self.body_file_size)
+            .unwrap_or(self.body.len() as u64)
+    }
+
     /// F7.2: `content-length` when the server sent one, the body otherwise.
     /// A gRPC reply's is what came, not the JSON it was read as.
     pub fn size(&self) -> u64 {
@@ -563,7 +590,7 @@ impl HttpResponse {
         self.header_values("content-length")
             .next()
             .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(self.body_omitted.unwrap_or(self.body.len() as u64))
+            .unwrap_or_else(|| self.decoded_len())
     }
 
     /// F7.2: for a body that came compressed, its size on the wire and that
@@ -573,7 +600,7 @@ impl HttpResponse {
         if self.request.method == HttpMethod::Grpc {
             return None;
         }
-        let decoded = self.body_omitted.unwrap_or(self.body.len() as u64);
+        let decoded = self.decoded_len();
         (self.body_size > 0 && self.body_size < decoded)
             .then(|| (self.body_size, (self.body_size * 100).div_ceil(decoded)))
     }
@@ -619,12 +646,16 @@ impl HttpResponse {
     /// D4: this entry as a list of them shows it: its body, what it sent
     /// and the times its stream came at left out, its size kept.
     pub fn summary(self) -> HttpResponse {
+        let omitted = self
+            .body_omitted
+            .or(self.body_file_size)
+            .or((!self.body.is_empty()).then_some(self.body.len() as u64));
         HttpResponse {
             // Its size told as a body the history left out tells it.
-            body_omitted: self
-                .body_omitted
-                .or((!self.body.is_empty()).then_some(self.body.len() as u64)),
+            body_omitted: omitted,
             body: Vec::new(),
+            body_file: None,
+            body_file_size: None,
             sent: None,
             stream: None,
             script_logs: Vec::new(),
@@ -635,6 +666,10 @@ impl HttpResponse {
 
     /// Zero-body-clone summary builder for memory stores and tab parking.
     pub fn summary_ref(&self) -> HttpResponse {
+        let omitted = self
+            .body_omitted
+            .or(self.body_file_size)
+            .or((!self.body.is_empty()).then_some(self.body.len() as u64));
         HttpResponse {
             id: self.id.clone(),
             api: self.api.clone(),
@@ -649,9 +684,9 @@ impl HttpResponse {
             latency: self.latency,
             stats: self.stats.clone(),
             created_at: self.created_at,
-            body_omitted: self
-                .body_omitted
-                .or((!self.body.is_empty()).then_some(self.body.len() as u64)),
+            body_omitted: omitted,
+            body_file: None,
+            body_file_size: None,
             truncated: self.truncated,
             notice: self.notice.clone(),
             stream: None,
@@ -667,9 +702,10 @@ impl HttpResponse {
     }
 
     pub fn for_history(&self) -> HttpResponse {
-        if self.body.len() <= HISTORY_BODY_LIMIT {
+        if self.body.len() <= HISTORY_BODY_LIMIT && self.body_file.is_none() {
             return self.clone();
         }
+        let omitted = self.body_file_size.unwrap_or(self.body.len() as u64);
         HttpResponse {
             id: self.id.clone(),
             api: self.api.clone(),
@@ -684,7 +720,9 @@ impl HttpResponse {
             latency: self.latency,
             stats: self.stats.clone(),
             created_at: self.created_at,
-            body_omitted: Some(self.body.len() as u64),
+            body_omitted: Some(omitted),
+            body_file: None,
+            body_file_size: None,
             truncated: self.truncated,
             notice: self.notice.clone(),
             stream: self.stream.clone(),
@@ -1373,5 +1411,42 @@ mod tests {
         let json = serde_json::to_string(&resp).expect("json");
         assert!(json.contains("\"latency\":1500"), "{json}");
         assert_eq!(serde_json::from_str::<HttpResponse>(&json).expect("read"), resp);
+    }
+
+    #[test]
+    fn spilled_body_file_never_serializes_and_history_preserves_size() {
+        let total = 80 * 1024 * 1024;
+        let spilled = HttpResponse {
+            id: "r-spill".into(),
+            body_size: 20 * 1024 * 1024,
+            body_file: Some(std::path::PathBuf::from("/tmp/secret-host-path/resp.bin")),
+            body_file_size: Some(total),
+            ..response(&[("content-type", "application/json")], b"")
+        };
+        let json = serde_json::to_string(&spilled).expect("serialize");
+        assert!(!json.contains("secret-host-path"), "{json}");
+        assert!(!json.contains("bodyFile"), "{json}");
+
+        let roundtrip: HttpResponse = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(roundtrip.body_file, None);
+        assert_eq!(roundtrip.body_file_size, None);
+
+        assert_eq!(spilled.size(), total);
+        assert_eq!(spilled.compression(), Some((20 * 1024 * 1024, 25)));
+        assert_eq!(spilled.file_name(), "response.json");
+
+        let history = spilled.for_history();
+        assert_eq!(history.body_file, None);
+        assert_eq!(history.body_file_size, None);
+        assert!(history.body.is_empty());
+        assert_eq!(history.body_omitted, Some(total));
+
+        let sum_ref = spilled.summary_ref();
+        assert_eq!(sum_ref.body_file, None);
+        assert_eq!(sum_ref.body_omitted, Some(total));
+
+        let sum = spilled.summary();
+        assert_eq!(sum.body_file, None);
+        assert_eq!(sum.body_omitted, Some(total));
     }
 }

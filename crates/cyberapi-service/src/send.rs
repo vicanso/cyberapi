@@ -487,7 +487,9 @@ fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpRes
         Ok(exchange) => {
             let mut headers = exchange.headers;
             headers.extend(exchange.trailers);
+            let spilled = exchange.body_file.is_some();
             let (body, notice, stream) = match grpc {
+                Some(_) if spilled => (Vec::new(), run.digest_notice, exchange.stream),
                 Some(call) if call.server_streams() => {
                     match call.stream_reply(&exchange.body, exchange.stream.as_ref()) {
                         Ok((body, stream)) => (body, None, stream),
@@ -516,6 +518,8 @@ fn build_http_response(args: BuildResponseArgs<'_>, run: ExchangeRun) -> HttpRes
                 truncated: exchange.truncated,
                 stream,
                 sent: Some(sent_request),
+                body_file: exchange.body_file,
+                body_file_size: exchange.body_file_size,
                 ..Default::default()
             }
         }
@@ -2977,6 +2981,40 @@ mod tests {
         assert_eq!(history[0].id, response.id);
         assert!(history[0].body.is_empty());
         assert_eq!(history[0].body_omitted, Some(big.len() as u64));
+    }
+
+    #[test]
+    fn spilled_body_is_preserved_for_caller_and_omitted_for_history() {
+        let spill_path = std::path::PathBuf::from("/tmp/spilled-test.bin");
+        let setup = setup(Ok(Exchange {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Vec::new(),
+            body_size: 20 * 1024 * 1024,
+            body_file: Some(spill_path.clone()),
+            body_file_size: Some(80 * 1024 * 1024),
+            ..Default::default()
+        }));
+        let api = new_api(&setup, "export");
+        let response = pollster::block_on(send(
+            setup.sender.clone(),
+            setup.collection.clone(),
+            api.clone(),
+            HttpRequest {
+                uri: "http://big.test".into(),
+                ..Default::default()
+            },
+            Answers::default(),
+        ))
+        .expect("an answer");
+        assert_eq!(response.body_file.as_ref(), Some(&spill_path));
+        assert_eq!(response.body_file_size, Some(80 * 1024 * 1024));
+        assert!(response.body.is_empty());
+
+        let history = pollster::block_on(setup.storage.history().list(setup.collection.clone(), api)).expect("list");
+        assert_eq!(history[0].id, response.id);
+        assert!(history[0].body_file.is_none());
+        assert_eq!(history[0].body_omitted, Some(80 * 1024 * 1024));
     }
 
     #[test]

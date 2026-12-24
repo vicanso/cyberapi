@@ -41,6 +41,7 @@ mod scripts_editor;
 mod settings_dialogs;
 mod shared_script_editor;
 mod source_dialog;
+mod spilled_body;
 mod tabs;
 mod transfer_dialog;
 mod tree_panel;

@@ -95,6 +95,8 @@ pub(crate) fn from_json(doc: &str) -> Result<HttpResponse, serde_json::Error> {
         stats: mirror.stats,
         created_at: mirror.created_at,
         body_omitted,
+        body_file: None,
+        body_file_size: None,
         truncated: mirror.truncated,
         notice: mirror.notice,
         stream: None,

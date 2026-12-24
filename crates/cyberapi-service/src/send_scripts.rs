@@ -386,14 +386,19 @@ pub(crate) struct PostPhaseArgs<'a> {
 pub(crate) async fn run_post_phase(args: PostPhaseArgs<'_>) -> ScriptPhaseOutput {
     let cookies = cookies_for_url(args.sender, args.sent_url).await;
     let status = args.response.status.unwrap_or_default();
+    let omitted = args.response.body_file.is_some() || args.response.body_omitted.is_some();
     let view = ScriptResponseView {
         status,
         status_text: status_text(status).to_string(),
         latency_ms: u64::try_from(args.response.latency.as_millis()).unwrap_or(u64::MAX),
         body_size: args.response.body_size,
         headers: args.response.headers.clone(),
-        body: args.response.body.clone(),
-        body_omitted_for_script: false,
+        body: if omitted {
+            Vec::new()
+        } else {
+            args.response.body.clone()
+        },
+        body_omitted_for_script: omitted,
     };
     let input = ScriptPhaseInput {
         phase: ScriptPhase::PostResponse,

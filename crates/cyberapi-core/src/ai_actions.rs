@@ -263,6 +263,13 @@ fn format_response_body_for_ai(response: &HttpResponse, secrets: &SecretValues) 
             Some(omitted as usize),
         );
     }
+    if response.body_file.is_some() {
+        let size = response.decoded_len();
+        return (
+            format!("[response body streamed to disk; original size {size} bytes]"),
+            Some(size as usize),
+        );
+    }
     if response.body.is_empty() {
         return ("(empty body)".to_string(), None);
     }

@@ -182,12 +182,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     // The reader's proxy, or the environment's (#60); the reader's client
-    // certificates and authorities (C5).
-    let engine: Arc<dyn HttpEngine> = Arc::new(
-        cyberapi_http::NativeEngine::new(runtime.handle().clone(), cyberapi_http::TargetPolicy::Anywhere)
-            .with_proxies()
-            .with_certificates(),
-    );
+    // certificates and authorities (C5); desktop oversized response spill dir.
+    let mut engine = cyberapi_http::NativeEngine::new(runtime.handle().clone(), cyberapi_http::TargetPolicy::Anywhere)
+        .with_proxies()
+        .with_certificates();
+    if let Some(dir) = paths::spills_dir() {
+        cyberapi_http::clean_stale_spills(&dir);
+        engine = engine.with_spill_dir(dir);
+    }
+    let engine: Arc<dyn HttpEngine> = Arc::new(engine);
     // A diagnosis switch: the app without AccessKit. On a Mac with a Touch
     // Bar, closing a second window crashed: AccessKit's adapter, dropped with
     // the window, sets its view's class back, under the Touch Bar's KVO

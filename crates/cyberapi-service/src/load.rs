@@ -409,6 +409,7 @@ mod tests {
                     stats: HttpStats::default(),
                     trailers: Vec::new(),
                     stream: None,
+                    ..Default::default()
                 })
             })
         }
@@ -505,6 +506,7 @@ mod tests {
                         stats: HttpStats::default(),
                         trailers: Vec::new(),
                         stream: None,
+                        ..Default::default()
                     })
                 })
             }

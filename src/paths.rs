@@ -43,6 +43,17 @@ pub fn logs_dir() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("logs"))
 }
 
+#[cfg(not(debug_assertions))]
+const SPILLS_DIR: &str = "spills";
+
+#[cfg(debug_assertions)]
+const SPILLS_DIR: &str = "spills-dev";
+
+/// Temporary directory where oversized desktop HTTP response bodies stream to disk.
+pub fn spills_dir() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join(SPILLS_DIR))
+}
+
 /// This app's data directory: the platform's data directory plus `CyberAPI`
 /// (`cyberapi` on Linux, where directories are lower case). Never the Tauri
 /// app's `com.bigtree.cyberapi`, which a case-insensitive file system would

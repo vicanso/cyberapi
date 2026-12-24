@@ -152,7 +152,10 @@ impl CompareView {
         self.failed = None;
         let work = cx.background_spawn(async move {
             let (older, newer) = (older.await?, newer.await?);
-            let omitted = older.body_omitted.is_some() || newer.body_omitted.is_some();
+            let omitted = older.body_omitted.is_some()
+                || newer.body_omitted.is_some()
+                || older.body_file.is_some()
+                || newer.body_file.is_some();
             Ok::<_, cyberapi_store::StoreError>((
                 omitted,
                 diff::compare(&diff::body_text(&older), &diff::body_text(&newer)),

@@ -98,7 +98,7 @@ An event stream (`text/event-stream`) shows as it arrives: time, type, id and da
 - A history per API, 5 to 100 entries (10 by default), set under Data. Each entry shows the method and path. Picking one puts that request back in the editor. Compare two responses line by line; JSON is indented first, and unchanged parts fold.
 - **Console** in the response panel shows secret-masked `console.log`/`info`/`warn`/`error`/`debug` output from pre-request and post-response scripts with source layer tags and level filtering; pre-request script failures abort sending cleanly and display an inline error card with line/column details and pre-failure console logs.
 - **Recent responses** on the project lists the newest 50 across its APIs. Pick one to open that API there. **Global history…** (from the home page toolbar, project menu, or ⌘/Ctrl-K) merges recent responses across all visible projects with instant keyword, project, method, status group (`2xx`/`3xx`/`4xx`/`5xx`/`Error`), and latency filters, and jumps straight to that API and response.
-- A large body stays quick. The panel shows the first 1–2 MiB of a text body and of the wire view, 1 by default, set under Data (*0.3.1*). A line too long to wrap scrolls sideways.
+- A large body stays quick. The panel shows the first 1–2 MiB of a text body and of the wire view, 1 by default, set under Data (*0.3.1*). A line too long to wrap scrolls sideways. On the desktop, HTTP responses over 64 MB stream directly to a temporary file on disk instead of truncating in memory, with **Save**, **Open**, and **Reveal in folder** actions.
 
 ## Docs, checks and runs
 

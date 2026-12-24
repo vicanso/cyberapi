@@ -399,6 +399,7 @@ mod macos {
                 Reading {
                     limit: PAC_MAX_BYTES,
                     watch: None,
+                    spill: None,
                 },
             ))
             .await

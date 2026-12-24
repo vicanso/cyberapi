@@ -691,7 +691,7 @@ pub async fn get_variables(storage: &Storage, arguments: &Json) -> Result<Json, 
 /// A response as a tool shows it: secrets masked, the body cut, a body that
 /// is not text described rather than shown.
 pub fn response_json(response: &HttpResponse) -> Json {
-    let body = match response.body_omitted {
+    let body = match response.body_omitted.or(response.body_file_size) {
         Some(size) => format!("[not kept in the history: {size} bytes]"),
         None => match response.body_kind() {
             BodyKind::Json | BodyKind::Text => {

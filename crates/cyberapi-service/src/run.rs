@@ -250,6 +250,7 @@ mod tests {
                     stats: HttpStats::default(),
                     trailers: Vec::new(),
                     stream: None,
+                    ..Default::default()
                 })
             })
         }

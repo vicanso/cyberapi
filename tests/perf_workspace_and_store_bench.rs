@@ -378,6 +378,7 @@ impl HttpEngine for MockRunnerEngine {
                 truncated: false,
                 trailers: Vec::new(),
                 stream: None,
+                ..Default::default()
             })
         })
     }
@@ -538,6 +539,7 @@ impl HttpEngine for BigJsonMockEngine {
                 truncated: false,
                 trailers: Vec::new(),
                 stream: None,
+                ..Default::default()
             })
         })
     }

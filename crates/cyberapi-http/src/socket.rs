@@ -88,6 +88,7 @@ pub(crate) async fn open(
             truncated,
             trailers,
             stream: None,
+            ..Default::default()
         }));
     }
     let accepted = headers

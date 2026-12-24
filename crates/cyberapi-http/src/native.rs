@@ -31,6 +31,7 @@
 //! authorities it lists besides the system's (C5, `client_tls`). The
 //! bridge's reads no such files: they would be its own machine's.
 
+use crate::spill::{DESKTOP_SPILL_MAX, RawBody, SpillConfig, decompress_or_spill, read_body_or_spill};
 use crate::{
     CallFuture, Exchange, HttpEngine, OpenFuture, PreparedRequest, Progress, SendError, SendFuture, TargetPolicy, Watch,
 };
@@ -47,8 +48,8 @@ use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signat
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::any::Any;
-use std::io::Read;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
@@ -66,6 +67,8 @@ pub struct NativeEngine {
     runtime: Handle,
     policy: TargetPolicy,
     body_limit: usize,
+    spill_dir: Option<PathBuf>,
+    spill_max: u64,
     proxies: bool,
     certificates: bool,
 }
@@ -76,6 +79,8 @@ impl NativeEngine {
             runtime,
             policy,
             body_limit: RESPONSE_LIMIT,
+            spill_dir: None,
+            spill_max: DESKTOP_SPILL_MAX,
             proxies: false,
             certificates: false,
         }
@@ -92,6 +97,19 @@ impl NativeEngine {
     /// engine, not the bridge's.
     pub fn with_certificates(mut self) -> Self {
         self.certificates = true;
+        self
+    }
+
+    /// Streams bodies exceeding [`Self::body_limit`] cleanly to temporary files
+    /// in `dir` instead of truncating in RAM (desktop only).
+    pub fn with_spill_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.spill_dir = Some(dir.into());
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_spill_max(mut self, max_bytes: u64) -> Self {
+        self.spill_max = max_bytes;
         self
     }
 
@@ -169,6 +187,10 @@ impl NativeEngine {
             Reading {
                 limit: self.body_limit,
                 watch,
+                spill: self.spill_dir.clone().map(|dir| SpillConfig {
+                    dir,
+                    max_bytes: self.spill_max.max(self.body_limit as u64),
+                }),
             },
         ));
         let guard = AbortOnDrop(task.abort_handle());
@@ -302,6 +324,7 @@ pub(crate) fn timed_out(phase: &str, seconds: u32) -> SendError {
 pub(crate) struct Reading {
     pub(crate) limit: usize,
     pub(crate) watch: Option<Watch>,
+    pub(crate) spill: Option<SpillConfig>,
 }
 
 /// What only the desktop's engine does.
@@ -643,6 +666,7 @@ where
     let Reading {
         limit: body_limit,
         watch,
+        spill,
     } = reading;
     let watched = watch.filter(|_| (sse::is_event_stream(&headers) || request.streams) && !encoded);
     let (raw, truncated, trailers, stream) = match watched {
@@ -652,14 +676,21 @@ where
                 headers: headers.clone(),
             });
             let (raw, trailers, stream) = read_stream(response.into_body(), body_limit, &watch, timeouts.read).await;
-            (raw, stream.ended == StreamEnd::Cut, trailers, Some(stream))
+            (
+                RawBody::Memory(raw),
+                stream.ended == StreamEnd::Cut,
+                trailers,
+                Some(stream),
+            )
         }
         None => {
             let left = limit.saturating_sub(begun.elapsed());
-            let (raw, truncated, trailers) = timeout(left, read_body(response.into_body(), body_limit))
-                .await
-                .map_err(|_| late())?
-                .map_err(http_error)?;
+            let (raw, truncated, trailers) = timeout(
+                left,
+                read_body_or_spill(response.into_body(), body_limit, spill.clone()),
+            )
+            .await
+            .map_err(|_| late())??;
             (raw, truncated, trailers, None)
         }
     };
@@ -683,16 +714,16 @@ where
     stats.total = ended.duration_since(started);
     stats.version = version;
 
-    let body_size = raw.len() as u64;
+    let body_size = raw.len();
     let encoding = headers
         .iter()
         .find(|(name, _)| name == "content-encoding")
         .map(|(_, value)| value.clone());
-    let (body, truncated) = match encoding {
+    let (final_raw, truncated) = match encoding {
         // Inflating is work for a thread of its own: on an async thread it
         // holds up every other request there.
         Some(encoding) => tokio::task::spawn_blocking(move || {
-            decompress(&encoding, &raw, truncated, body_limit).unwrap_or((raw, truncated))
+            decompress_or_spill(&encoding, raw, truncated, body_limit, spill.as_ref())
         })
         .await
         .map_err(|error| SendError::Http {
@@ -700,6 +731,7 @@ where
         })?,
         None => (raw, truncated),
     };
+    let (body, body_file, body_file_size) = final_raw.into_parts();
     Ok(Exchange {
         status,
         headers,
@@ -709,6 +741,8 @@ where
         truncated,
         trailers,
         stream,
+        body_file,
+        body_file_size,
     })
 }
 
@@ -893,74 +927,6 @@ fn build(
     builder
         .body(Full::new(Bytes::from(request.body.clone())))
         .map_err(|error| invalid(error.to_string()))
-}
-
-/// The body as it was before `content-encoding`, at most `limit` bytes of
-/// it, and whether there was more; `None` for an encoding this does not
-/// read, or a body that does not decode, which then stays as it came. A
-/// body cut short (`cut`) gives what decodes of its start.
-fn decompress(encoding: &str, raw: &[u8], cut: bool, limit: usize) -> Option<(Vec<u8>, bool)> {
-    // Listed in the order applied: the last one comes off first.
-    let codings: Vec<String> = encoding
-        .split(',')
-        .map(|coding| coding.trim().to_ascii_lowercase())
-        .filter(|coding| !["", "identity", "none"].contains(&coding.as_str()))
-        .collect();
-    let mut body = (raw.to_vec(), cut);
-    for coding in codings.iter().rev() {
-        body = decode(coding, &body.0, body.1, limit)?;
-    }
-    Some(body)
-}
-
-/// The largest window a zstd body may need, as RFC 9659 bounds HTTP's: what
-/// decoding one may allocate, whatever the frame asks for.
-const ZSTD_WINDOW: u64 = 8 * 1024 * 1024;
-
-/// `raw` with one content coding taken off, at most `limit` bytes of it.
-fn decode(coding: &str, raw: &[u8], cut: bool, limit: usize) -> Option<(Vec<u8>, bool)> {
-    let inflate = |reader: &mut dyn Read, out: &mut Vec<u8>| {
-        let room = (limit + 1).saturating_sub(out.len()) as u64;
-        reader.take(room).read_to_end(out)
-    };
-    let mut out = Vec::with_capacity(
-        raw.len()
-            .saturating_mul(2)
-            .min(limit.saturating_add(1))
-            .min(2 * 1024 * 1024),
-    );
-    let read = match coding {
-        "gzip" | "x-gzip" => inflate(&mut flate2::read::MultiGzDecoder::new(raw), &mut out),
-        "deflate" => inflate(&mut flate2::read::ZlibDecoder::new(raw), &mut out).or_else(|_| {
-            out.clear();
-            inflate(&mut flate2::read::DeflateDecoder::new(raw), &mut out)
-        }),
-        "br" => inflate(&mut brotli_decompressor::Decompressor::new(raw, 4096), &mut out),
-        // One frame after another, as a body may hold several.
-        "zstd" => {
-            let mut source = raw;
-            let mut read = Ok(0);
-            while !source.is_empty() && out.len() <= limit {
-                read = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&mut source, ZSTD_WINDOW)
-                    .map_err(std::io::Error::other)
-                    .and_then(|mut frame| inflate(&mut frame, &mut out));
-                if read.is_err() {
-                    break;
-                }
-            }
-            read
-        }
-        _ => return None,
-    };
-    if out.len() > limit {
-        out.truncate(limit);
-        return Some((out, true));
-    }
-    match read {
-        Ok(_) => Some((out, cut)),
-        Err(_) if cut && !out.is_empty() => Some((out, true)),
-        Err(_) => None,
-    }
 }
 
 /// When the request went out and the answer began, as the stream saw it.

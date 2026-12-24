@@ -53,6 +53,21 @@ async fn serve() -> SocketAddr {
                             response = response.header("content-encoding", "zstd");
                             zstd(&b"hello ".repeat(100))
                         }
+                        "/large" => (0u32..32_768).flat_map(|i| i.to_le_bytes()).collect(),
+                        "/large-gzip" => {
+                            response = response.header("content-encoding", "gzip");
+                            let payload: Vec<u8> = (0u32..32_768).flat_map(|i| i.to_le_bytes()).collect();
+                            gzip(&payload)
+                        }
+                        "/large-stacked" => {
+                            response = response.header("content-encoding", "gzip, zstd");
+                            let payload: Vec<u8> = (0u32..32_768).flat_map(|i| i.to_le_bytes()).collect();
+                            zstd(&gzip(&payload))
+                        }
+                        "/bomb-gzip" => {
+                            response = response.header("content-encoding", "gzip");
+                            gzip(&vec![b'A'; 128 * 1024])
+                        }
                         // Gzip, then zstd over that.
                         "/stacked" => {
                             response = response.header("content-encoding", "gzip, zstd");
@@ -1144,4 +1159,124 @@ async fn a_client_certificate_gets_in() {
     ));
     assert!(engine().send(to(Some(pem))).await.is_err(), "no certificate presented");
     let _ = std::fs::remove_dir_all(&pki.dir);
+}
+
+#[tokio::test]
+async fn large_responses_spill_to_disk_when_enabled_and_truncate_without_spill_dir() {
+    let address = serve().await;
+    let expected: Vec<u8> = (0u32..32_768).flat_map(|i| i.to_le_bytes()).collect();
+    assert_eq!(expected.len(), 131_072);
+
+    let spill_root = std::env::temp_dir().join(format!(
+        "cyberapi-http-spill-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let keep_marker = spill_root.join("keep-unrelated.txt");
+    std::fs::create_dir_all(&spill_root).expect("create spill dir");
+    std::fs::write(&keep_marker, b"keep").expect("write marker");
+
+    // 1. Desktop-configured engine (threshold 4 KiB) spills raw > threshold to disk.
+    let desktop = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere)
+        .body_limit(4 * 1024)
+        .with_spill_dir(&spill_root);
+    let raw_ex = desktop.send(get(address, "/large")).await.expect("raw spilled");
+    assert!(raw_ex.body.is_empty());
+    assert!(!raw_ex.truncated);
+    assert_eq!(raw_ex.body_size, expected.len() as u64);
+    assert_eq!(raw_ex.body_file_size, Some(expected.len() as u64));
+    let raw_path = raw_ex.body_file.expect("raw spill path");
+    assert_eq!(std::fs::read(&raw_path).expect("read raw spill"), expected);
+
+    // 2. Compressed response (>4 KiB both compressed and decoded) decodes cleanly to a single
+    //    spilled file and deletes its intermediate encoded spill file.
+    let gz_ex = desktop.send(get(address, "/large-gzip")).await.expect("gzip spilled");
+    assert!(gz_ex.body.is_empty());
+    assert!(!gz_ex.truncated);
+    assert!(gz_ex.body_size > 4 * 1024);
+    assert!(gz_ex.body_size < expected.len() as u64);
+    assert_eq!(gz_ex.body_file_size, Some(expected.len() as u64));
+    let gz_path = gz_ex.body_file.expect("gzip spill path");
+    assert_eq!(std::fs::read(&gz_path).expect("read gzip spill"), expected);
+
+    // 3. Stacked encoding ("gzip, zstd") streams through both decoders cleanly.
+    let stacked_ex = desktop
+        .send(get(address, "/large-stacked"))
+        .await
+        .expect("stacked spilled");
+    assert!(stacked_ex.body.is_empty());
+    assert!(!stacked_ex.truncated);
+    assert_eq!(stacked_ex.body_file_size, Some(expected.len() as u64));
+    let stacked_path = stacked_ex.body_file.expect("stacked spill path");
+    assert_eq!(std::fs::read(&stacked_path).expect("read stacked spill"), expected);
+
+    // 3b. Wire < limit (<4 KiB gzipped) whose decompressed output exceeds limit (128 KiB)
+    //     spills during streaming decompression without keeping decoded body in RAM.
+    let bomb_ex = desktop
+        .send(get(address, "/bomb-gzip"))
+        .await
+        .expect("bomb gzip spilled");
+    assert!(bomb_ex.body.is_empty());
+    assert!(!bomb_ex.truncated);
+    assert!(bomb_ex.body_size < 4 * 1024);
+    assert_eq!(bomb_ex.body_file_size, Some(128 * 1024));
+    assert_eq!(
+        std::fs::read(bomb_ex.body_file.expect("bomb spill")).expect("read bomb"),
+        vec![b'A'; 128 * 1024]
+    );
+
+    // Only the 4 final decoded spill files + keep_marker remain (intermediates deleted).
+    let spill_files: Vec<_> = std::fs::read_dir(&spill_root)
+        .expect("read spill dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("resp-"))
+        })
+        .collect();
+    assert_eq!(spill_files.len(), 4, "no leaked intermediate encoded spill files");
+
+    // 4. Bridge-like engine (`spill_dir: None`) strictly truncates at `body_limit`.
+    let bridge = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere).body_limit(4 * 1024);
+    let capped = bridge.send(get(address, "/large-gzip")).await.expect("bridge capped");
+    assert!(capped.body_file.is_none());
+    assert!(capped.body_file_size.is_none());
+    assert!(capped.truncated);
+    assert_eq!(capped.body.len(), 4 * 1024);
+
+    // 5. Safety cap (`with_spill_max`) halts unbounded streams cleanly with `truncated = true`.
+    let max_capped = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere)
+        .body_limit(4 * 1024)
+        .with_spill_dir(&spill_root)
+        .with_spill_max(16 * 1024);
+    let over = max_capped.send(get(address, "/large")).await.expect("spill capped");
+    assert!(over.truncated);
+    assert_eq!(over.body_file_size, Some(16 * 1024));
+    assert_eq!(
+        std::fs::read(over.body_file.expect("capped file"))
+            .expect("read capped")
+            .len(),
+        16 * 1024
+    );
+
+    // 6. Startup cleanup removes `resp-*.bin` spill files while preserving unrelated files.
+    cyberapi_http::clean_stale_spills(&spill_root);
+    assert!(keep_marker.exists());
+    let remaining_spills = std::fs::read_dir(&spill_root)
+        .expect("read spill dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("resp-"))
+        })
+        .count();
+    assert_eq!(remaining_spills, 0);
+    let _ = std::fs::remove_dir_all(&spill_root);
 }

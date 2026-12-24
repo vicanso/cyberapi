@@ -61,6 +61,7 @@ impl HttpEngine for MockEngine {
                 stats: HttpStats::default(),
                 trailers: Vec::new(),
                 stream: None,
+                ..Default::default()
             })
         })
     }
@@ -793,5 +794,62 @@ fn shared_scripts_work_across_send_code_run_and_load_with_builtin_priority() {
             !msg.contains("top-secret-xyz"),
             "secret leaked in template error: {msg}"
         );
+    });
+}
+
+#[test]
+fn spilled_body_passes_omitted_marker_to_post_response_script() {
+    struct SpilledEngine;
+    impl HttpEngine for SpilledEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(async {
+                Ok(Exchange {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: Vec::new(),
+                    body_size: 20 * 1024 * 1024,
+                    body_file: Some(std::path::PathBuf::from("/tmp/spilled-script.bin")),
+                    body_file_size: Some(80 * 1024 * 1024),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    pollster::block_on(async {
+        let storage = MemoryStore::new().storage();
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "Spill".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("collection");
+        let created = storage
+            .tree()
+            .create_api(collection.id.clone(), None, "BigDownload".into())
+            .await
+            .expect("api");
+        let sender = make_sender(&storage, Arc::new(SpilledEngine));
+        let req = HttpRequest {
+            method: HttpMethod::Get,
+            uri: "https://api.test/big".into(),
+            post_response_script: r#"
+                pm.test("post-response refuses oversized body read", function () {
+                    let threw = false;
+                    try { pm.response.text(); } catch (_) { threw = true; }
+                    pm.expect(threw).to.eql(true);
+                });
+            "#
+            .into(),
+            ..Default::default()
+        };
+        let out = cyberapi_service::send_detailed(sender, collection.id, created.item.id, req, SendOptions::default())
+            .await
+            .expect("send_detailed");
+        assert_eq!(out.response.body_file_size, Some(80 * 1024 * 1024));
+        assert_eq!(out.response.script_tests.len(), 1);
+        assert!(out.response.script_tests[0].passed, "{:?}", out.response.script_tests);
     });
 }
