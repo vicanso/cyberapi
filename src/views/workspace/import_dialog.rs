@@ -61,7 +61,10 @@ fn importable(text: &str) -> String {
         (trimmed.starts_with('{') && trimmed.ends_with('}')) || (trimmed.starts_with('[') && trimmed.ends_with(']'));
     if !looks_json {
         return match import::detect(trimmed) {
-            Ok((Format::Swagger | Format::OpenApi | Format::Bruno | Format::OpenCollection, _)) => trimmed.to_string(),
+            Ok((
+                Format::Swagger | Format::OpenApi | Format::Bruno | Format::OpenCollection | Format::GraphQlSdl,
+                _,
+            )) => trimmed.to_string(),
             _ => String::new(),
         };
     }
@@ -101,6 +104,8 @@ fn format_name(format: Format) -> &'static str {
         Format::Apidog => "Apidog",
         Format::Bruno => "Bruno",
         Format::OpenCollection => "OpenCollection",
+        Format::Paw => "Paw / RapidAPI",
+        Format::GraphQlSdl => "GraphQL SDL",
         Format::Http => ".http",
         Format::HttpEnvironment => "HTTP Client environment",
         Format::CyberApi => "CyberAPI",

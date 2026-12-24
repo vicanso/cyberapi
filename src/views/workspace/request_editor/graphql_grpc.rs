@@ -556,6 +556,62 @@ impl RequestEditor {
         }
     }
 
+    pub(super) fn schema_actions(&self, cx: &mut Context<Self>) -> super::super::schema_browser::SchemaActions {
+        let fetch_ed = cx.entity().downgrade();
+        let fetch = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = fetch_ed.update(cx, |this, cx| this.fetch_schema(window, cx));
+        });
+        let load_sdl = this_build::reads_files().then(|| {
+            let sdl_ed = cx.entity().downgrade();
+            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = sdl_ed.update(cx, |this, cx| this.load_graphql_sdl(window, cx));
+            }) as super::super::schema_browser::SchemaCallback
+        });
+        super::super::schema_browser::SchemaActions { fetch, load_sdl }
+    }
+
+    /// Picks a local `.graphql` / `.gql` SDL file, parses it, caches it on the
+    /// workspace for autocomplete, and opens the schema browser.
+    pub(super) fn load_graphql_sdl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let editor = cx.entity().downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let parsed = cx
+                    .background_spawn(async move {
+                        let text = this_build::read_text(&path)?;
+                        cyberapi_core::graphql_schema::Schema::from_sdl(&text)
+                    })
+                    .await;
+                let _ = cx.update(|window, cx| match parsed {
+                    Ok(schema) => {
+                        let _ = editor.update(cx, |this, cx| {
+                            let schema = std::sync::Arc::new(schema);
+                            let count = schema.type_count();
+                            this.api.update(cx, |api, cx| api.set_schema(schema.clone(), cx));
+                            let note = crate::i18n::counted("editor.graphql_sdl_loaded", count);
+                            window.push_notification(Notification::success(note), cx);
+                            let actions = this.schema_actions(cx);
+                            let query = this.graphql.query.clone();
+                            super::super::schema_browser::open_schema_browser(schema, query, actions, window, cx);
+                        });
+                    }
+                    Err(why) => {
+                        let note = t!("editor.graphql_sdl_failed", why = why).to_string();
+                        window.push_notification(Notification::error(note), cx);
+                    }
+                });
+            })
+            .detach();
+    }
+
     /// The GraphQL query indented (#70), and its variables, as the JSON
     /// body's Format does. A query not complete stays as it is, and says
     /// why.

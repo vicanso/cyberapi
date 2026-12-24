@@ -18,12 +18,14 @@
 | Yaak | 导出 JSON（工作区、目录、HTTP / GraphQL / WebSocket / gRPC 请求、共享与含颜色的命名环境、认证）。常见的 `${[ var ]}`、`${[ uuid.v4() ]}`、`${[ timestamp.unix() ]}` 与 `${[ timestamp.iso8601() ]}` 自动转换；其余 `${[ … ]}` 标签及不支持的认证与请求体记入导入报告。 |
 | Apidog | 项目导出 JSON（`apidogProject` / `apifoxProject`：目录、环境与 Base URL、参数说明及 Schema 元信息、请求与响应 Schema、响应示例、认证、声明式后置断言/提取，以及常见 `customScript` 脚本静态转换）。未转换的脚本或规则记入导入报告。 |
 | Bruno | `.bru` 请求或环境，或 OpenCollection 的 YAML 导出。`{{process.env.NAME}}` 变成 `{{env(NAME)}}`。常见的 `tests`、`script:post-response`、`vars:post-response` 和 `assert` 块转为断言和提取。 |
+| Paw / RapidAPI | Paw / RapidAPI 导出的 JSON：嵌套或父级引用的目录树、请求头、Query/路径参数、JSON/表单/multipart/GraphQL/二进制请求体、Basic/Bearer/API Key/Digest/OAuth 2.0/AWS SigV4 认证，以及 `environmentDomains`。环境变量、UUID 与时间戳动态值自动转为对应模板，其余未识别的 `com.luckymarmot.*` 动态扩展记入导入报告。 |
+| GraphQL SDL | `.graphql` / `.gql` Schema 文件：按 `Queries`、`Mutations`、`Subscriptions` 目录生成指向 `{{baseUrl}}/graphql` 的 `GraphQL` 请求，自动生成有界深度的字段选择集、默认变量 JSON 与说明（桌面版也可在 GraphQL 编辑器的 Schema 浏览器直接加载本地 SDL 文件用于补全和浏览）。 |
 | Swagger 2 / OpenAPI 3 | JSON 或 YAML。安全方案成为项目认证，值由你填。操作自己的方案写在那个接口上。第一个 2xx 的 JSON 响应 Schema 成为一条来自导入的 Schema 检查。 |
 | HAR | 浏览器开发者工具里的接口调用。页面加载的图片、脚本和样式不算。每个主机一个目录。 |
 | `.http` | VS Code REST Client 和 JetBrains HTTP Client（*0.4.1*）。`###` 分隔请求。`@名称 = 值` 成为各环境共用的变量。`http-client.env.json` 或 `rest-client.environmentVariables` 成为命名环境。`{{$uuid}}`、`{{$timestamp}}`、`{{$randomInt 1 10}}`、`{{$processEnv NAME}}` 等换成本应用的模板函数。`# @prompt` 在发送时询问。响应处理脚本不导入。私有文件 `http-client.private.env.json` 的值以明文导入，不要放进团队共用的项目。 |
 | cURL | 粘贴一条命令即成为一个接口。 |
 
-对得上的认证会一起进来：Basic、Bearer、JWT Bearer、API Key、Digest、OAuth 2.0 的客户端凭据、密码、授权码（*0.3.1*）、隐式授权、设备码与 `private_key_jwt`，以及 AWS SigV4（Postman、Insomnia、Bruno、Thunder Client、Yaak、Apidog）。没有对应种类的按继承处理。
+对得上的认证会一起进来：Basic、Bearer、JWT Bearer、API Key、Digest、OAuth 2.0 的客户端凭据、密码、授权码（*0.3.1*）、隐式授权、设备码与 `private_key_jwt`，以及 AWS SigV4（Postman、Insomnia、Bruno、Thunder Client、Yaak、Apidog、Paw / RapidAPI）。没有对应种类的按继承处理。
 
 项目已经有认证时，保留项目的。同名环境（不分大小写）只补上还没有的变量。二进制 / 文件请求体（Postman `mode: file`、Insomnia、HAR、Bruno、Thunder Client、Yaak、Apidog、OpenAPI 以及 cURL 的 `-T` / `--data-binary @`）导入为二进制请求体。
 

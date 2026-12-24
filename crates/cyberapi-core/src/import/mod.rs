@@ -32,6 +32,7 @@
 mod apidog;
 mod bruno;
 mod curl;
+mod graphql_sdl;
 mod har;
 mod hoppscotch;
 mod http_file;
@@ -41,6 +42,7 @@ pub mod merge;
 mod openapi;
 mod opencollection;
 mod own;
+mod paw;
 mod postman;
 mod script;
 mod thunder;
@@ -229,6 +231,10 @@ pub enum Format {
     Apidog,
     Bruno,
     OpenCollection,
+    /// R12: Paw / RapidAPI export JSON.
+    Paw,
+    /// R12: GraphQL Schema Definition Language (`.graphql` / `.gql`).
+    GraphQlSdl,
     /// B8: a `.http` file.
     Http,
     /// B8: `http-client.env.json`, or REST Client's environments.
@@ -261,6 +267,9 @@ pub fn detect(text: &str) -> Result<(Format, Option<serde_json::Value>), ImportE
     if http_file::is_http(text) {
         return Ok((Format::Http, None));
     }
+    if crate::graphql_sdl::is_sdl(text) {
+        return Ok((Format::GraphQlSdl, None));
+    }
     let json = document(text)?;
     let format = match &json {
         serde_json::Value::Object(map) if map.contains_key("cyberapi") => Format::CyberApi,
@@ -284,6 +293,7 @@ pub fn detect(text: &str) -> Result<(Format, Option<serde_json::Value>), ImportE
         json if thunder::is_environment(json) => Format::ThunderClientEnvironment,
         json if hoppscotch::is_collection(json) => Format::Hoppscotch,
         json if hoppscotch::is_environment(json) => Format::HoppscotchEnvironment,
+        json if paw::is_paw(json) => Format::Paw,
         json if http_file::is_environment(json) => Format::HttpEnvironment,
         _ => Format::CyberApi,
     };
@@ -388,6 +398,8 @@ pub fn parse(text: &str) -> Result<ImportBundle, ImportError> {
         (Format::Yaak, Some(json)) => yaak::parse(&json),
         (Format::Apidog, Some(json)) => apidog::parse(&json),
         (Format::OpenCollection, Some(json)) => opencollection::parse(&json),
+        (Format::Paw, Some(json)) => paw::parse(&json),
+        (Format::GraphQlSdl, _) => graphql_sdl::parse(text),
         (_, Some(json)) => own::parse_value(&json),
         (_, None) => ImportBundle::default(),
     };
@@ -417,6 +429,7 @@ fn json_name(format: Format, json: &serde_json::Value) -> Option<String> {
         Format::ThunderClient => thunder::name(json).map(str::trim),
         Format::Yaak => yaak::name(json).map(str::trim),
         Format::Apidog => apidog::name(json).map(str::trim),
+        Format::Paw => paw::name(json).map(str::trim),
         Format::Swagger | Format::OpenApi => text(json.pointer("/info/title")),
         Format::Insomnia => json
             .get("resources")
@@ -431,6 +444,7 @@ fn json_name(format: Format, json: &serde_json::Value) -> Option<String> {
         | Format::ThunderClientEnvironment
         | Format::Bruno
         | Format::OpenCollection
+        | Format::GraphQlSdl
         | Format::Http
         | Format::HttpEnvironment => None,
         Format::CyberApi => text(json.get("name")),
@@ -954,6 +968,12 @@ mod tests {
         assert_eq!(
             format("info:\n  name: a\n  type: http\nhttp:\n  url: /a\n"),
             Ok(Format::OpenCollection)
+        );
+        assert_eq!(format(r#"{"paw":{"name":"Demo","requests":[]}}"#), Ok(Format::Paw));
+        assert_eq!(format("type Query { user(id: ID!): String }\n"), Ok(Format::GraphQlSdl));
+        assert_eq!(
+            format("schema { query: Root }\ntype Root { ping: String }\n"),
+            Ok(Format::GraphQlSdl)
         );
         assert_eq!(format("[]"), Ok(Format::CyberApi));
         assert!(matches!(format("hello"), Err(ImportError::Unreadable { .. })));

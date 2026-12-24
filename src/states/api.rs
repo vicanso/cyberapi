@@ -2340,6 +2340,16 @@ impl ApiState {
         cx.notify();
     }
 
+    /// Stores a locally loaded GraphQL SDL [`Schema`] for the current URI so
+    /// autocomplete and the schema browser work immediately.
+    pub fn set_schema(&mut self, schema: Arc<Schema>, cx: &mut Context<Self>) {
+        let uri = self.request.uri.clone();
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| workspace.keep_schema(&uri, schema, cx));
+        }
+        cx.notify();
+    }
+
     /// The gRPC definitions the call's method is chosen from: the ones the
     /// project keeps for its address — loaded by this API or another sent
     /// there — or else the ones its body keeps.

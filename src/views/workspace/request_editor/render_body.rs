@@ -19,8 +19,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, Window, div, px,
+    Anchor, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, Window, div, px,
 };
 use rust_i18n::t;
 
@@ -293,16 +293,23 @@ impl RequestEditor {
                     // there; none yet is asked for.
                     .on_click(cx.listener(|this, _, window, cx| match this.api.read(cx).schema(cx) {
                         Some(schema) => {
-                            let editor = cx.entity().downgrade();
-                            let fetch = move |window: &mut Window, cx: &mut App| {
-                                let _ = editor.update(cx, |this, cx| this.fetch_schema(window, cx));
-                            };
+                            let actions = this.schema_actions(cx);
                             let query = this.graphql.query.clone();
-                            schema_browser::open_schema_browser(schema, query, fetch, window, cx);
+                            schema_browser::open_schema_browser(schema, query, actions, window, cx);
                         }
                         None => this.fetch_schema(window, cx),
                     })),
             )
+            .when(this_build::reads_files(), |this| {
+                this.child(
+                    Button::new("body-graphql-load-sdl")
+                        .ghost()
+                        .xsmall()
+                        .icon(gpui_kit::assets::IconName::FileCode)
+                        .label(t!("editor.graphql_load_sdl").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| this.load_graphql_sdl(window, cx))),
+                )
+            })
         });
         let content: AnyElement = if current == ContentType::GraphQl {
             self.render_graphql(cx)

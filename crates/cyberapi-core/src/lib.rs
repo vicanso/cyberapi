@@ -52,6 +52,8 @@ pub mod graphql_format;
 #[cfg(feature = "full")]
 pub mod graphql_schema;
 #[cfg(feature = "full")]
+pub mod graphql_sdl;
+#[cfg(feature = "full")]
 pub mod graphql_ws;
 #[cfg(feature = "full")]
 pub mod grpc;

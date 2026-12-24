@@ -22,19 +22,30 @@ use std::sync::Arc;
 
 const ROW_HEIGHT: f32 = 28.;
 
+/// Callback triggered by a schema browser drawer action.
+pub type SchemaCallback = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Callbacks offered in the schema browser drawer footer.
+pub struct SchemaActions {
+    pub fetch: SchemaCallback,
+    pub load_sdl: Option<SchemaCallback>,
+}
+
 /// Opens the browser over `schema`; a field picked goes into `query`.
-/// `fetch` asks the endpoint for its schema again.
+/// `actions` let the reader re-fetch introspection or load a local `.graphql`/`.gql` SDL.
 pub fn open_schema_browser(
     schema: Arc<Schema>,
     query: Entity<EditorState>,
-    fetch: impl Fn(&mut Window, &mut App) + 'static,
+    actions: SchemaActions,
     window: &mut Window,
     cx: &mut App,
 ) {
     let browser = cx.new(|cx| SchemaBrowser::new(schema, query, window, cx));
-    let fetch = std::rc::Rc::new(fetch);
+    let fetch = actions.fetch;
+    let load_sdl = actions.load_sdl;
     open_side_drawer(window, cx, move |drawer, _, _| {
         let fetch = fetch.clone();
+        let load_sdl = load_sdl.clone();
         drawer
             .title(t!("editor.schema_title").to_string())
             .width(px(760.))
@@ -46,12 +57,27 @@ pub fn open_schema_browser(
                     .items_center()
                     .justify_between()
                     .child(
-                        Button::new("schema-fetch")
-                            .outline()
-                            .label(t!("editor.schema_fetch_again").to_string())
-                            .on_click(move |_, window, cx| {
-                                close_side_drawer(window, cx);
-                                fetch(window, cx);
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("schema-fetch")
+                                    .outline()
+                                    .label(t!("editor.schema_fetch_again").to_string())
+                                    .on_click(move |_, window, cx| {
+                                        close_side_drawer(window, cx);
+                                        fetch(window, cx);
+                                    }),
+                            )
+                            .when_some(load_sdl, |row, load_sdl| {
+                                row.child(
+                                    Button::new("schema-load-sdl")
+                                        .outline()
+                                        .label(t!("editor.graphql_load_sdl").to_string())
+                                        .on_click(move |_, window, cx| {
+                                            close_side_drawer(window, cx);
+                                            load_sdl(window, cx);
+                                        }),
+                                )
                             }),
                     )
                     .child(
@@ -377,5 +403,70 @@ impl Render for SchemaBrowser {
                     .overflow_y_scrollbar()
                     .child(detail),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::{Root, Theme, ThemeMode};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn schema_browser_renders_sdl_types_and_load_sdl_button_in_light_and_dark(cx: &mut TestAppContext) {
+        let sdl = r#"
+            type Query { user(id: ID!): User }
+            type User { id: ID! name: String! }
+        "#;
+        let schema = Arc::new(Schema::from_sdl(sdl).expect("SDL parses"));
+        assert_eq!(schema.type_count(), 2);
+
+        for dark in [false, true] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+            });
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(960.), px(720.)), |window, cx| {
+                    let host = cx.new(|_| Host);
+                    Root::new(host, window, cx)
+                })
+                .into();
+            cx.run_until_parked();
+
+            let load_clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let clicked = load_clicked.clone();
+            let schema_for_open = schema.clone();
+            cx.update_window(window, |_, window, cx| {
+                let query = cx.new(|cx| EditorState::new(window, cx).language("graphql"));
+                let actions = SchemaActions {
+                    fetch: std::rc::Rc::new(|_, _| {}),
+                    load_sdl: Some(std::rc::Rc::new(move |_, _| clicked.set(true))),
+                };
+                open_schema_browser(schema_for_open, query, actions, window, cx);
+            })
+            .expect("open drawer");
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                assert!(window.try_find("schema-fetch").is_some(), "dark={dark}");
+                assert!(window.try_find("schema-load-sdl").is_some(), "dark={dark}");
+                assert!(window.try_find("schema-close").is_some(), "dark={dark}");
+                window.click("schema-load-sdl", cx);
+            })
+            .expect("click load sdl");
+            cx.run_until_parked();
+            assert!(load_clicked.get(), "load SDL action fired (dark={dark})");
+        }
     }
 }

@@ -233,6 +233,9 @@ fn only_what_imports_fills_the_dialog() {
     assert_eq!(importable(&format!("{bru}\n")), bru);
     let collection = "opencollection: 1.0.0\ninfo:\n  name: Shop\nitems: []";
     assert_eq!(importable(collection), collection);
+    let sdl = "type Query {\n  user(id: ID!): String\n}";
+    assert_eq!(importable(sdl), sdl);
+    assert_eq!(importable("query GetUser { user { id } }"), "");
     assert_eq!(importable(""), "");
     // A character of several bytes across the fourth: no panic.
     assert_eq!(importable("新建接口"), "");
@@ -421,4 +424,30 @@ async fn b12_dir_preview_aligns_or_remaps_ids_and_rejects_newer_version(cx: &mut
         Err(message) => message,
     };
     assert!(err.contains(&(MODEL + 1).to_string()), "{err}");
+}
+
+#[test]
+fn describe_identifies_paw_and_graphql_sdl_with_counts_and_lost_items() {
+    let paw = r#"{
+        "paw": {
+            "name": "Demo",
+            "requests": [
+                {
+                    "name": "Ping",
+                    "method": "GET",
+                    "url": { "type": "com.luckymarmot.CustomDynamicValue" }
+                }
+            ]
+        }
+    }"#;
+    let (found, _, _, lost) = describe(paw, None);
+    let summary = found.expect("found").expect("ok");
+    assert!(summary.contains("Paw / RapidAPI"), "{summary}");
+    assert_eq!(lost, 1);
+
+    let sdl = "type Query { ping: String }\ntype Mutation { save: Boolean }\n";
+    let (found_sdl, _, _, lost_sdl) = describe(sdl, None);
+    let sdl_summary = found_sdl.expect("found sdl").expect("ok");
+    assert!(sdl_summary.contains("GraphQL SDL"), "{sdl_summary}");
+    assert_eq!(lost_sdl, 0);
 }
