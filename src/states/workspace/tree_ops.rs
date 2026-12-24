@@ -3,11 +3,13 @@
 use super::{WorkspaceEvent, WorkspaceState, scratch_id};
 use crate::states::run_serial;
 use cyberapi_core::ItemId;
+use cyberapi_core::access::CollectionRole;
 use cyberapi_core::import::ImportItem;
 use cyberapi_core::model::{Folder, FolderSettings, HttpRequest, ProjectSettings};
 use cyberapi_core::prefs::Scratch;
 use cyberapi_core::tab_order;
 use cyberapi_core::tree::Placement;
+use cyberapi_store::StoreError;
 use gpui_kit::Context;
 
 impl WorkspaceState {
@@ -378,6 +380,15 @@ impl WorkspaceState {
 
     /// #66: what the project sets for its APIs.
     pub fn set_project_settings(&mut self, settings: ProjectSettings, cx: &mut Context<Self>) {
+        if self.copy.is_some()
+            && !self.collection.role.can_manage()
+            && settings.restrict_delete_to_managers != self.data.settings.restrict_delete_to_managers
+        {
+            cx.emit(WorkspaceEvent::Failed(StoreError::Forbidden {
+                needed: CollectionRole::Manager,
+            }));
+            return;
+        }
         let call = self
             .sender
             .storage

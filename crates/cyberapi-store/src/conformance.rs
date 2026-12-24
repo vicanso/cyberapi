@@ -77,6 +77,7 @@ pub async fn run(storage: &Storage, probe: &dyn Probe) {
     configs_replace_at_their_base(storage).await;
     configs_keep_their_ids_to_themselves(storage).await;
     outlines_omit_bodies_and_merges_keep_the_rest(storage).await;
+    manager_deletion_restriction_allows_manager_writes(storage).await;
 }
 
 const MISSING: &str = "conformance-missing";
@@ -697,6 +698,7 @@ async fn settings_are_kept(storage: &Storage) {
         .collect(),
         // The online page can be opened without signing in.
         public_docs: true,
+        restrict_delete_to_managers: true,
         pre_request_script: "console.log('project pre');".into(),
         post_response_script: "console.log('project post');".into(),
         shared_script: "export function pSign(x) { return x; }".into(),
@@ -3189,4 +3191,285 @@ async fn outlines_omit_bodies_and_merges_keep_the_rest(storage: &Storage) {
         "edited",
         "adding an API does not replace the others"
     );
+}
+
+fn forbidden_manager<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    match result {
+        Err(StoreError::Forbidden {
+            needed: CollectionRole::Manager,
+        }) => {}
+        other => panic!("expected Forbidden {{ needed: Manager }}, got {other:?}"),
+    }
+}
+
+/// #103: Manager retains full delete/replace/merge/toggle permissions even
+/// while `restrict_delete_to_managers` is enabled.
+async fn manager_deletion_restriction_allows_manager_writes(storage: &Storage) {
+    let collection = new_collection(storage, "manager-restrict").await;
+    let folder_a = folder(storage, &collection, None, "users").await.item.id;
+    let api_a = api(storage, &collection, Some(&folder_a), "list").await.item.id;
+    let api_b = api(storage, &collection, None, "health").await.item.id;
+
+    storage
+        .tree()
+        .set_project_settings(
+            collection.id.clone(),
+            ProjectSettings {
+                restrict_delete_to_managers: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("manager enables restriction");
+
+    storage
+        .tree()
+        .delete(collection.id.clone(), api_a)
+        .await
+        .expect("manager deletes API while restricted");
+    let at = storage.tree().config(collection.id.clone()).await.expect("config");
+    let next_rev = storage
+        .tree()
+        .merge(
+            collection.id.clone(),
+            ProjectChanges {
+                ops: vec![ProjectOp::Delete { item: api_b }],
+            },
+            Some(at.revision),
+        )
+        .await
+        .expect("manager merges delete while restricted");
+    let mut cfg = storage
+        .tree()
+        .config(collection.id.clone())
+        .await
+        .expect("after")
+        .config;
+    cfg.folders.clear();
+    cfg.top_order.clear();
+    cfg.settings.restrict_delete_to_managers = false;
+    storage
+        .tree()
+        .replace(collection.id.clone(), cfg, Some(next_rev))
+        .await
+        .expect("manager replaces removing folder and toggles off");
+}
+
+/// #103: Multi-role conformance check verifying `Editor` vs `Manager` across
+/// all four server paths (`set_project_settings`, `delete`, `replace`, `merge`).
+pub async fn restrict_delete_to_managers(manager: &Storage, editor: &Storage, collection: &CollectionId) {
+    let folder_id = manager
+        .tree()
+        .create_folder(collection.clone(), None, "synced-folder".into())
+        .await
+        .expect("folder")
+        .item
+        .id;
+    let api_id = manager
+        .tree()
+        .create_api(collection.clone(), Some(folder_id.clone()), "synced-api".into())
+        .await
+        .expect("api")
+        .item
+        .id;
+    let keep_api = manager
+        .tree()
+        .create_api(collection.clone(), None, "keep-api".into())
+        .await
+        .expect("keep")
+        .item
+        .id;
+
+    restrict_delete_settings_and_direct(manager, editor, collection, &folder_id, &api_id).await;
+    let rev = restrict_delete_replace(editor, collection, &folder_id, &keep_api).await;
+    restrict_delete_merge_and_unlock(manager, editor, collection, &folder_id, &api_id, &keep_api, rev).await;
+}
+
+async fn restrict_delete_settings_and_direct(
+    manager: &Storage,
+    editor: &Storage,
+    collection: &CollectionId,
+    folder_id: &ItemId,
+    api_id: &ItemId,
+) {
+    forbidden_manager(
+        editor
+            .tree()
+            .set_project_settings(
+                collection.clone(),
+                ProjectSettings {
+                    restrict_delete_to_managers: true,
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    manager
+        .tree()
+        .set_project_settings(
+            collection.clone(),
+            ProjectSettings {
+                restrict_delete_to_managers: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("manager enables");
+    forbidden_manager(
+        editor
+            .tree()
+            .set_project_settings(collection.clone(), ProjectSettings::default())
+            .await,
+    );
+    editor
+        .tree()
+        .set_project_settings(
+            collection.clone(),
+            ProjectSettings {
+                public_docs: true,
+                restrict_delete_to_managers: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("editor updates public_docs while keeping flag");
+
+    forbidden_manager(editor.tree().delete(collection.clone(), api_id.clone()).await);
+    forbidden_manager(editor.tree().delete(collection.clone(), folder_id.clone()).await);
+}
+
+async fn restrict_delete_replace(
+    editor: &Storage,
+    collection: &CollectionId,
+    folder_id: &ItemId,
+    keep_api: &ItemId,
+) -> u64 {
+    let at = editor.tree().config(collection.clone()).await.expect("config");
+    let mut toggle_off = at.config.clone();
+    toggle_off.settings.restrict_delete_to_managers = false;
+    forbidden_manager(
+        editor
+            .tree()
+            .replace(collection.clone(), toggle_off, Some(at.revision))
+            .await,
+    );
+
+    let mut drop_folder = at.config.clone();
+    drop_folder.folders.retain(|f| &f.id != folder_id);
+    drop_folder.top_order.retain(|id| id != folder_id);
+    forbidden_manager(
+        editor
+            .tree()
+            .replace(collection.clone(), drop_folder, Some(at.revision))
+            .await,
+    );
+
+    let mut drop_api = at.config.clone();
+    drop_api.apis.retain(|a| &a.id != keep_api);
+    drop_api.top_order.retain(|id| id != keep_api);
+    forbidden_manager(
+        editor
+            .tree()
+            .replace(collection.clone(), drop_api, Some(at.revision))
+            .await,
+    );
+
+    let mut non_deleting = at.config.clone();
+    if let Some(target) = non_deleting.apis.iter_mut().find(|a| &a.id == keep_api) {
+        target.name = "kept-renamed".into();
+    }
+    editor
+        .tree()
+        .replace(collection.clone(), non_deleting, Some(at.revision))
+        .await
+        .expect("editor non-deleting replace succeeds")
+}
+
+async fn restrict_delete_merge_and_unlock(
+    manager: &Storage,
+    editor: &Storage,
+    collection: &CollectionId,
+    folder_id: &ItemId,
+    api_id: &ItemId,
+    keep_api: &ItemId,
+    rev: u64,
+) {
+    for ops in [
+        vec![ProjectOp::Delete { item: api_id.clone() }],
+        vec![ProjectOp::Delete {
+            item: folder_id.clone(),
+        }],
+        vec![ProjectOp::ProjectSettings {
+            settings: ProjectSettings::default(),
+        }],
+    ] {
+        forbidden_manager(
+            editor
+                .tree()
+                .merge(collection.clone(), ProjectChanges { ops }, Some(rev))
+                .await,
+        );
+    }
+
+    let rev = editor
+        .tree()
+        .merge(
+            collection.clone(),
+            ProjectChanges {
+                ops: vec![ProjectOp::SaveRequest {
+                    api: keep_api.clone(),
+                    request: HttpRequest {
+                        uri: "/kept".into(),
+                        ..Default::default()
+                    },
+                }],
+            },
+            Some(rev),
+        )
+        .await
+        .expect("editor non-deleting merge succeeds");
+
+    let loaded = manager.tree().load(collection.clone()).await.expect("load");
+    assert!(loaded.folders.iter().any(|f| &f.id == folder_id));
+    assert!(loaded.apis.iter().any(|a| &a.id == api_id));
+    assert!(loaded.apis.iter().any(|a| &a.id == keep_api));
+
+    let rev = manager
+        .tree()
+        .merge(
+            collection.clone(),
+            ProjectChanges {
+                ops: vec![ProjectOp::Delete { item: keep_api.clone() }],
+            },
+            Some(rev),
+        )
+        .await
+        .expect("manager merge delete succeeds");
+    manager
+        .tree()
+        .delete(collection.clone(), api_id.clone())
+        .await
+        .expect("manager direct delete succeeds");
+    let mut cfg = manager.tree().config(collection.clone()).await.expect("cfg").config;
+    cfg.folders.retain(|f| &f.id != folder_id);
+    cfg.top_order.retain(|id| id != folder_id);
+    cfg.settings.restrict_delete_to_managers = false;
+    manager
+        .tree()
+        .replace(collection.clone(), cfg, Some(rev + 1))
+        .await
+        .expect("manager replace delete and unlock succeeds");
+
+    let extra = manager
+        .tree()
+        .create_api(collection.clone(), None, "extra".into())
+        .await
+        .expect("extra")
+        .item
+        .id;
+    editor
+        .tree()
+        .delete(collection.clone(), extra)
+        .await
+        .expect("editor deletes after manager unlocks");
 }

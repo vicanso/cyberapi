@@ -4,7 +4,6 @@
 //! Each value is two constants under their own gate, desktop first, so
 //! changing one cannot move the other.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// How often an open project asks whether another reader changed it
@@ -72,17 +71,47 @@ pub const PRESENCE_DEBOUNCE: Duration = Duration::from_millis(300);
 /// a minute apart, and back to every beat as soon as the tab shows.
 pub const HIDDEN_EVERY: u32 = 6;
 
-static PAGE_HIDDEN: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
+mod page_visibility {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static PAGE_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn hidden() -> bool {
+        PAGE_HIDDEN.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_visible(visible: bool) {
+        PAGE_HIDDEN.store(!visible, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod page_visibility {
+    use std::cell::Cell;
+
+    thread_local! {
+        static PAGE_HIDDEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn hidden() -> bool {
+        PAGE_HIDDEN.with(Cell::get)
+    }
+
+    pub(super) fn set_visible(visible: bool) {
+        PAGE_HIDDEN.with(|hidden| hidden.set(!visible));
+    }
+}
 
 /// Whether nobody can see the app: a browser page in a background tab. The
 /// desktop never says so.
 pub fn page_hidden() -> bool {
-    PAGE_HIDDEN.load(Ordering::Relaxed)
+    page_visibility::hidden()
 }
 
 /// The browser page's `visibilitychange`, handed in by `cyberapi-web`.
 pub fn set_page_visible(visible: bool) {
-    PAGE_HIDDEN.store(!visible, Ordering::Relaxed);
+    page_visibility::set_visible(visible);
 }
 
 #[cfg(test)]

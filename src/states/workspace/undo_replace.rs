@@ -3,6 +3,7 @@
 use super::{WorkspaceEvent, WorkspaceState};
 use crate::states::{AppStore, run_serial};
 use cyberapi_core::ItemId;
+use cyberapi_core::access::CollectionRole;
 use cyberapi_core::import::ImportItem;
 use cyberapi_core::model::{ApiSetting, Collection, VariableCategory};
 use cyberapi_core::sync::{self, OutlineAt, ProjectConfig};
@@ -29,11 +30,22 @@ impl WorkspaceState {
     /// F3.6. The view asks first. What was removed leaves the reader's state
     /// too: selection, pins, open folders.
     pub fn delete(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        if !self.can_delete_item(&id) {
+            if self.editable() {
+                cx.emit(WorkspaceEvent::Failed(StoreError::Forbidden {
+                    needed: CollectionRole::Manager,
+                }));
+            }
+            return;
+        }
         self.delete_told(id, true, cx);
     }
 
     /// Deletes `id`; `told`: the reader is told, and offered to undo it.
     pub(super) fn delete_told(&mut self, id: ItemId, told: bool, cx: &mut Context<Self>) {
+        if !self.can_delete_item(&id) {
+            return;
+        }
         // The undo snapshot is this tree. A stub would put an empty request back.
         let ids = self.apis_in(Some(&id));
         if !self.bodies_present(&ids) {
@@ -109,7 +121,12 @@ impl WorkspaceState {
         moving: bool,
         cx: &mut Context<Self>,
     ) {
-        if moving && !self.editable() || target.id == self.collection.id {
+        if (moving && !self.can_delete_item(&id)) || target.id == self.collection.id {
+            if moving && self.editable() && target.id != self.collection.id {
+                cx.emit(WorkspaceEvent::Failed(StoreError::Forbidden {
+                    needed: CollectionRole::Manager,
+                }));
+            }
             return;
         }
         let ids = self.apis_in(Some(&id));

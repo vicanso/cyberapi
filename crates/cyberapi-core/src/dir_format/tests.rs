@@ -280,6 +280,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
             protected_environments: vec![env_prod.clone()],
             environment_colors: env_colors,
             public_docs: true,
+            restrict_delete_to_managers: true,
             pre_request_script: "console.log('project pre');".into(),
             post_response_script: "console.log('project post');".into(),
             shared_script: "export function sign(v) {\n  return 'p:' + v;\n}".into(),

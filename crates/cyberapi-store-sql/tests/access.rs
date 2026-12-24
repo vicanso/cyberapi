@@ -1597,3 +1597,36 @@ async fn postgres_run_records_visibility() {
 async fn mysql_run_records_visibility() {
     run_records_visibility("CYBERAPI_TEST_MYSQL").await;
 }
+
+async fn restrict_delete_rules(variable: &str) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let store = SqlStore::connect(&url).await.expect("connect");
+    let (manager_id, editor_id) = (account(&store, "mgr").await, account(&store, "edt").await);
+    let (manager, editor) = (store.scoped(manager_id.clone()), store.scoped(editor_id.clone()));
+    let project = manager
+        .collections()
+        .create(NewCollection {
+            name: "guarded".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("project");
+    store
+        .set_grant(&project.id, &Grantee::Account(editor_id), Some(CollectionRole::Editor))
+        .await
+        .expect("grant editor");
+    cyberapi_store::conformance::restrict_delete_to_managers(&manager, &editor, &project.id).await;
+}
+
+#[tokio::test]
+async fn postgres_restrict_delete_to_managers() {
+    restrict_delete_rules("CYBERAPI_TEST_POSTGRES").await;
+}
+
+#[tokio::test]
+async fn mysql_restrict_delete_to_managers() {
+    restrict_delete_rules("CYBERAPI_TEST_MYSQL").await;
+}

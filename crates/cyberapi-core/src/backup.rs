@@ -483,6 +483,7 @@ mod tests {
                         .collect(),
                     // The online page can be opened without signing in.
                     public_docs: true,
+                    restrict_delete_to_managers: true,
                     ..Default::default()
                 },
             )],

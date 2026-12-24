@@ -938,4 +938,41 @@ mod tests {
             "Renamed Me"
         );
     }
+
+    #[test]
+    fn restrict_delete_to_managers_merges_disjointly_and_conflicts_on_mismatch() {
+        let base = base_cfg();
+        let mut mine = base.clone();
+        mine.apis[0].request.body = r#"{"u":"edited"}"#.into();
+        let mut theirs = base.clone();
+        theirs.settings.restrict_delete_to_managers = true;
+
+        let auto = merge_configs(Some(&base), &mine, &theirs);
+        assert!(auto.conflicts.is_empty(), "{:?}", auto.conflicts);
+        assert!(auto.merged.settings.restrict_delete_to_managers);
+        assert_eq!(
+            auto.merged
+                .apis
+                .iter()
+                .find(|a| a.id == "a-login".into())
+                .expect("login")
+                .request
+                .body,
+            r#"{"u":"edited"}"#
+        );
+
+        let mut mine_conflict = base.clone();
+        mine_conflict.settings.restrict_delete_to_managers = true;
+        let conflict = merge_configs(None, &mine_conflict, &base);
+        assert!(
+            conflict
+                .conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::ProjectSettings(_)))
+        );
+        let kept_mine = conflict.apply_all(ConflictChoice::Mine);
+        assert!(kept_mine.settings.restrict_delete_to_managers);
+        let kept_theirs = conflict.apply_all(ConflictChoice::Theirs);
+        assert!(!kept_theirs.settings.restrict_delete_to_managers);
+    }
 }

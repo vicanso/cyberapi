@@ -83,7 +83,10 @@ pub fn store_error(error: &StoreError) -> String {
             Refusal::MonitorBusy => t!("errors.refused_monitor_busy").into(),
             Refusal::BadChannelUrl => t!("errors.refused_bad_channel_url").into(),
         },
-        StoreError::Forbidden { .. } => t!("errors.forbidden").into(),
+        StoreError::Forbidden { needed } => match needed {
+            CollectionRole::Manager => t!("errors.forbidden_manager").into(),
+            _ => t!("errors.forbidden").into(),
+        },
         StoreError::NameRequired => t!("errors.name_required").into(),
         StoreError::Stale { .. } => t!("errors.stale").into(),
         StoreError::IdTaken { .. } => t!("errors.id_taken").into(),
@@ -270,5 +273,17 @@ mod tests {
             super::imported_notice_in("zh-CN", 1, 2, None),
             "已导入 1 个接口、2 个目录。"
         );
+    }
+
+    #[test]
+    fn forbidden_manager_store_error_is_distinct() {
+        let mgr = super::store_error(&StoreError::Forbidden {
+            needed: CollectionRole::Manager,
+        });
+        let edt = super::store_error(&StoreError::Forbidden {
+            needed: CollectionRole::Editor,
+        });
+        assert_ne!(mgr, edt);
+        assert!(!mgr.trim().is_empty());
     }
 }

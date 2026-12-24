@@ -443,15 +443,7 @@ impl Scoped {
                 folder.settings = own;
             }
         }
-        let project = sqlx::query(self.dialect.sql(sql::PROJECT_SETTINGS_OF))
-            .bind(id.clone())
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(db)?
-            .map(|row| rows::text(&row, 0))
-            .transpose()?
-            .map(|text| settings_of(&text))
-            .unwrap_or_default();
+        let project = self.project_settings_of(conn, collection).await?;
         let top_order = match sqlx::query(self.dialect.sql(sql::TOP_ORDER_OF))
             .bind(id)
             .fetch_optional(&mut *conn)
@@ -639,6 +631,22 @@ impl Scoped {
                 .map_err(db)?;
         }
         Ok(())
+    }
+
+    async fn project_settings_of(
+        &self,
+        conn: &mut AnyConnection,
+        collection: &CollectionId,
+    ) -> Result<ProjectSettings, StoreError> {
+        Ok(sqlx::query(self.dialect.sql(sql::PROJECT_SETTINGS_OF))
+            .bind(collection.as_str().to_string())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+            .map(|row| rows::text(&row, 0))
+            .transpose()?
+            .map(|text| settings_of(&text))
+            .unwrap_or_default())
     }
 
     /// What a project sets (#66), as [`Self::write_folder_settings`].
@@ -1108,7 +1116,16 @@ impl TreeStore for Scoped {
     fn set_project_settings(&self, collection: CollectionId, settings: ProjectSettings) -> StoreFuture<()> {
         self.run(|this| async move {
             let mut tx = this.pool.begin().await.map_err(db)?;
-            this.require(&mut tx, &collection, CollectionRole::Editor).await?;
+            let role = this.require(&mut tx, &collection, CollectionRole::Editor).await?;
+            this.lock(&mut tx, &collection).await?;
+            if role < CollectionRole::Manager {
+                let stored = this.project_settings_of(&mut tx, &collection).await?;
+                if settings.restrict_delete_to_managers != stored.restrict_delete_to_managers {
+                    return Err(StoreError::Forbidden {
+                        needed: CollectionRole::Manager,
+                    });
+                }
+            }
             this.write_project_settings(&mut tx, &collection, &settings).await?;
             this.touch(&mut tx, &collection).await?;
             tx.commit().await.map_err(db)?;
@@ -1210,8 +1227,18 @@ impl TreeStore for Scoped {
     fn delete(&self, collection: CollectionId, item: ItemId) -> StoreFuture<Removal> {
         self.run(|this| async move {
             let mut tx = this.pool.begin().await.map_err(db)?;
-            this.require(&mut tx, &collection, CollectionRole::Editor).await?;
+            let role = this.require(&mut tx, &collection, CollectionRole::Editor).await?;
             this.lock(&mut tx, &collection).await?;
+            if role < CollectionRole::Manager
+                && this
+                    .project_settings_of(&mut tx, &collection)
+                    .await?
+                    .restrict_delete_to_managers
+            {
+                return Err(StoreError::Forbidden {
+                    needed: CollectionRole::Manager,
+                });
+            }
             let removal = this.tree_skeleton(&mut tx, &collection).await?.plan_remove(&item)?;
             for (statement, ids) in [(sql::FOLDER_DELETE, &removal.folders), (sql::API_DELETE, &removal.apis)] {
                 for id in ids {
@@ -1329,6 +1356,24 @@ impl Scoped {
             }
             // G4: what it was, kept before it is replaced.
             let (before, version_id, actor) = this.keep_version(&mut tx, &current, system_actor).await?;
+            if role < CollectionRole::Manager {
+                if config.settings.restrict_delete_to_managers != before.settings.restrict_delete_to_managers {
+                    return Err(StoreError::Forbidden {
+                        needed: CollectionRole::Manager,
+                    });
+                }
+                if before.settings.restrict_delete_to_managers {
+                    let next_folders: HashSet<&str> = config.folders.iter().map(|f| f.id.as_str()).collect();
+                    let next_apis: HashSet<&str> = config.apis.iter().map(|a| a.id.as_str()).collect();
+                    if before.folders.iter().any(|f| !next_folders.contains(f.id.as_str()))
+                        || before.apis.iter().any(|a| !next_apis.contains(a.id.as_str()))
+                    {
+                        return Err(StoreError::Forbidden {
+                            needed: CollectionRole::Manager,
+                        });
+                    }
+                }
+            }
             let id = collection.as_str().to_string();
             // PERF-7: only an id the project did not have may be another
             // project's; asked one at a time, a sync of a big project asked

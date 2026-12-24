@@ -27,6 +27,7 @@ struct MergedSettingsFields {
     auth: Option<crate::auth::Auth>,
     source: Option<Option<crate::model::ImportSource>>,
     public_docs: Option<bool>,
+    restrict_delete_to_managers: Option<bool>,
     pre_request_script: Option<String>,
     post_response_script: Option<String>,
     shared_script: Option<String>,
@@ -64,6 +65,11 @@ impl MergedSettingsFields {
                 mine.public_docs
             } else {
                 theirs.public_docs
+            }),
+            restrict_delete_to_managers: self.restrict_delete_to_managers.unwrap_or(if mine_side {
+                mine.restrict_delete_to_managers
+            } else {
+                theirs.restrict_delete_to_managers
             }),
             pre_request_script: self
                 .pre_request_script
@@ -104,6 +110,14 @@ pub(super) fn merge_project_settings(
         ),
         public_docs: pick_opt(
             merge_scalar(base.map(|b| &b.public_docs), &mine.public_docs, &theirs.public_docs),
+            &mut conflicted,
+        ),
+        restrict_delete_to_managers: pick_opt(
+            merge_scalar(
+                base.map(|b| &b.restrict_delete_to_managers),
+                &mine.restrict_delete_to_managers,
+                &theirs.restrict_delete_to_managers,
+            ),
             &mut conflicted,
         ),
         pre_request_script: pick_opt(

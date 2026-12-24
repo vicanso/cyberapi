@@ -643,3 +643,248 @@ async fn a_viewer_has_nothing_to_sync(cx: &mut TestAppContext) {
     assert!(!unsynced(&state, cx));
     assert!(told.borrow().is_empty());
 }
+
+struct Editing(MemoryStore);
+
+impl cyberapi_store::CollectionStore for Editing {
+    fn list(&self) -> cyberapi_store::StoreFuture<Vec<Collection>> {
+        let call = self.0.list();
+        Box::pin(async move {
+            let mut found = call.await?;
+            for collection in &mut found {
+                collection.role = CollectionRole::Editor;
+            }
+            Ok(found)
+        })
+    }
+
+    fn get(&self, id: cyberapi_core::CollectionId) -> cyberapi_store::StoreFuture<Collection> {
+        let call = self.0.get(id);
+        Box::pin(async move {
+            Ok(Collection {
+                role: CollectionRole::Editor,
+                ..call.await?
+            })
+        })
+    }
+
+    fn create(&self, input: NewCollection) -> cyberapi_store::StoreFuture<Collection> {
+        self.0.create(input)
+    }
+
+    fn update(
+        &self,
+        id: cyberapi_core::CollectionId,
+        edit: cyberapi_store::CollectionEdit,
+    ) -> cyberapi_store::StoreFuture<Collection> {
+        self.0.update(id, edit)
+    }
+
+    fn delete(&self, id: cyberapi_core::CollectionId) -> cyberapi_store::StoreFuture<()> {
+        cyberapi_store::CollectionStore::delete(&self.0, id)
+    }
+
+    fn api_counts(
+        &self,
+    ) -> cyberapi_store::StoreFuture<std::collections::BTreeMap<cyberapi_core::CollectionId, usize>> {
+        self.0.api_counts()
+    }
+}
+
+#[gpui_kit::test]
+async fn editor_deletion_restriction_blocks_synced_items_but_keeps_local_and_scratch(cx: &mut TestAppContext) {
+    use cyberapi_core::model::ProjectSettings;
+
+    let memory = MemoryStore::new();
+    let manager_storage = memory.storage();
+    let col = project(&manager_storage).await;
+    let synced_folder = manager_storage
+        .tree()
+        .create_folder(col.id.clone(), None, "synced-folder".into())
+        .await
+        .expect("folder")
+        .item
+        .id;
+    let synced_api = manager_storage
+        .tree()
+        .create_api(col.id.clone(), Some(synced_folder.clone()), "synced-api".into())
+        .await
+        .expect("api")
+        .item
+        .id;
+    let target_col = project(&manager_storage).await;
+    manager_storage
+        .tree()
+        .set_project_settings(
+            col.id.clone(),
+            ProjectSettings {
+                restrict_delete_to_managers: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("restrict");
+
+    let editor_storage = Storage::new(
+        Arc::new(Editing(memory.clone())),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory),
+    );
+    cx.update(|cx| {
+        AppStore::init(
+            manager_storage.clone(),
+            sender(&manager_storage, false).engine,
+            Default::default(),
+            Default::default(),
+            cx,
+        );
+    });
+    let editor_col = editor_storage.collections().get(col.id.clone()).await.expect("get");
+    let (state, told) = open_copy(&editor_storage, editor_col, cx);
+
+    // Synced folder & API are blocked from deletion/moving for Editors, while copy stays allowed.
+    state.read_with(cx, |s, _| {
+        assert!(!s.can_delete_item(&synced_folder));
+        assert!(!s.can_delete_item(&synced_api));
+    });
+    state.update(cx, |s, cx| s.delete(synced_api.clone(), cx));
+    cx.run_until_parked();
+    assert!(told.borrow().iter().any(|ev| ev.contains("Forbidden")));
+    assert_eq!(find(&state, "synced-api", cx), synced_api);
+
+    let failed_len = told.borrow().len();
+    state.update(cx, |s, cx| {
+        s.transfer(synced_api.clone(), target_col.clone(), None, true, cx);
+    });
+    cx.run_until_parked();
+    assert!(told.borrow()[failed_len..].iter().any(|ev| ev.contains("Forbidden")));
+    assert!(
+        manager_storage
+            .tree()
+            .load(target_col.id.clone())
+            .await
+            .expect("target")
+            .apis
+            .is_empty()
+    );
+
+    // Copy (`moving: false`) still works for Editor.
+    state.update(cx, |s, cx| {
+        s.transfer(synced_api.clone(), target_col.clone(), None, false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        manager_storage
+            .tree()
+            .load(target_col.id.clone())
+            .await
+            .expect("target")
+            .apis
+            .len(),
+        1
+    );
+
+    // Editor cannot toggle `restrict_delete_to_managers` off via `set_project_settings`.
+    let before_settings_len = told.borrow().len();
+    state.update(cx, |s, cx| s.set_project_settings(ProjectSettings::default(), cx));
+    cx.run_until_parked();
+    assert!(
+        told.borrow()[before_settings_len..]
+            .iter()
+            .any(|ev| ev.contains("Forbidden"))
+    );
+    assert!(state.read_with(cx, |s, _| s.project_settings().restrict_delete_to_managers));
+}
+
+#[gpui_kit::test]
+async fn editor_deletion_restriction_keeps_scratch_local_and_manager_powers(cx: &mut TestAppContext) {
+    use cyberapi_core::model::ProjectSettings;
+
+    let memory = MemoryStore::new();
+    let manager_storage = memory.storage();
+    let col = project(&manager_storage).await;
+    let synced_api = manager_storage
+        .tree()
+        .create_api(col.id.clone(), None, "synced-api".into())
+        .await
+        .expect("api")
+        .item
+        .id;
+    manager_storage
+        .tree()
+        .set_project_settings(
+            col.id.clone(),
+            ProjectSettings {
+                restrict_delete_to_managers: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("restrict");
+
+    let editor_storage = Storage::new(
+        Arc::new(Editing(memory.clone())),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory.clone()),
+        Arc::new(memory),
+    );
+    cx.update(|cx| {
+        AppStore::init(
+            manager_storage.clone(),
+            sender(&manager_storage, false).engine,
+            Default::default(),
+            Default::default(),
+            cx,
+        );
+    });
+    let editor_col = editor_storage.collections().get(col.id.clone()).await.expect("get");
+    let (state, told) = open_copy(&editor_storage, editor_col, cx);
+
+    // Editor CAN still delete their own `scratch` tabs and `local_only` items!
+    state.update(cx, |s, cx| s.new_scratch("Editor Scratch".into(), cx));
+    cx.run_until_parked();
+    let scratch_id = state.read_with(cx, |s, _| s.selected().cloned()).expect("scratch");
+    assert!(state.read_with(cx, |s, _| s.can_delete_item(&scratch_id)));
+    state.update(cx, |s, cx| s.close_tab(&scratch_id, cx));
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |s, _| !s.is_scratch(&scratch_id)));
+
+    state.update(cx, |s, cx| s.create_api(None, "local-item".into(), cx));
+    cx.run_until_parked();
+    let local_api = find(&state, "local-item", cx);
+    state.update(cx, |s, cx| s.set_local(&local_api, true, cx));
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |s, _| s.can_delete_item(&local_api)));
+    state.update(cx, |s, cx| s.delete(local_api.clone(), cx));
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |s, _| s.tree().get(&local_api).is_none()));
+
+    // Directory import dropping synced items is blocked for Editor.
+    let mut cfg = manager_storage.tree().config(col.id.clone()).await.expect("cfg").config;
+    cfg.apis.retain(|a| a.id != synced_api);
+    cfg.top_order.retain(|id| id != &synced_api);
+    let before_dir_len = told.borrow().len();
+    state.update(cx, |s, cx| s.apply_dir_import(cfg, cx));
+    cx.run_until_parked();
+    assert!(
+        told.borrow()[before_dir_len..]
+            .iter()
+            .any(|ev| ev.contains("Forbidden"))
+    );
+    assert_eq!(find(&state, "synced-api", cx), synced_api);
+
+    // Manager can still delete synced items when `restrict_delete_to_managers` is enabled.
+    let mgr_col = manager_storage.collections().get(col.id.clone()).await.expect("mgr");
+    let (mgr_state, _) = open_copy(&manager_storage, mgr_col, cx);
+    assert!(mgr_state.read_with(cx, |s, _| s.can_delete_item(&synced_api)));
+    mgr_state.update(cx, |s, cx| s.delete(synced_api.clone(), cx));
+    cx.run_until_parked();
+    assert!(mgr_state.read_with(cx, |s, _| s.tree().get(&synced_api).is_none()));
+}

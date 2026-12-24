@@ -127,6 +127,10 @@ pub struct ProjectSettings {
     /// values stay masked either way.
     #[serde(default, skip_serializing_if = "is_false")]
     pub public_docs: bool,
+    /// #103: when enabled on a server project, only Managers may delete synced
+    /// APIs or folders (or turn this setting off).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restrict_delete_to_managers: bool,
     /// A5: pre-request JavaScript run before every API in this project.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pre_request_script: String,
@@ -709,6 +713,28 @@ mod tests {
             !serde_json::to_string(&ProjectSettings::default())
                 .expect("empty")
                 .contains("publicDocs")
+        );
+    }
+
+    #[test]
+    fn restrict_delete_to_managers_defaults_off_and_round_trips() {
+        let stored: ProjectSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(!stored.restrict_delete_to_managers);
+        assert!(stored.is_empty());
+
+        let restricted = ProjectSettings {
+            restrict_delete_to_managers: true,
+            ..Default::default()
+        };
+        assert!(!restricted.is_empty());
+        let text = serde_json::to_string(&restricted).expect("json");
+        assert!(text.contains("restrictDeleteToManagers"), "{text}");
+        let back: ProjectSettings = serde_json::from_str(&text).expect("back");
+        assert!(back.restrict_delete_to_managers);
+        assert!(
+            !serde_json::to_string(&ProjectSettings::default())
+                .expect("empty")
+                .contains("restrictDeleteToManagers")
         );
     }
 

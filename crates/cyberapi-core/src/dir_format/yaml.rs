@@ -44,6 +44,8 @@ pub(crate) struct DirProjectSettings {
     pub source: Option<ImportSource>,
     #[serde(skip_serializing_if = "is_false")]
     pub public_docs: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub restrict_delete_to_managers: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pre_request_script: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -509,6 +511,7 @@ pub(crate) fn assemble_project_settings(
         protected_environments,
         environment_colors,
         public_docs: settings.public_docs,
+        restrict_delete_to_managers: settings.restrict_delete_to_managers,
         pre_request_script: settings.pre_request_script,
         post_response_script: settings.post_response_script,
         shared_script: settings.shared_script,

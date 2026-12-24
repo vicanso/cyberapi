@@ -356,6 +356,13 @@ mod tests {
         assert!(ws.read_with(cx, |s, _| s.peers().is_empty()));
 
         // `page_hidden()` suppresses non-leaving heartbeats cleanly.
+        struct VisibleGuard;
+        impl Drop for VisibleGuard {
+            fn drop(&mut self) {
+                crate::set_page_visible(true);
+            }
+        }
+        let _visible_guard = VisibleGuard;
         crate::set_page_visible(false);
         let count_before = transport.sent.lock().expect("lock").len();
         ws.update(cx, |s, cx| s.select(&synced_api.id, cx));
@@ -363,7 +370,6 @@ mod tests {
         cx.executor().advance_clock(pacing::PRESENCE_DEBOUNCE);
         cx.run_until_parked();
         assert_eq!(transport.sent.lock().expect("lock").len(), count_before);
-        crate::set_page_visible(true);
     }
 
     #[gpui_kit::test]

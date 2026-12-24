@@ -1836,3 +1836,50 @@ async fn scheduled_source_sync_end_to_end() {
         err_statuses[0]
     );
 }
+
+#[tokio::test]
+async fn restrict_delete_to_managers_enforces_roles_over_bridge() {
+    use cyberapi_core::access::{CollectionRole, Grantee};
+    use cyberapi_store::conformance;
+
+    let Some(bridge) = fresh_bridge().await else { return };
+    let (router, admin_cookie) = signed_in_router(&bridge).await;
+    let admin = BridgeStore::new(Arc::new(RouterTransport {
+        router: router.clone(),
+        cookie: admin_cookie,
+        model: Some(MODEL),
+    }));
+    let invited = admin.directory().create_invite(None).await.expect("invite");
+    let form =
+        json!({"token": invited.token, "name": "editor", "displayName": "Editor", "password": "editors password"});
+    let (status, set_cookie, body) = send(&router, "POST", "/v1/invite/accept", None, Some(form)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let editor = BridgeStore::new(Arc::new(RouterTransport {
+        router,
+        cookie: cookie_pair(&set_cookie.expect("editor cookie")),
+        model: Some(MODEL),
+    }));
+
+    let manager_storage = admin.storage();
+    let editor_storage = editor.storage();
+    let project = manager_storage
+        .collections()
+        .create(NewCollection {
+            name: "bridge-guarded".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("project");
+    let editor_account = editor.directory().me().await.expect("me").account.id;
+    admin
+        .directory()
+        .set_grant(
+            project.id.clone(),
+            Grantee::Account(editor_account),
+            Some(CollectionRole::Editor),
+        )
+        .await
+        .expect("grant editor");
+
+    conformance::restrict_delete_to_managers(&manager_storage, &editor_storage, &project.id).await;
+}

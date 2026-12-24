@@ -357,6 +357,15 @@ impl TreePanel {
 
     fn remove_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, name, kind)) = self.editable_cursor(window, cx) {
+            if !self.state.read(cx).can_delete_item(&id) {
+                window.push_notification(
+                    gpui_kit::component::notification::Notification::warning(
+                        t!("project_auth.delete_restricted_notice").to_string(),
+                    ),
+                    cx,
+                );
+                return;
+            }
             confirm_delete(&self.state.downgrade(), id, &name, kind, window, cx);
         }
     }
@@ -1586,10 +1595,12 @@ fn item_menu(
         return menu;
     }
     let menu = local_item(menu, state, id, cx);
+    let can_delete = state.upgrade().is_some_and(|s| s.read(cx).can_delete_item(id));
     let (rename_view, rename_id, rename_name) = (view.clone(), id.clone(), name.to_string());
     let (delete_state, delete_id, delete_name) = (state.clone(), id.clone(), name.to_string());
     let (move_state, move_id, move_name) = (state.clone(), id.clone(), name.to_string());
     let (away_state, away_id, away_name) = (state.clone(), id.clone(), name.to_string());
+    let move_away = PopupMenuItem::new(t!("transfer.move").to_string()).icon(Icons::FolderInput);
     let menu = menu
         .separator()
         .item(
@@ -1600,13 +1611,13 @@ fn item_menu(
                 }),
         )
         // F5.
-        .item(
-            PopupMenuItem::new(t!("transfer.move").to_string())
-                .icon(Icons::FolderInput)
-                .on_click(move |_, window, cx| {
-                    open_transfer_dialog(away_state.clone(), away_id.clone(), away_name.clone(), true, window, cx)
-                }),
-        );
+        .item(if can_delete {
+            move_away.on_click(move |_, window, cx| {
+                open_transfer_dialog(away_state.clone(), away_id.clone(), away_name.clone(), true, window, cx)
+            })
+        } else {
+            move_away.disabled(true)
+        });
     // An API's copy, to change beside it.
     let menu = match kind {
         ItemKind::Api => {
@@ -1623,6 +1634,9 @@ fn item_menu(
         }
         ItemKind::Folder => menu,
     };
+    let delete_item = PopupMenuItem::new(t!("common.delete").to_string())
+        .icon(Icons::Trash)
+        .action(Box::new(Remove));
     menu.item(
         PopupMenuItem::new(t!("workspace.rename").to_string())
             .icon(Icons::Pencil)
@@ -1633,15 +1647,13 @@ fn item_menu(
                 });
             }),
     )
-    .item(
-        PopupMenuItem::new(t!("common.delete").to_string())
-            .icon(Icons::Trash)
-            .action(Box::new(Remove))
-            .danger()
-            .on_click(move |_, window, cx| {
-                confirm_delete(&delete_state, delete_id.clone(), &delete_name, kind, window, cx)
-            }),
-    )
+    .item(if can_delete {
+        delete_item.danger().on_click(move |_, window, cx| {
+            confirm_delete(&delete_state, delete_id.clone(), &delete_name, kind, window, cx)
+        })
+    } else {
+        delete_item.disabled(true)
+    })
 }
 
 /// Server-sync §3.4: an item made here, never synced, may stay the

@@ -4,6 +4,7 @@
 use super::{WorkspaceEvent, WorkspaceState};
 use crate::states::{AppStore, run_serial};
 use cyberapi_core::ItemId;
+use cyberapi_core::access::CollectionRole;
 use cyberapi_core::dir_format;
 use cyberapi_core::model::HttpRequest;
 use cyberapi_core::self_check::GitMirrorSnapshot;
@@ -112,6 +113,28 @@ impl WorkspaceState {
         if self.copy.is_some() && !self.collection.role.can_manage() {
             incoming.name = self.collection.name.clone();
             incoming.description = self.collection.description.clone();
+            incoming.settings.restrict_delete_to_managers = self.data.settings.restrict_delete_to_managers;
+            if self.data.settings.restrict_delete_to_managers {
+                let local = self.local_members();
+                let next_folders: HashSet<&ItemId> = incoming.folders.iter().map(|f| &f.id).collect();
+                let next_apis: HashSet<&ItemId> = incoming.apis.iter().map(|a| &a.id).collect();
+                let drops_synced = self
+                    .data
+                    .folders
+                    .iter()
+                    .any(|f| !local.contains(&f.id) && !next_folders.contains(&f.id))
+                    || self
+                        .data
+                        .apis
+                        .iter()
+                        .any(|a| !local.contains(&a.id) && !next_apis.contains(&a.id));
+                if drops_synced {
+                    cx.emit(WorkspaceEvent::Failed(StoreError::Forbidden {
+                        needed: CollectionRole::Manager,
+                    }));
+                    return;
+                }
+            }
         }
         self.flush_editors(cx);
         for api in self.kept.values() {

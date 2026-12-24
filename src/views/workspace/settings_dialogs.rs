@@ -18,16 +18,17 @@ use cyberapi_core::script::ScriptScope;
 use cyberapi_core::shared_script::{ExportedFunction, parse_exports};
 use cyberapi_core::{ItemId, Timestamp};
 use cyberapi_store_bridge::SourceSyncStatus;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 use rust_i18n::t;
 
@@ -476,21 +477,64 @@ pub fn open_folder_settings(workspace: &Entity<WorkspaceState>, id: ItemId, wind
     });
 }
 
+struct DeleteRestrictionToggle {
+    checked: bool,
+    can_manage: bool,
+}
+
+impl Render for DeleteRestrictionToggle {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.checked;
+        let can_manage = self.can_manage;
+        let note = if can_manage {
+            t!("project_auth.restrict_delete_hint").to_string()
+        } else {
+            t!("project_auth.restrict_delete_manager_only").to_string()
+        };
+        v_flex()
+            .id("project-restrict-delete-section")
+            .gap_1p5()
+            .child(
+                Checkbox::new("project-restrict-delete")
+                    .label(t!("project_auth.restrict_delete_label").to_string())
+                    .checked(checked)
+                    .disabled(!can_manage)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.can_manage {
+                            this.checked = !this.checked;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note))
+            .test_support()
+    }
+}
+
 #[derive(Clone)]
 struct ProjectEditors {
     editable: bool,
+    server_project: bool,
+    can_manage: bool,
     auth: Entity<AuthEditor>,
     scripts: Entity<ScriptFields>,
     shared: Entity<SharedScriptEditor>,
+    restrict_delete: Entity<DeleteRestrictionToggle>,
 }
 
-/// #66 / A5 / A13: the project's inherited auth, shared script, and pre/post scripts.
+/// #66 / A5 / A13 / #103: the project's inherited auth, shared script,
+/// pre/post scripts, and manager-only deletion setting.
 fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) -> ProjectEditors {
-    let (editable, pre, post, shared_src) = {
+    let (editable, server_project, can_manage, restrict_delete_to_managers, pre, post, shared_src) = {
         let ws = workspace.read(cx);
         let settings = ws.project_settings();
+        let server_project = ws.is_server_copy();
+        let can_manage = server_project && ws.collection().role.can_manage();
         (
             ws.editable(),
+            server_project,
+            can_manage,
+            settings.restrict_delete_to_managers,
             settings.pre_request_script.clone(),
             settings.post_response_script.clone(),
             settings.shared_script.clone(),
@@ -512,24 +556,38 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
         SharedScriptEditor::new(shared_src, ScriptScope::Project, Vec::new(), editable, window, cx)
             .with_workspace(workspace.clone())
     });
+    let restrict_delete = cx.new(|_| DeleteRestrictionToggle {
+        checked: restrict_delete_to_managers,
+        can_manage,
+    });
     ProjectEditors {
         editable,
+        server_project,
+        can_manage,
         auth,
         scripts,
         shared,
+        restrict_delete,
     }
 }
 
 fn save_project_settings_editors(workspace: &Entity<WorkspaceState>, editors: &ProjectEditors, cx: &mut App) {
     let (pre_request_script, post_response_script) = editors.scripts.read(cx).values(cx);
     let shared_script = editors.shared.read(cx).value(cx);
+    let current = workspace.read(cx).project_settings().clone();
+    let restrict_delete_to_managers = if editors.can_manage {
+        editors.restrict_delete.read(cx).checked
+    } else {
+        current.restrict_delete_to_managers
+    };
     // The rest of the project's settings stay (D3).
     let settings = ProjectSettings {
         auth: editors.auth.read(cx).auth(cx),
+        restrict_delete_to_managers,
         pre_request_script,
         post_response_script,
         shared_script,
-        ..workspace.read(cx).project_settings().clone()
+        ..current
     };
     workspace.update(cx, |state, cx| state.set_project_settings(settings, cx));
 }
@@ -560,6 +618,14 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
                         editors.auth.clone(),
                         cx,
                     ))
+                    .when(editors.server_project, |body| {
+                        body.child(section(
+                            t!("project_auth.permissions_title").to_string(),
+                            t!("project_auth.permissions_hint").to_string(),
+                            editors.restrict_delete.clone(),
+                            cx,
+                        ))
+                    })
                     .child(section(
                         t!("shared_script.title").to_string(),
                         t!("project_auth.shared_script_hint").to_string(),
@@ -579,250 +645,5 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Extras;
-    use crate::states::AppStore;
-    use cyberapi_core::prefs::AppPrefs;
-    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
-    use cyberapi_store::{MemoryStore, NewCollection};
-    use gpui_kit::component::Root;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct CountingEngine(Arc<AtomicUsize>);
-
-    impl HttpEngine for CountingEngine {
-        fn send(&self, _: PreparedRequest) -> SendFuture {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async {
-                Ok(cyberapi_core::response::Exchange {
-                    status: 200,
-                    body: br#"{"openapi":"3.0.3","paths":{"/v1/items":{"get":{"summary":"List items"}}}}"#.to_vec(),
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    struct Showing(Entity<FolderSettingsView>);
-
-    impl Render for Showing {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(self.0.clone())
-        }
-    }
-
-    /// B10: FolderSettingsView saves the source URL + periodic auto-sync +
-    /// interval, does not carry over auto-sync to a newly typed URL without
-    /// opt-in, and prunes the old source when cleared.
-    #[gpui_kit::test]
-    async fn folder_settings_periodic_sync_requires_per_url_opt_in_and_prunes_on_clear(cx: &mut TestAppContext) {
-        let store = MemoryStore::new();
-        let storage = store.storage();
-        let collection = pollster::block_on(storage.collections().create(NewCollection {
-            name: "p".into(),
-            ..Default::default()
-        }))
-        .expect("create");
-        let folder = pollster::block_on(
-            storage
-                .tree()
-                .create_folder(collection.id.clone(), None, "orders".into()),
-        )
-        .expect("folder")
-        .item
-        .id;
-
-        let sent = Arc::new(AtomicUsize::new(0));
-        let engine = Arc::new(CountingEngine(sent.clone()));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            AppStore::init(storage, engine, AppPrefs::default(), Extras::default(), cx);
-        });
-        let workspace = cx.new(|cx| {
-            let sender = AppStore::global(cx).sender(cx);
-            WorkspaceState::new(sender, collection, cx)
-        });
-        cx.run_until_parked();
-
-        let mut view = None;
-        let folder_id = folder.clone();
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(800.), px(600.)), |window, cx| {
-                let (_, _, built) = new_folder_settings_view(&workspace, folder_id, window, cx).expect("view");
-                view = Some(built.clone());
-                let showing = cx.new(|_| Showing(built));
-                Root::new(showing, window, cx)
-            })
-            .into();
-        let view = view.expect("built");
-        cx.run_until_parked();
-
-        // 1. Set URL + enable auto-sync with 5m interval and save.
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| {
-                view.source.update(cx, |s, cx| {
-                    s.set_value("https://orders.test/openapi.json", window, cx);
-                });
-                view.want_auto_sync = Some(true);
-                view.want_sync_interval = Some(5);
-                assert!(view.save(cx));
-            });
-        })
-        .expect("window");
-        cx.run_until_parked();
-        assert_eq!(sent.load(Ordering::Relaxed), 1, "initial auto-sync fetched and merged");
-        workspace.read_with(cx, |ws, _| {
-            assert_eq!(ws.folder_source(&folder), Some("https://orders.test/openapi.json"));
-            assert!(ws.auto_syncs_source("https://orders.test/openapi.json"));
-            assert_eq!(ws.source_sync_interval("https://orders.test/openapi.json"), 5);
-            assert_eq!(ws.tree_data().apis.len(), 1);
-        });
-
-        // 2. Typing a different URL without checking auto-sync does NOT carry over auto-sync!
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| {
-                view.source.update(cx, |s, cx| {
-                    s.set_value("http://10.0.0.8/openapi.json", window, cx);
-                });
-                assert_eq!(
-                    view.effective_sync("http://10.0.0.8/openapi.json", cx),
-                    (false, DEFAULT_SOURCE_SYNC_MINUTES)
-                );
-                assert!(view.save(cx));
-            });
-        })
-        .expect("window");
-        cx.run_until_parked();
-        assert_eq!(sent.load(Ordering::Relaxed), 1, "untrusted new URL was not fetched");
-        workspace.read_with(cx, |ws, _| {
-            assert_eq!(ws.folder_source(&folder), Some("http://10.0.0.8/openapi.json"));
-            assert!(!ws.auto_syncs_source("http://10.0.0.8/openapi.json"));
-        });
-
-        // 3. Opt in to the second URL, then clear the source URL and save -> prunes opt-in.
-        workspace.update(cx, |ws, cx| {
-            ws.set_auto_sync_source("http://10.0.0.8/openapi.json".into(), true, 15, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(sent.load(Ordering::Relaxed), 2);
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| {
-                view.source.update(cx, |s, cx| {
-                    s.set_value("", window, cx);
-                });
-                assert!(view.save(cx));
-            });
-        })
-        .expect("window");
-        cx.run_until_parked();
-        workspace.read_with(cx, |ws, _| {
-            assert_eq!(ws.folder_source(&folder), None);
-            assert!(!ws.auto_syncs_source("http://10.0.0.8/openapi.json"));
-        });
-    }
-
-    #[gpui_kit::test]
-    async fn folder_and_project_scripts_save_without_clobbering_other_settings(cx: &mut TestAppContext) {
-        let store = MemoryStore::new();
-        let storage = store.storage();
-        let collection = pollster::block_on(storage.collections().create(NewCollection {
-            name: "p".into(),
-            ..Default::default()
-        }))
-        .expect("create");
-        let folder = pollster::block_on(
-            storage
-                .tree()
-                .create_folder(collection.id.clone(), None, "orders".into()),
-        )
-        .expect("folder")
-        .item
-        .id;
-        pollster::block_on(storage.tree().set_folder_settings(
-            collection.id.clone(),
-            folder.clone(),
-            FolderSettings {
-                description: "keep-folder-desc".into(),
-                ..Default::default()
-            },
-        ))
-        .expect("folder settings");
-        pollster::block_on(storage.tree().set_project_settings(
-            collection.id.clone(),
-            ProjectSettings {
-                public_docs: true,
-                ..Default::default()
-            },
-        ))
-        .expect("project settings");
-
-        let engine = Arc::new(CountingEngine(Arc::new(AtomicUsize::new(0))));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            AppStore::init(storage, engine, AppPrefs::default(), Extras::default(), cx);
-        });
-        let workspace = cx.new(|cx| {
-            let sender = AppStore::global(cx).sender(cx);
-            WorkspaceState::new(sender, collection, cx)
-        });
-        cx.run_until_parked();
-
-        let mut folder_view = None;
-        let folder_id = folder.clone();
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(800.), px(600.)), |window, cx| {
-                let (_, _, built) = new_folder_settings_view(&workspace, folder_id, window, cx).expect("view");
-                folder_view = Some(built.clone());
-                let showing = cx.new(|_| Showing(built));
-                Root::new(showing, window, cx)
-            })
-            .into();
-        let folder_view = folder_view.expect("built");
-        cx.run_until_parked();
-
-        cx.update_window(window, |_, window, cx| {
-            folder_view.update(cx, |view, cx| {
-                view.shared_script.update(cx, |shared, cx| {
-                    shared.set_value("export function fHelper(x) { return x; }", window, cx);
-                });
-                view.scripts.update(cx, |scripts, cx| {
-                    scripts.set_values("pm.variables.set('f', '1');", "pm.test('ok', () => {});", window, cx);
-                });
-                assert!(view.save(cx));
-            });
-            let editors = project_settings_editors(&workspace, window, cx);
-            editors.shared.update(cx, |shared, cx| {
-                shared.set_value("export function pHelper() { return 'v1'; }", window, cx);
-            });
-            editors.scripts.update(cx, |scripts, cx| {
-                scripts.set_values("pm.variables.set('p', '2');", "console.log('done');", window, cx);
-            });
-            save_project_settings_editors(&workspace, &editors, cx);
-        })
-        .expect("window");
-        cx.run_until_parked();
-
-        workspace.read_with(cx, |ws, _| {
-            let saved_folder = ws.folder(&folder).expect("folder");
-            assert_eq!(saved_folder.settings.description, "keep-folder-desc");
-            assert_eq!(saved_folder.settings.pre_request_script, "pm.variables.set('f', '1');");
-            assert_eq!(saved_folder.settings.post_response_script, "pm.test('ok', () => {});");
-            assert_eq!(
-                saved_folder.settings.shared_script,
-                "export function fHelper(x) { return x; }"
-            );
-
-            let saved_project = ws.project_settings();
-            assert!(saved_project.public_docs);
-            assert_eq!(saved_project.pre_request_script, "pm.variables.set('p', '2');");
-            assert_eq!(saved_project.post_response_script, "console.log('done');");
-            assert_eq!(
-                saved_project.shared_script,
-                "export function pHelper() { return 'v1'; }"
-            );
-        });
-    }
-}
+#[path = "settings_dialogs_tests.rs"]
+mod tests;

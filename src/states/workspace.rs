@@ -532,6 +532,25 @@ impl WorkspaceState {
         self.collection.role.can_edit()
     }
 
+    /// Whether this workspace opens a server project working copy (`cyberapi-bridge`).
+    pub fn is_server_copy(&self) -> bool {
+        self.copy.is_some()
+    }
+
+    /// #103: whether the reader may delete `id` (or move it to another project).
+    /// Editors still delete their own `scratch` tabs and `local_only` items even
+    /// when `restrict_delete_to_managers` is enabled.
+    pub fn can_delete_item(&self, id: &ItemId) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        !(self.copy.is_some()
+            && !self.collection.role.can_manage()
+            && self.data.settings.restrict_delete_to_managers
+            && !self.is_scratch(id)
+            && !self.local_members().contains(id))
+    }
+
     pub fn storage(&self) -> &Storage {
         &self.sender.storage
     }

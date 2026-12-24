@@ -808,4 +808,14 @@ mod tests {
         assert!(s_text.contains("Ann Chen synced 1 change in Orders API (r7)"));
         assert!(!s_text.contains("Compare:"));
     }
+
+    #[test]
+    fn project_settings_restrict_delete_change_is_detected() {
+        let base = old();
+        let mut next = base.clone();
+        next.settings.restrict_delete_to_managers = true;
+        let diff = changes(&base, &next);
+        assert!(diff.settings);
+        assert_eq!(diff.summary().modified, 1);
+    }
 }

@@ -132,6 +132,7 @@ On the desktop, back up and restore in the same format as the earlier Tauri app.
 ## Teams
 
 - One binary or one Docker image, at the root or under a sub-path. Accounts come from invitations. Roles on a project are viewer, editor and manager. Share a project with accounts or teams, or move it to another team.
+- Project managers can enable **Only managers can delete synced APIs and folders** in **Project auth & scripts…** so editors keep full editing access (including deleting their own scratch tabs and local-only items) without deleting or moving away synced project items.
 - The desktop app signs in to the same server. The home page lists the team's projects as they appear. Upload a local project and keep its history. Edit a shared project offline and sync when you choose. If someone else changed it meanwhile, disjoint edits auto-merge item by item (APIs, folders, variables, environments, settings, and sibling order), and any conflicting items open a side-by-side diff resolver where you choose per item before syncing. On the web, keeping yours sends the APIs you changed and leaves the ones you never opened.
 - An API or a folder can stay local and out of that sync.
 - Shared server projects show subtle live teammate avatar/initial pills in the API tree and open tabs (excluding local-only and scratch items, with no revision bumps or database storage).
