@@ -70,6 +70,28 @@ jobs:
           scripts/dist-manifests.sh dist/SHA256SUMS "$GITHUB_REF_NAME" manifests
           if command -v ruby >/dev/null 2>&1; then
             ruby -c manifests/homebrew/Casks/cyberapi.rb
+            ruby -ryaml -e '
+              m = YAML.safe_load(File.read(ARGV[0]))
+              abort("invalid flathub manifest") unless m.is_a?(Hash) && m["id"] == "com.bigtree.cyberapi" && m["runtime"] == "org.freedesktop.Platform" && m["runtime-version"] == "24.08" && m["command"] == "cyberapi"
+            ' manifests/flathub/com.bigtree.cyberapi.yml
+          fi
+          jq empty manifests/scoop/bucket/cyberapi.json
+          bash -n manifests/aur/cyberapi-bin/PKGBUILD
+          grep -q '^pkgbase = cyberapi-bin$' manifests/aur/cyberapi-bin/.SRCINFO
+          grep -q '^pkgname = cyberapi-bin$' manifests/aur/cyberapi-bin/.SRCINFO
+          grep -q '^[[:space:]]source_x86_64 = ' manifests/aur/cyberapi-bin/.SRCINFO
+          grep -q '^[[:space:]]source_aarch64 = ' manifests/aur/cyberapi-bin/.SRCINFO
+          python3 -c '
+            import xml.etree.ElementTree as ET
+            root = ET.parse("resources/linux/com.bigtree.cyberapi.metainfo.xml").getroot()
+            assert root.findtext("id") == "com.bigtree.cyberapi"
+            assert root.findtext("project_license") == "Apache-2.0"
+          '
+          if command -v desktop-file-validate >/dev/null 2>&1; then
+            desktop-file-validate resources/linux/com.bigtree.cyberapi.desktop
+          fi
+          if command -v appstreamcli >/dev/null 2>&1; then
+            appstreamcli validate --no-net resources/linux/com.bigtree.cyberapi.metainfo.xml
           fi
       - uses: actions/upload-artifact@v7
         with:
@@ -123,3 +145,35 @@ jobs:
             exit 0
           fi
           scripts/publish-winget.sh manifests/winget "$GITHUB_REF_NAME"
+      - name: publish AUR package
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::warning::AUR_SSH_PRIVATE_KEY is not set — skipping AUR cyberapi-bin push"
+            exit 0
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$work/aur_key"
+          chmod 600 "$work/aur_key"
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org > "$work/known_hosts" 2>/dev/null
+          test -s "$work/known_hosts"
+          chmod 600 "$work/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $work/aur_key -o UserKnownHostsFile=$work/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+
+          git clone ssh://aur@aur.archlinux.org/cyberapi-bin.git "$work/aur"
+          cp manifests/aur/cyberapi-bin/PKGBUILD "$work/aur/PKGBUILD"
+          cp manifests/aur/cyberapi-bin/.SRCINFO "$work/aur/.SRCINFO"
+          (
+            cd "$work/aur"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if [ -n "$(git status --porcelain)" ]; then
+              git add PKGBUILD .SRCINFO
+              git commit -m "chore(cyberapi-bin): update to $GITHUB_REF_NAME"
+              git push origin HEAD:refs/heads/master
+            fi
+          )

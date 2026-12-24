@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.bigtree.cyberapi</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Cyber API</name>
+  <summary>A fast, native HTTP API client built with Rust and GPUI</summary>
+  <summary xml:lang="zh-CN">基于 Rust 和 GPUI 构建的原生高速 HTTP API 客户端</summary>
+  <description>
+    <p>
+      Cyber API is a fast, native desktop and self-hosted API client built with Rust and GPUI. It renders on the GPU so projects with thousands of endpoints open without lag.
+    </p>
+    <p xml:lang="zh-CN">
+      Cyber API 是基于 Rust 与 GPUI 构建的原生桌面与可自部署 API 客户端，通过 GPU 加速渲染，可流畅打开包含数千个接口的项目。
+    </p>
+    <ul>
+      <li>Supports REST, GraphQL with schema inspection, gRPC with server reflection and .proto loading, WebSocket, and Server-Sent Events (SSE) with AI stream aggregation</li>
+      <li>Inspects DNS, TCP, TLS, and server response timings, formats and filters JSON with JSONPath, and compares historical responses</li>
+      <li>Runs API assertions, CI suites, built-in load tests, Schema/Faker mock servers, and exports standalone HTML or Markdown documentation</li>
+      <li>Imports collections from Postman, Insomnia, OpenAPI/Swagger, Bruno, Hoppscotch, Yaak, Apidog, Paw, GraphQL SDL, and cURL</li>
+    </ul>
+  </description>
+  <developer id="com.bigtree">
+    <name>Tree Xie</name>
+  </developer>
+  <launchable type="desktop-id">com.bigtree.cyberapi.desktop</launchable>
+  <provides>
+    <binary>cyberapi</binary>
+  </provides>
+  <url type="homepage">https://github.com/vicanso/cyberapi</url>
+  <url type="bugtracker">https://github.com/vicanso/cyberapi/issues</url>
+  <url type="vcs-browser">https://github.com/vicanso/cyberapi</url>
+  <url type="help">https://github.com/vicanso/cyberapi/blob/main/docs/FEATURES.md</url>
+  <categories>
+    <category>Development</category>
+    <category>WebDevelopment</category>
+    <category>Network</category>
+  </categories>
+  <keywords>
+    <keyword>http</keyword>
+    <keyword>rest</keyword>
+    <keyword>api</keyword>
+    <keyword>graphql</keyword>
+    <keyword>grpc</keyword>
+    <keyword>websocket</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>HTTP workspace with request editor, formatted JSON response, and assertions</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/vicanso/cyberapi/main/docs/images/workspace.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>GraphQL query editor with schema inspection</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/vicanso/cyberapi/main/docs/images/graphql.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>DNS, TCP, TLS, and server timing breakdown</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/vicanso/cyberapi/main/docs/images/details.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.9.1" date="2026-12-21">
+      <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v0.9.1</url>
+    </release>
+    <release version="0.9.0" date="2026-12-20">
+      <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v0.9.0</url>
+    </release>
+    <release version="0.8.0" date="2026-12-12">
+      <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v0.8.0</url>
+    </release>
+    <release version="0.7.0" date="2026-11-26">
+      <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v0.7.0</url>
+    </release>
+  </releases>
+</component>

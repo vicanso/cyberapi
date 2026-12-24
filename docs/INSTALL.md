@@ -25,6 +25,23 @@ scoop bucket add vicanso https://github.com/vicanso/scoop-bucket
 scoop install cyberapi
 ```
 
+Arch Linux (AUR):
+
+```sh
+paru -S cyberapi-bin
+# or: yay -S cyberapi-bin
+```
+
+Linux (Flatpak / Flathub):
+
+Each release generates `flathub/com.bigtree.cyberapi.yml` (targeting `org.freedesktop.Platform//24.08`, using `resources/linux/com.bigtree.cyberapi.desktop` and `resources/linux/com.bigtree.cyberapi.metainfo.xml`) inside the `dist-manifests` workflow artifact alongside `aur/cyberapi-bin/{PKGBUILD,.SRCINFO}`:
+
+```sh
+flatpak install flathub com.bigtree.cyberapi
+```
+
+If the Flathub submission is not yet published for your architecture, download `com.bigtree.cyberapi.yml` from the release run's `dist-manifests` artifact and install it locally with `flatpak-builder --user --install --force-clean build-dir com.bigtree.cyberapi.yml`.
+
 ### Manual download
 
 Download from [Releases](https://github.com/vicanso/cyberapi/releases). Each release lists its files in `SHA256SUMS`; `sha256sum -c SHA256SUMS --ignore-missing` checks the ones you downloaded.
@@ -49,7 +66,7 @@ From *0.9.2* (and in `nightly` builds before then), every [release](https://gith
 | Windows (x86_64) | `cyberapi-<version>-x86_64-pc-windows-msvc-fast.zip` | |
 | Linux (x86_64, aarch64) | `cyberapi-<version>-<arch>-unknown-linux-gnu-fast.tar.gz` | Needs glibc 2.35 or newer. |
 
-Homebrew, winget, Scoop and `.deb` install the standard GPUI build (`gpui-pre`). The `-fast` build uses the same app name, bundle identifier and data directory — your projects, settings and cookies stay in place — and updates itself to the `-fast` build of future releases. **About CyberAPI** and **Settings → About** show `Renderer: GPUI` or `Renderer: GPUI Fast`; to switch back, install the standard package from the same release page.
+Homebrew, winget, Scoop, AUR (`cyberapi-bin`), Flatpak and `.deb` install the standard GPUI build (`gpui-pre`). The `-fast` build uses the same app name, bundle identifier and data directory — your projects, settings and cookies stay in place — and updates itself to the `-fast` build of future releases. **About CyberAPI** and **Settings → About** show `Renderer: GPUI` or `Renderer: GPUI Fast`; to switch back, install the standard package from the same release page.
 
 ## The command line
 

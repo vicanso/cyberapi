@@ -25,6 +25,23 @@ scoop bucket add vicanso https://github.com/vicanso/scoop-bucket
 scoop install cyberapi
 ```
 
+Arch Linux（AUR）：
+
+```sh
+paru -S cyberapi-bin
+# 或：yay -S cyberapi-bin
+```
+
+Linux（Flatpak / Flathub）：
+
+每次正式发布都会在 `dist-manifests` 工作流产物里一并生成 `aur/cyberapi-bin/{PKGBUILD,.SRCINFO}` 与 `flathub/com.bigtree.cyberapi.yml`（目标运行时为 `org.freedesktop.Platform//24.08`，配套使用 `resources/linux/` 下的 `.desktop` 与 AppStream 元数据）：
+
+```sh
+flatpak install flathub com.bigtree.cyberapi
+```
+
+如对应架构尚未在 Flathub 上架，可从发布运行产物 `dist-manifests` 下载 `com.bigtree.cyberapi.yml`，然后用 `flatpak-builder --user --install --force-clean build-dir com.bigtree.cyberapi.yml` 本地构建并安装。
+
 ### 手动下载
 
 从 [Releases](https://github.com/vicanso/cyberapi/releases) 下载。每个版本附带 `SHA256SUMS`，`sha256sum -c SHA256SUMS --ignore-missing` 可以校验已下载的文件。
@@ -49,7 +66,7 @@ scoop install cyberapi
 | Windows（x86_64） | `cyberapi-<版本>-x86_64-pc-windows-msvc-fast.zip` | |
 | Linux（x86_64、aarch64） | `cyberapi-<版本>-<架构>-unknown-linux-gnu-fast.tar.gz` | 需要 glibc 2.35 或更新。 |
 
-Homebrew、winget、Scoop 和 `.deb` 安装的是默认 GPUI 版（`gpui-pre`）。`-fast` 版使用相同的应用名、标识符和数据目录——项目、设置和 Cookie 都会保留——之后的自动更新也会继续获取 `-fast` 版。**关于 CyberAPI** 和**设置 → 关于**中的“渲染引擎”会显示 `GPUI` 或 `GPUI Fast`；如需切回默认版，从同一发布页下载并安装普通版即可。
+Homebrew、winget、Scoop、AUR（`cyberapi-bin`）、Flatpak 和 `.deb` 安装的是默认 GPUI 版（`gpui-pre`）。`-fast` 版使用相同的应用名、标识符和数据目录——项目、设置和 Cookie 都会保留——之后的自动更新也会继续获取 `-fast` 版。**关于 CyberAPI** 和**设置 → 关于**中的“渲染引擎”会显示 `GPUI` 或 `GPUI Fast`；如需切回默认版，从同一发布页下载并安装普通版即可。
 
 ## 命令行
 

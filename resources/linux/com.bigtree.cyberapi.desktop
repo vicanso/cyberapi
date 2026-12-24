@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Cyber API
+GenericName=HTTP API Client
+GenericName[zh_CN]=HTTP API 客户端
+Comment=A fast, native HTTP API client built with Rust and GPUI
+Comment[zh_CN]=基于 Rust 和 GPUI 构建的原生高速 HTTP API 客户端
+Exec=cyberapi
+Icon=com.bigtree.cyberapi
+Terminal=false
+Categories=Development;WebDevelopment;Network;
+Keywords=HTTP;REST;API;GraphQL;gRPC;WebSocket;SSE;
+StartupNotify=true
+StartupWMClass=com.bigtree.cyberapi

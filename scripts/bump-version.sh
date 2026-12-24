@@ -33,9 +33,10 @@ NEXT="$MAJ.$MIN.$PAT"
 # read back from Cargo.toml, so a half-applied bump would skip one on retry.
 DOCS=(docs/DEPLOY.md docs/DEPLOY_zh.md)
 CHART=deploy/helm/cyberapi/Chart.yaml
+METAINFO=resources/linux/com.bigtree.cyberapi.metainfo.xml
 WORKER_TOML=crates/cyberapi-script-worker/Cargo.toml
 WORKER_LOCK=crates/cyberapi-script-worker/Cargo.lock
-TOUCHED=(Cargo.toml Cargo.lock "$WORKER_TOML" "$WORKER_LOCK" "${DOCS[@]}" "$CHART")
+TOUCHED=(Cargo.toml Cargo.lock "$WORKER_TOML" "$WORKER_LOCK" "${DOCS[@]}" "$CHART" "$METAINFO")
 SNAPSHOT=$(mktemp -d)
 # Each under its own path: two of them share a name in another directory.
 for f in "${TOUCHED[@]}"; do
@@ -74,5 +75,12 @@ CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
 CURRENT="$CURRENT" NEXT="$NEXT" perl -pi -e \
   's/^(version: )\Q$ENV{CURRENT}\E$/$1$ENV{NEXT}/; s/^(appVersion: ")\Q$ENV{CURRENT}\E"$/$1$ENV{NEXT}"/' "$CHART"
 grep -q "^appVersion: \"$NEXT\"" "$CHART" || { echo "failed to bump $CHART" >&2; exit 1; }
+
+TODAY=$(date -u +%Y-%m-%d)
+if ! grep -q "version=\"$NEXT\"" "$METAINFO"; then
+  NEXT="$NEXT" TODAY="$TODAY" perl -0777 -pi -e \
+    's|(<releases>\n)|$1    <release version="$ENV{NEXT}" date="$ENV{TODAY}">\n      <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v$ENV{NEXT}</url>\n    </release>\n|' "$METAINFO"
+fi
+grep -q "version=\"$NEXT\"" "$METAINFO" || { echo "failed to update $METAINFO" >&2; exit 1; }
 
 echo "version: $CURRENT -> $NEXT"
