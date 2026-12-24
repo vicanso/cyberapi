@@ -1883,3 +1883,98 @@ async fn restrict_delete_to_managers_enforces_roles_over_bridge() {
 
     conformance::restrict_delete_to_managers(&manager_storage, &editor_storage, &project.id).await;
 }
+
+#[tokio::test]
+async fn comments_and_mentions_over_bridge() {
+    use cyberapi_core::access::{CollectionRole, Grantee};
+    use cyberapi_store::conformance::{self, CommentActors, CommentScenario};
+
+    let Some(bridge) = fresh_bridge().await else { return };
+    let (router, admin_cookie) = signed_in_router(&bridge).await;
+    let admin = BridgeStore::new(Arc::new(RouterTransport {
+        router: router.clone(),
+        cookie: admin_cookie,
+        model: Some(MODEL),
+    }));
+
+    let accept_as = |name: &str| {
+        let router = router.clone();
+        let admin = admin.clone();
+        let name = name.to_string();
+        async move {
+            let invited = admin.directory().create_invite(None).await.expect("invite");
+            let form = json!({
+                "token": invited.token,
+                "name": name,
+                "displayName": name,
+                "password": "member password"
+            });
+            let (status, set_cookie, body) = send(&router, "POST", "/v1/invite/accept", None, Some(form)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let store = BridgeStore::new(Arc::new(RouterTransport {
+                router,
+                cookie: cookie_pair(&set_cookie.expect("cookie")),
+                model: Some(MODEL),
+            }));
+            let account_id = store.directory().me().await.expect("me").account.id;
+            (store, account_id)
+        }
+    };
+
+    let (editor_bridge, editor_id) = accept_as("comment-editor").await;
+    let (viewer_bridge, viewer_id) = accept_as("comment-viewer").await;
+    let (outsider_bridge, _) = accept_as("comment-outsider").await;
+
+    let manager_storage = admin.storage();
+    let editor_storage = editor_bridge.storage();
+    let viewer_storage = viewer_bridge.storage();
+    let project = manager_storage
+        .collections()
+        .create(NewCollection {
+            name: "bridge-comments".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("project");
+    admin
+        .directory()
+        .set_grant(
+            project.id.clone(),
+            Grantee::Account(editor_id),
+            Some(CollectionRole::Editor),
+        )
+        .await
+        .expect("grant editor");
+    admin
+        .directory()
+        .set_grant(
+            project.id.clone(),
+            Grantee::Account(viewer_id),
+            Some(CollectionRole::Viewer),
+        )
+        .await
+        .expect("grant viewer");
+
+    let mgr_comments = admin.comments();
+    let edt_comments = editor_bridge.comments();
+    let vwr_comments = viewer_bridge.comments();
+    let out_comments = outsider_bridge.comments();
+    conformance::comments_access(
+        CommentActors {
+            manager: &manager_storage,
+            manager_comments: mgr_comments.as_ref(),
+            editor: &editor_storage,
+            editor_comments: edt_comments.as_ref(),
+            viewer: &viewer_storage,
+            viewer_comments: vwr_comments.as_ref(),
+            outsider_comments: out_comments.as_ref(),
+        },
+        CommentScenario {
+            collection: &project.id,
+            editor_name: "comment-editor",
+            viewer_name: "comment-viewer",
+            outsider_name: "comment-outsider",
+        },
+    )
+    .await;
+}

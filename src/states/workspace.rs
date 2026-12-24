@@ -51,6 +51,7 @@ mod dir;
 #[path = "workspace_hints.rs"]
 mod workspace_hints;
 
+mod comments;
 mod env_secrets;
 mod export;
 mod import_ops;
@@ -362,6 +363,10 @@ pub struct WorkspaceState {
     last_presence_api: Option<Option<ItemId>>,
     presence_debounce: Option<Task<()>>,
     presence_task: Option<Task<()>>,
+    /// #11: per-API comment counts for this shared server project.
+    comment_counts: HashMap<ItemId, u32>,
+    /// #11: bumped when Comments tab opens or mention navigation targets it.
+    comments_epoch: u64,
 }
 
 impl EventEmitter<WorkspaceEvent> for WorkspaceState {}
@@ -506,6 +511,8 @@ impl WorkspaceState {
             last_presence_api: None,
             presence_debounce: None,
             presence_task: None,
+            comment_counts: HashMap::new(),
+            comments_epoch: 0,
         };
         if is_copy {
             if let Some(server) = cx.try_global::<AppStore>().and_then(|store| store.server().cloned()) {

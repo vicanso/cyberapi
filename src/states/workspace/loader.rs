@@ -140,6 +140,7 @@ impl WorkspaceState {
                     let bodies = self.copy.as_ref().map(|copy| copy.copy.body_ids()).unwrap_or_default();
                     self.load = Load::Loaded;
                     self.install_config(config, &bodies, false, cx);
+                    self.refresh_comment_counts(cx);
                     if let Some(import) = self.waiting_import.take() {
                         self.import(None, Arc::unwrap_or_clone(import), cx);
                     }
@@ -159,6 +160,7 @@ impl WorkspaceState {
                             let config = at.outline.config(&this.collection.id);
                             this.load = Load::Loaded;
                             this.install_config(config, &HashSet::new(), false, cx);
+                            this.refresh_comment_counts(cx);
                             if let Some(import) = this.waiting_import.take() {
                                 this.import(None, Arc::unwrap_or_clone(import), cx);
                             }

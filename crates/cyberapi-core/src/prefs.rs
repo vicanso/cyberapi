@@ -665,6 +665,8 @@ pub enum RequestTab {
     Settings,
     /// What it is for, and its examples (F3).
     Docs,
+    /// Per-API comments and `@username` mentions on synced server projects (#11).
+    Comments,
 }
 
 impl RequestTab {
@@ -681,6 +683,7 @@ impl RequestTab {
                 Self::Assertions,
                 Self::Settings,
                 Self::Docs,
+                Self::Comments,
             ]
         } else if request.has_body_tab() {
             &[
@@ -692,6 +695,7 @@ impl RequestTab {
                 Self::Assertions,
                 Self::Settings,
                 Self::Docs,
+                Self::Comments,
             ]
         } else {
             &[
@@ -702,6 +706,7 @@ impl RequestTab {
                 Self::Assertions,
                 Self::Settings,
                 Self::Docs,
+                Self::Comments,
             ]
         }
     }
@@ -716,6 +721,7 @@ impl RequestTab {
             Self::Assertions => "assertions",
             Self::Settings => "settings",
             Self::Docs => "docs",
+            Self::Comments => "comments",
         }
     }
 
@@ -729,6 +735,7 @@ impl RequestTab {
             "assertions" => Some(Self::Assertions),
             "settings" => Some(Self::Settings),
             "docs" => Some(Self::Docs),
+            "comments" => Some(Self::Comments),
             _ => None,
         }
     }
@@ -975,7 +982,8 @@ mod tests {
                 RequestTab::Scripts,
                 RequestTab::Assertions,
                 RequestTab::Settings,
-                RequestTab::Docs
+                RequestTab::Docs,
+                RequestTab::Comments
             ]
         );
         // An API's own settings (#71) are kept as the tab it was on, and its

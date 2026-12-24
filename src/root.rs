@@ -147,6 +147,8 @@ impl CyberApi {
         if let Some(local_mcp) = AppStore::global(cx).local_mcp().cloned() {
             subscriptions.push(cx.observe(&local_mcp, |_, _, cx| cx.notify()));
         }
+        let mentions = AppStore::global(cx).mentions().clone();
+        subscriptions.push(cx.observe(&mentions, |_, _, cx| cx.notify()));
         let page = Self::page_for(state.read(cx).route().clone(), window, cx);
         let prefs = state.read(cx).prefs().clone();
         let root = Self {
@@ -844,6 +846,7 @@ impl Render for CyberApi {
                                     .pr_2()
                                     .gap_1()
                                     .items_center()
+                                    .children(crate::views::mentions_chip(cx))
                                     .children(update_chip(cx))
                                     .child(crate::views::stop_titlebar_drag(
                                         "title-settings-container",
@@ -859,5 +862,131 @@ impl Render for CyberApi {
                     .when(page_opacity < 1.0, |this| this.opacity(page_opacity))
                     .child(page),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Extras;
+    use cyberapi_core::AccountId;
+    use cyberapi_core::comments::{MentionAccount, NewComment};
+    use cyberapi_core::directory::Me;
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    struct NoEngine;
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn mentions_change_notifies_cyber_api_titlebar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = MemoryStore::new();
+        let alice = MentionAccount {
+            id: AccountId::new("alice-id"),
+            name: "alice".into(),
+            display_name: "Alice".into(),
+        };
+        let bob = MentionAccount {
+            id: AccountId::new("bob-id"),
+            name: "bob".into(),
+            display_name: "Bob".into(),
+        };
+        store.set_comment_actor(alice.clone()).expect("alice");
+        let project = pollster::block_on(store.storage().collections().create(NewCollection {
+            name: "Titlebar".into(),
+            ..Default::default()
+        }))
+        .expect("project");
+        let api = pollster::block_on(
+            store
+                .storage()
+                .tree()
+                .create_api(project.id.clone(), None, "Get".into()),
+        )
+        .expect("api")
+        .item;
+        store
+            .set_mentionable_accounts(project.id.clone(), vec![alice, bob.clone()])
+            .expect("members");
+        pollster::block_on(store.comments().add_comment(NewComment {
+            collection: project.id,
+            api: api.id,
+            body: "Ping @bob".into(),
+        }))
+        .expect("comment");
+        store.set_comment_actor(bob.clone()).expect("bob");
+
+        let extras = Extras {
+            comments: Some(store.comments()),
+            sign_out: Some(Arc::new(|| Box::pin(async {}))),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            AppStore::for_test_with(store.storage(), Arc::new(NoEngine), extras, cx);
+        });
+
+        let mut root_entity: Option<Entity<CyberApi>> = None;
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                let app = cx.new(|cx| CyberApi::new(window, cx));
+                root_entity = Some(app.clone());
+                Root::new(app, window, cx)
+            })
+            .into();
+        let app_view = root_entity.expect("root");
+        cx.run_until_parked();
+
+        let notified = Rc::new(Cell::new(false));
+        let flag = notified.clone();
+        cx.update(|cx| {
+            cx.observe(&app_view, move |_, cx| {
+                flag.set(true);
+                let _ = cx;
+            })
+            .detach();
+            AppStore::global(cx).state().clone().update(cx, |app, cx| {
+                app.set_me(
+                    Some(Me {
+                        account: cyberapi_core::directory::AccountInfo {
+                            id: bob.id,
+                            name: bob.name,
+                            display_name: bob.display_name,
+                            admin: false,
+                            disabled: false,
+                            demo: false,
+                        },
+                        teams: Vec::new(),
+                    }),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(notified.get(), "CyberApi must observe mentions refresh");
+
+        notified.set(false);
+        cx.update(|cx| {
+            AppStore::global(cx)
+                .mentions()
+                .clone()
+                .update(cx, |mentions, cx| mentions.mark_all_read(cx));
+        });
+        cx.run_until_parked();
+        assert!(notified.get(), "CyberApi must observe mentions mark_all_read");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("frame");
     }
 }

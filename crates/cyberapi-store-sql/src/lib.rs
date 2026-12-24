@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod comments;
 mod directory;
 mod git_mirror;
 mod leader;

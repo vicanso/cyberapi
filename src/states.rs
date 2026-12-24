@@ -5,6 +5,7 @@
 mod ai;
 mod api;
 mod app;
+mod comments;
 mod cookies;
 mod copy;
 mod dashboard;
@@ -30,6 +31,7 @@ mod workspace_runtime;
 pub use ai::{AiRoute, AiState, AiStreamProgress, run_ai_chat, test_local_ai_connection};
 pub use api::{ApiEvent, ApiState, GrpcDefinitions, remember_typed, typed_prompts};
 pub use app::{AppEvent, AppState, AppStore, Route};
+pub use comments::{UnreadMentionsState, open_mention};
 pub use cookies::{CookieKey, CookiesEvent, CookiesState, cookie_key};
 pub use copy::{ServerCopy, keep_due_drafts};
 pub use dashboard::{DashboardEvent, DashboardState, ProjectSourceEdit};

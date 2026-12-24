@@ -9,6 +9,10 @@ mod apart_window;
 mod assertions_editor;
 mod auth_editor;
 mod column_slot;
+mod comments_card;
+mod comments_panel;
+#[cfg(test)]
+mod comments_panel_tests;
 mod compare_dialog;
 mod console_panel;
 mod docs_editor;

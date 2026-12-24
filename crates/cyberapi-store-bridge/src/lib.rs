@@ -25,6 +25,7 @@
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
 use cyberapi_core::ai_actions::{AiChatRequest, ServerAiStatus};
+use cyberapi_core::comments::{ApiComment, CommentMention, MentionAccount, NewComment};
 use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
     AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
@@ -51,9 +52,9 @@ use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
 use cyberapi_core::{AccountId, CollectionId, EnvironmentId, InviteId, ItemId, McpTokenId, TeamId, VariableId};
 use cyberapi_http::{Exchange, HttpEngine, PreparedRequest, Progress, SendError, SendFuture, Watch};
 use cyberapi_store::{
-    AccountEdit, CollectionEdit, CollectionStore, CookieStore, DirectoryStore, HistoryStore, Imported, Inserted,
-    MonitorStore, NewCollection, NewVariable, PrefStore, RunRecordStore, Storage, StoreError, StoreFuture, TreeStore,
-    VariableEdit, VariableStore, VersionStore,
+    AccountEdit, CollectionEdit, CollectionStore, CommentStore, CookieStore, DirectoryStore, HistoryStore, Imported,
+    Inserted, MonitorStore, NewCollection, NewVariable, PrefStore, RunRecordStore, Storage, StoreError, StoreFuture,
+    TreeStore, VariableEdit, VariableStore, VersionStore,
 };
 use futures::{Stream, StreamExt as _};
 use serde::de::DeserializeOwned;
@@ -512,6 +513,28 @@ pub enum Call {
         collection: CollectionId,
         id: String,
     },
+    /// #11: server-only per-API comments and `@username` mentions.
+    CommentsList {
+        collection: CollectionId,
+        api: ItemId,
+    },
+    CommentsCounts {
+        collection: CollectionId,
+    },
+    CommentsAdd {
+        input: NewComment,
+    },
+    CommentsDelete {
+        collection: CollectionId,
+        comment_id: String,
+    },
+    CommentsMentionable {
+        collection: CollectionId,
+    },
+    CommentsUnreadMentions,
+    CommentsMarkMentionsRead {
+        ids: Vec<String>,
+    },
 }
 
 impl Call {
@@ -608,7 +631,14 @@ impl Call {
             | Self::MonitorsTrigger { .. }
             | Self::ChannelsCreate { .. }
             | Self::ChannelsUpdate { .. }
-            | Self::ChannelsDelete { .. } => false,
+            | Self::ChannelsDelete { .. }
+            | Self::CommentsList { .. }
+            | Self::CommentsCounts { .. }
+            | Self::CommentsAdd { .. }
+            | Self::CommentsDelete { .. }
+            | Self::CommentsMentionable { .. }
+            | Self::CommentsUnreadMentions
+            | Self::CommentsMarkMentionsRead { .. } => false,
         }
     }
 }
@@ -622,13 +652,14 @@ pub enum Reply {
 }
 
 /// Runs `call` on `storage`, or on `directory` for the directory's calls,
-/// `versions` for a project's versions (G4), and `monitors` for scheduled
-/// monitors (G7) — the bridge's side.
+/// `versions` for a project's versions (G4), `monitors` for scheduled
+/// monitors (G7), and `comments` for per-API comments (#11) — the bridge's side.
 pub async fn dispatch(
     storage: &Storage,
     directory: &dyn DirectoryStore,
     versions: &dyn VersionStore,
     monitors: &dyn MonitorStore,
+    comments: &dyn CommentStore,
     call: Call,
 ) -> Reply {
     fn reply<T: Serialize>(result: Result<T, StoreError>) -> Reply {
@@ -793,6 +824,13 @@ pub async fn dispatch(
         Call::ChannelsCreate { collection, input } => reply(monitors.create_channel(collection, input).await),
         Call::ChannelsUpdate { collection, id, input } => reply(monitors.update_channel(collection, id, input).await),
         Call::ChannelsDelete { collection, id } => reply(monitors.delete_channel(collection, id).await),
+        Call::CommentsList { collection, api } => reply(comments.list_comments(collection, api).await),
+        Call::CommentsCounts { collection } => reply(comments.comment_counts(collection).await),
+        Call::CommentsAdd { input } => reply(comments.add_comment(input).await),
+        Call::CommentsDelete { collection, comment_id } => reply(comments.delete_comment(collection, comment_id).await),
+        Call::CommentsMentionable { collection } => reply(comments.mentionable_accounts(collection).await),
+        Call::CommentsUnreadMentions => reply(comments.unread_mentions().await),
+        Call::CommentsMarkMentionsRead { ids } => reply(comments.mark_mentions_read(ids).await),
     }
 }
 
@@ -862,6 +900,11 @@ impl BridgeStore {
 
     /// G7: scheduled monitors and notification channels, on the bridge.
     pub fn monitors(&self) -> Arc<dyn MonitorStore> {
+        Arc::new(self.clone())
+    }
+
+    /// #11: per-API comments and `@username` mentions, on the bridge.
+    pub fn comments(&self) -> Arc<dyn CommentStore> {
         Arc::new(self.clone())
     }
 
@@ -1258,6 +1301,36 @@ impl MonitorStore for BridgeStore {
     }
     fn delete_channel(&self, collection: CollectionId, id: String) -> StoreFuture<()> {
         self.call(Call::ChannelsDelete { collection, id })
+    }
+}
+
+impl CommentStore for BridgeStore {
+    fn list_comments(&self, collection: CollectionId, api: ItemId) -> StoreFuture<Vec<ApiComment>> {
+        self.call(Call::CommentsList { collection, api })
+    }
+
+    fn comment_counts(&self, collection: CollectionId) -> StoreFuture<BTreeMap<ItemId, u32>> {
+        self.call(Call::CommentsCounts { collection })
+    }
+
+    fn add_comment(&self, input: NewComment) -> StoreFuture<ApiComment> {
+        self.call(Call::CommentsAdd { input })
+    }
+
+    fn delete_comment(&self, collection: CollectionId, comment_id: String) -> StoreFuture<()> {
+        self.call(Call::CommentsDelete { collection, comment_id })
+    }
+
+    fn mentionable_accounts(&self, collection: CollectionId) -> StoreFuture<Vec<MentionAccount>> {
+        self.call(Call::CommentsMentionable { collection })
+    }
+
+    fn unread_mentions(&self) -> StoreFuture<Vec<CommentMention>> {
+        self.call(Call::CommentsUnreadMentions)
+    }
+
+    fn mark_mentions_read(&self, ids: Vec<String>) -> StoreFuture<()> {
+        self.call(Call::CommentsMarkMentionsRead { ids })
     }
 }
 
@@ -1765,6 +1838,7 @@ mod tests {
         ]));
         let reply = futures::executor::block_on(dispatch(
             &store,
+            &noop,
             &noop,
             &noop,
             &noop,

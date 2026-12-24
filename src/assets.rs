@@ -9,6 +9,9 @@ gpui_kit::assets::icon_assets!(
     AppIcons,
     [
         ArchiveRestore,
+        AtSign,
+        Bell,
+        BellDot,
         Braces,
         ChevronsDownUp,
         CircleUser,
@@ -37,6 +40,7 @@ gpui_kit::assets::icon_assets!(
         Lock,
         LockOpen,
         LogOut,
+        MessageSquare,
         Monitor,
         Paperclip,
         Pencil,
@@ -85,6 +89,9 @@ mod tests {
     fn every_icon_the_app_uses_is_embedded() {
         for icon in [
             IconName::ArchiveRestore,
+            IconName::AtSign,
+            IconName::Bell,
+            IconName::BellDot,
             IconName::Braces,
             IconName::ChevronsDownUp,
             IconName::CircleUser,
@@ -112,6 +119,7 @@ mod tests {
             IconName::Lock,
             IconName::LockOpen,
             IconName::LogOut,
+            IconName::MessageSquare,
             IconName::Monitor,
             IconName::Paperclip,
             IconName::Pencil,

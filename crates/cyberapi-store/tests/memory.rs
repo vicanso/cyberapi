@@ -19,3 +19,13 @@ fn memory_store_keeps_copies() {
     let store = MemoryStore::new();
     pollster::block_on(conformance::copies(&store.storage(), &store));
 }
+
+#[test]
+fn memory_store_keeps_comments() {
+    let store = MemoryStore::new();
+    pollster::block_on(conformance::comments_round_trip(
+        &store.storage(),
+        store.comments().as_ref(),
+        &store,
+    ));
+}

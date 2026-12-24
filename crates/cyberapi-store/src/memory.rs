@@ -4,11 +4,14 @@
 
 use crate::rules::{environment_name, known_environment, project_config, required_name};
 use crate::{
-    BackupStore, CollectionEdit, CollectionStore, CookieStore, Entity, HistoryStore, Imported, Inserted, NewCollection,
-    NewVariable, PrefStore, RunRecordStore, ServerCopyStore, Storage, StoreError, StoreFuture, TreeStore, VariableEdit,
-    VariableStore, merge_changes, sort_cookies,
+    BackupStore, CollectionEdit, CollectionStore, CommentStore, CookieStore, Entity, HistoryStore, Imported, Inserted,
+    NewCollection, NewVariable, PrefStore, RunRecordStore, ServerCopyStore, Storage, StoreError, StoreFuture,
+    TreeStore, VariableEdit, VariableStore, merge_changes, sort_cookies,
 };
 use cyberapi_core::backup::Backup;
+use cyberapi_core::comments::{
+    ApiComment, CommentBodyError, CommentMention, MentionAccount, NewComment, parse_mentions, validate_comment_body,
+};
 use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::environments::reordered;
 use cyberapi_core::import::{ImportItem, assign_ids};
@@ -24,7 +27,7 @@ use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ApiHead, ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectOutline};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
-use cyberapi_core::{CollectionId, EnvironmentId, ItemId, Timestamp, VariableId};
+use cyberapi_core::{AccountId, CollectionId, EnvironmentId, ItemId, Timestamp, VariableId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use ulid::Ulid;
@@ -70,6 +73,13 @@ struct State {
     copies: Vec<CopyBinding>,
     /// Syncable base snapshots per copy for 3-way conflict merges.
     copy_bases: HashMap<CollectionId, ProjectConfig>,
+    /// Server-only per-API comments (#11).
+    comments: Vec<ApiComment>,
+    /// Pending/read `@mention` rows keyed by recipient account id.
+    mentions: Vec<(AccountId, CommentMention)>,
+    /// Optional active actor & project members configured for tests.
+    comment_actor: Option<MentionAccount>,
+    mention_accounts: HashMap<CollectionId, Vec<MentionAccount>>,
 }
 
 impl Default for MemoryStore {
@@ -96,6 +106,27 @@ impl MemoryStore {
     /// This store as every trait the layers above use.
     pub fn storage(&self) -> Storage {
         Storage::from_backend(Arc::new(self.clone()))
+    }
+
+    /// Server-only comments trait handle backed by this store (#11).
+    pub fn comments(&self) -> Arc<dyn CommentStore> {
+        Arc::new(self.clone())
+    }
+
+    /// Sets the active author/reader account for [`CommentStore`] operations in tests.
+    pub fn set_comment_actor(&self, account: MentionAccount) -> Result<(), StoreError> {
+        self.lock()?.comment_actor = Some(account);
+        Ok(())
+    }
+
+    /// Sets mentionable accounts for `collection` in [`CommentStore`] tests.
+    pub fn set_mentionable_accounts(
+        &self,
+        collection: CollectionId,
+        accounts: Vec<MentionAccount>,
+    ) -> Result<(), StoreError> {
+        self.lock()?.mention_accounts.insert(collection, accounts);
+        Ok(())
     }
 
     /// Holds `collection` with `config` as all it has, in place of whatever
@@ -284,10 +315,14 @@ impl State {
                 id: variable.id.to_string(),
             });
         }
-        // The history of an API that stays stays; of one that goes, goes.
+        // The history & comments of an API that stays stay; of one that goes, go.
         let staying: HashSet<&ItemId> = config.apis.iter().map(|api| &api.id).collect();
         self.responses
             .retain(|response| response.collection != collection || staying.contains(&response.api));
+        self.comments
+            .retain(|comment| comment.collection != collection || staying.contains(&comment.api));
+        self.mentions
+            .retain(|(_, mention)| mention.collection != collection || staying.contains(&mention.api));
         self.folders.retain(|folder| folder.collection != collection);
         self.folders.extend(config.folders);
         self.apis.retain(|api| api.collection != collection);
@@ -458,6 +493,9 @@ impl CollectionStore for MemoryStore {
             state.secret_values.remove(&id);
             state.runtime_values.remove(&id);
             state.responses.retain(|response| response.collection != id);
+            state.comments.retain(|comment| comment.collection != id);
+            state.mentions.retain(|(_, mention)| mention.collection != id);
+            state.mention_accounts.remove(&id);
             state.run_records.retain(|record| record.collection != id);
             state.cookies.retain(|(scope, _)| scope.project() != Some(&id));
             state.copies.retain(|binding| binding.collection != id);
@@ -666,6 +704,12 @@ impl TreeStore for MemoryStore {
             state
                 .responses
                 .retain(|response| response.collection != collection || !removal.apis.contains(&response.api));
+            state
+                .comments
+                .retain(|comment| comment.collection != collection || !removal.apis.contains(&comment.api));
+            state
+                .mentions
+                .retain(|(_, mention)| mention.collection != collection || !removal.apis.contains(&mention.api));
             state.apply(&collection, &removal.change);
             state.touch(&collection, now)?;
             Ok(removal)
@@ -1333,8 +1377,177 @@ impl crate::conformance::Probe for MemoryStore {
                         .cookies
                         .iter()
                         .filter(|(scope, _)| scope.project() == Some(&collection))
+                        .count()
+                    + state
+                        .comments
+                        .iter()
+                        .filter(|comment| comment.collection == collection)
                         .count(),
             )
+        })
+    }
+}
+
+impl State {
+    fn active_comment_actor(&self) -> MentionAccount {
+        self.comment_actor.clone().unwrap_or_else(|| MentionAccount {
+            id: AccountId::new("local"),
+            name: "local".into(),
+            display_name: "Local".into(),
+        })
+    }
+
+    fn mentionable_for(&self, collection: &CollectionId) -> Vec<MentionAccount> {
+        let mut accounts = self
+            .mention_accounts
+            .get(collection)
+            .cloned()
+            .unwrap_or_else(|| vec![self.active_comment_actor()]);
+        accounts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        accounts
+    }
+}
+
+impl CommentStore for MemoryStore {
+    fn list_comments(&self, collection: CollectionId, api: ItemId) -> StoreFuture<Vec<ApiComment>> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            state.require_api(&collection, &api)?;
+            Ok(state
+                .comments
+                .iter()
+                .filter(|comment| comment.collection == collection && comment.api == api)
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn comment_counts(&self, collection: CollectionId) -> StoreFuture<BTreeMap<ItemId, u32>> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            let mut counts: BTreeMap<ItemId, u32> = BTreeMap::new();
+            for comment in &state.comments {
+                if comment.collection == collection {
+                    let count = counts.entry(comment.api.clone()).or_insert(0);
+                    *count = count.saturating_add(1);
+                }
+            }
+            Ok(counts)
+        })
+    }
+
+    fn add_comment(&self, input: NewComment) -> StoreFuture<ApiComment> {
+        self.run(move |state, now| {
+            let collection_name = state.collection(&input.collection)?.name.clone();
+            state.require_api(&input.collection, &input.api)?;
+            let api_name = state
+                .apis
+                .iter()
+                .find(|api| api.collection == input.collection && api.id == input.api)
+                .map(|api| api.name.clone())
+                .unwrap_or_default();
+            let body = validate_comment_body(&input.body).map_err(|err| StoreError::Refused {
+                reason: match err {
+                    CommentBodyError::Empty => crate::Refusal::CommentEmpty,
+                    CommentBodyError::TooLong => crate::Refusal::CommentTooLong,
+                },
+            })?;
+            let actor = state.active_comment_actor();
+            let mentionable = state.mentionable_for(&input.collection);
+            let parsed = parse_mentions(&body);
+            let mut resolved_names = Vec::new();
+            let mut resolved_targets = Vec::new();
+            for name in parsed {
+                if let Some(target) = mentionable.iter().find(|account| account.name == name) {
+                    resolved_names.push(target.name.clone());
+                    if target.id != actor.id
+                        && !resolved_targets
+                            .iter()
+                            .any(|seen: &MentionAccount| seen.id == target.id)
+                    {
+                        resolved_targets.push(target.clone());
+                    }
+                }
+            }
+            let comment = ApiComment {
+                id: new_id(),
+                collection: input.collection.clone(),
+                api: input.api.clone(),
+                author: actor.id.clone(),
+                author_name: actor.name.clone(),
+                author_display_name: actor.display_name.clone(),
+                body: body.clone(),
+                mentions: resolved_names,
+                created_at: now,
+            };
+            state.comments.push(comment.clone());
+            for target in resolved_targets {
+                state.mentions.push((
+                    target.id,
+                    CommentMention {
+                        id: new_id(),
+                        comment_id: comment.id.clone(),
+                        collection: input.collection.clone(),
+                        collection_name: collection_name.clone(),
+                        api: input.api.clone(),
+                        api_name: api_name.clone(),
+                        author: actor.id.clone(),
+                        author_name: actor.name.clone(),
+                        author_display_name: actor.display_name.clone(),
+                        body: body.clone(),
+                        created_at: now,
+                        read_at: None,
+                    },
+                ));
+            }
+            Ok(comment)
+        })
+    }
+
+    fn delete_comment(&self, collection: CollectionId, comment_id: String) -> StoreFuture<()> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            let pos = state
+                .comments
+                .iter()
+                .position(|comment| comment.collection == collection && comment.id == comment_id)
+                .ok_or_else(|| StoreError::not_found(Entity::Comment, &comment_id))?;
+            state.comments.remove(pos);
+            state.mentions.retain(|(_, mention)| mention.comment_id != comment_id);
+            Ok(())
+        })
+    }
+
+    fn mentionable_accounts(&self, collection: CollectionId) -> StoreFuture<Vec<MentionAccount>> {
+        self.run(move |state, _| {
+            state.collection(&collection)?;
+            Ok(state.mentionable_for(&collection))
+        })
+    }
+
+    fn unread_mentions(&self) -> StoreFuture<Vec<CommentMention>> {
+        self.run(move |state, _| {
+            let actor = state.active_comment_actor().id;
+            Ok(state
+                .mentions
+                .iter()
+                .rev()
+                .filter(|(account, mention)| account == &actor && mention.read_at.is_none())
+                .map(|(_, mention)| mention.clone())
+                .collect())
+        })
+    }
+
+    fn mark_mentions_read(&self, ids: Vec<String>) -> StoreFuture<()> {
+        self.run(move |state, now| {
+            let actor = state.active_comment_actor().id;
+            let wanted: HashSet<String> = ids.into_iter().collect();
+            for (account, mention) in &mut state.mentions {
+                if account == &actor && mention.read_at.is_none() && wanted.contains(&mention.id) {
+                    mention.read_at = Some(now);
+                }
+            }
+            Ok(())
         })
     }
 }

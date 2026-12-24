@@ -77,6 +77,8 @@ pub struct RequestEditor {
     scripts: Entity<super::scripts_editor::ScriptsEditor>,
     /// F3.
     docs: Entity<super::docs_editor::DocsEditor>,
+    /// #11: per-API collaboration comments and `@username` mentions.
+    comments: Entity<super::comments_panel::CommentsPanel>,
     /// The response whose GraphQL errors the query marks, and the query it
     /// was sent with (#70).
     marked: Option<(String, String)>,
@@ -297,6 +299,10 @@ impl RequestEditor {
             let api = api.clone();
             cx.new(|cx| super::docs_editor::DocsEditor::new(api, window, cx))
         };
+        let comments = {
+            let (workspace, api) = (workspace.clone(), api.clone());
+            cx.new(|cx| super::comments_panel::CommentsPanel::new(workspace, api, window, cx))
+        };
         let mut subscriptions = vec![
             cx.observe(&api, |this, _, cx| {
                 this.follow_sending(cx);
@@ -481,6 +487,7 @@ impl RequestEditor {
             assertions,
             scripts,
             docs,
+            comments,
             ticker: None,
             json_problem: None,
             schema_problem: None,
@@ -650,6 +657,7 @@ impl Render for RequestEditor {
             RequestTab::Scripts => self.scripts.clone().into_any_element(),
             RequestTab::Assertions => self.assertions.clone().into_any_element(),
             RequestTab::Docs => self.docs.clone().into_any_element(),
+            RequestTab::Comments => self.comments.clone().into_any_element(),
             RequestTab::Auth => div()
                 .id("request-auth")
                 .size_full()

@@ -1,7 +1,9 @@
 //! What the whole application shares: the stores, where the reader is, and
 //! their settings.
 
-use super::{AiRoute, AiState, LocalMcpState, ServerState, ServerStatus, UpdateState, run_serial, run_store};
+use super::{
+    AiRoute, AiState, LocalMcpState, ServerState, ServerStatus, UnreadMentionsState, UpdateState, run_serial, run_store,
+};
 use crate::json_view_local::JsonView;
 use crate::this_build::{BrowserHash, DeepLink};
 use crate::{Extras, this_build};
@@ -11,7 +13,7 @@ use cyberapi_core::directory::Me;
 use cyberapi_core::import::ImportBundle;
 use cyberapi_core::model::Collection;
 use cyberapi_core::prefs::{
-    AppPrefs, ColumnWidths, MotionPreference, SendPrefs, TextPrefs, ThemeMode, Timeouts, WindowPrefs,
+    AppPrefs, ColumnWidths, MotionPreference, RequestTab, SendPrefs, TextPrefs, ThemeMode, Timeouts, WindowPrefs,
 };
 #[cfg(not(target_family = "wasm"))]
 use cyberapi_core::prefs::{MonitorPlacement, remember_monitor};
@@ -19,7 +21,9 @@ use cyberapi_core::{CollectionId, ItemId, Timestamp};
 use cyberapi_http::HttpEngine;
 use cyberapi_service::backup::{self, BackupFailure};
 use cyberapi_service::{Sender, Tokens};
-use cyberapi_store::{BackupStore, DirectoryStore, MonitorStore, Storage, StoreError, StoreFuture, VersionStore};
+use cyberapi_store::{
+    BackupStore, CommentStore, DirectoryStore, MonitorStore, Storage, StoreError, StoreFuture, VersionStore,
+};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +52,8 @@ pub struct AppStore {
     /// H2: the desktop's local loopback MCP server (`127.0.0.1`).
     local_mcp: Option<Entity<LocalMcpState>>,
     ai: Entity<AiState>,
+    /// #11: server-wide unread `@username` mentions for the signed-in reader.
+    mentions: Entity<UnreadMentionsState>,
     /// C4: the OAuth tokens had while the app runs, every send's.
     tokens: Arc<Tokens>,
 }
@@ -66,6 +72,7 @@ impl AppStore {
             importing: None,
             selecting: None,
             opening_response: None,
+            opening_tab: None,
             deep_link: None,
             booting_route: false,
             replace_next_url: false,
@@ -94,6 +101,7 @@ impl AppStore {
         });
         let ai_transport = extras.ai_transport.clone();
         let ai = cx.new(|cx| AiState::new(ai_transport, cx));
+        let mentions = cx.new(UnreadMentionsState::new);
         cx.set_global(Self {
             storage,
             engine,
@@ -103,9 +111,11 @@ impl AppStore {
             updates,
             local_mcp,
             ai,
+            mentions: mentions.clone(),
             // C4: the reader's, kept in their store.
             tokens: Arc::new(Tokens::stored()),
         });
+        mentions.update(cx, |mentions, cx| mentions.ensure_polling(cx));
         let initial_deep_link = this_build::take_deep_link();
         state.update(cx, |state, cx| {
             state.reload_me(cx);
@@ -142,6 +152,7 @@ impl AppStore {
             importing: None,
             selecting: None,
             opening_response: None,
+            opening_tab: None,
             deep_link: None,
             booting_route: false,
             replace_next_url: false,
@@ -152,6 +163,7 @@ impl AppStore {
             pending_self_check: false,
         });
         let ai = cx.new(|_| AiState::empty_for_test());
+        let mentions = cx.new(UnreadMentionsState::new);
         cx.set_global(Self {
             storage,
             engine,
@@ -161,6 +173,7 @@ impl AppStore {
             updates: None,
             local_mcp: None,
             ai,
+            mentions,
             tokens: Arc::new(Tokens::stored()),
         });
     }
@@ -176,6 +189,7 @@ impl AppStore {
             importing: None,
             selecting: None,
             opening_response: None,
+            opening_tab: None,
             deep_link: None,
             booting_route: false,
             replace_next_url: false,
@@ -192,6 +206,7 @@ impl AppStore {
         });
         let ai_transport = extras.ai_transport.clone();
         let ai = cx.new(|cx| AiState::new(ai_transport, cx));
+        let mentions = cx.new(UnreadMentionsState::new);
         cx.set_global(Self {
             storage,
             engine,
@@ -201,8 +216,10 @@ impl AppStore {
             updates: None,
             local_mcp: None,
             ai,
+            mentions: mentions.clone(),
             tokens: Arc::new(Tokens::stored()),
         });
+        mentions.update(cx, |mentions, cx| mentions.ensure_polling(cx));
     }
 
     pub fn global(cx: &App) -> &Self {
@@ -249,6 +266,19 @@ impl AppStore {
             return Some(monitors.clone());
         }
         self.server.as_ref()?.read(cx).monitors()
+    }
+
+    /// #11: server-only per-API comments and `@username` mentions.
+    pub fn comments(&self, cx: &App) -> Option<Arc<dyn CommentStore>> {
+        if let Some(comments) = &self.extras.comments {
+            return Some(comments.clone());
+        }
+        self.server.as_ref()?.read(cx).comments()
+    }
+
+    /// #11: application-wide unread `@username` mentions state.
+    pub fn mentions(&self) -> &Entity<UnreadMentionsState> {
+        &self.mentions
     }
 
     /// Whether an account is signed in: always in a page, and on the
@@ -429,6 +459,8 @@ pub struct AppState {
     selecting: Option<(CollectionId, ItemId)>,
     /// Cross-project history: `(collection, api, response_id)` to open once loaded.
     opening_response: Option<(CollectionId, ItemId, String)>,
+    /// #11: specific request tab to select once `(collection, api)` opens.
+    opening_tab: Option<(CollectionId, ItemId, RequestTab)>,
     /// G7 / R16a: deep link target to open inside the project once its workspace opens.
     deep_link: Option<DeepLink>,
     /// True while an automatic startup or deep-link route lookup is still in flight.
@@ -513,6 +545,8 @@ impl AppState {
                     this.pending_self_check = true;
                 }
                 this.open_waiting(cx);
+                let mentions = AppStore::global(cx).mentions().clone();
+                mentions.update(cx, |mentions, cx| mentions.refresh(cx));
                 cx.notify();
             }
             Err(error) => warn!(%error, "who is signed in could not be read"),
@@ -542,10 +576,19 @@ impl AppState {
         if let Some(mcp) = AppStore::global(cx).local_mcp().cloned() {
             mcp.read(cx).set_account(account);
         }
+        let signed_in = me.is_some();
         if self.me != me {
             self.me = me;
             cx.notify();
         }
+        let mentions = AppStore::global(cx).mentions().clone();
+        mentions.update(cx, |mentions, cx| {
+            if signed_in {
+                mentions.refresh(cx);
+            } else {
+                mentions.clear(cx);
+            }
+        });
         if let Route::Workspace(collection) = &self.route
             && AppStore::global(cx)
                 .server()
@@ -589,6 +632,29 @@ impl AppState {
         self.opening_response = None;
         self.selecting = Some((collection.id.clone(), api));
         self.open_collection(collection, cx);
+    }
+
+    /// #11: opens `collection`, selects `api`, and focuses its `Comments` tab.
+    pub fn open_comment_mention(&mut self, collection: Collection, api: ItemId, cx: &mut Context<Self>) {
+        self.opening_response = None;
+        self.deep_link = None;
+        self.opening_tab = Some((collection.id.clone(), api.clone(), RequestTab::Comments));
+        self.selecting = Some((collection.id.clone(), api));
+        self.open_collection(collection, cx);
+    }
+
+    pub fn has_opening_tab(&self, collection: &CollectionId, api: &ItemId) -> bool {
+        self.opening_tab
+            .as_ref()
+            .is_some_and(|(c, a, _)| c == collection && a == api)
+    }
+
+    pub fn take_opening_tab(&mut self, collection: &CollectionId, api: &ItemId) -> Option<RequestTab> {
+        if self.has_opening_tab(collection, api) {
+            self.opening_tab.take().map(|(_, _, tab)| tab)
+        } else {
+            None
+        }
     }
 
     /// Opens `collection`, selects `api`, and restores response `response_id`.

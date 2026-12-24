@@ -14,7 +14,7 @@ use cyberapi_core::model::Collection;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::response::Exchange;
 use cyberapi_core::template::NoFiles;
-use cyberapi_core::{AccountId, CollectionId, InviteId, McpTokenId, TeamId};
+use cyberapi_core::{AccountId, CollectionId, InviteId, ItemId, McpTokenId, TeamId};
 use cyberapi_http::{HttpEngine, PreparedRequest, SendError, SendFuture};
 use cyberapi_service::Sender;
 use cyberapi_store::{
@@ -79,7 +79,7 @@ impl HttpEngine for Bridge {
             let reply = if request.url.ends_with("/v1/store") {
                 match serde_json::from_slice::<Call>(&request.body) {
                     Ok(Call::DirectoryMe) => Reply::Ok(serde_json::to_value(Bridge::me()).unwrap_or_default()),
-                    Ok(call) => dispatch(&storage, &NoDirectory, &NoDirectory, &NoDirectory, call).await,
+                    Ok(call) => dispatch(&storage, &NoDirectory, &NoDirectory, &NoDirectory, &NoDirectory, call).await,
                     Err(error) => Reply::Err(StoreError::backend(error)),
                 }
             } else {
@@ -211,6 +211,30 @@ impl DirectoryStore for NoDirectory {
         none()
     }
     fn revoke_mcp_token(&self, _: McpTokenId) -> StoreFuture<()> {
+        none()
+    }
+}
+
+impl cyberapi_store::CommentStore for NoDirectory {
+    fn list_comments(&self, _: CollectionId, _: ItemId) -> StoreFuture<Vec<cyberapi_core::comments::ApiComment>> {
+        none()
+    }
+    fn comment_counts(&self, _: CollectionId) -> StoreFuture<std::collections::BTreeMap<ItemId, u32>> {
+        none()
+    }
+    fn add_comment(&self, _: cyberapi_core::comments::NewComment) -> StoreFuture<cyberapi_core::comments::ApiComment> {
+        none()
+    }
+    fn delete_comment(&self, _: CollectionId, _: String) -> StoreFuture<()> {
+        none()
+    }
+    fn mentionable_accounts(&self, _: CollectionId) -> StoreFuture<Vec<cyberapi_core::comments::MentionAccount>> {
+        none()
+    }
+    fn unread_mentions(&self) -> StoreFuture<Vec<cyberapi_core::comments::CommentMention>> {
+        none()
+    }
+    fn mark_mentions_read(&self, _: Vec<String>) -> StoreFuture<()> {
         none()
     }
 }

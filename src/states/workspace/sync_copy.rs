@@ -285,6 +285,7 @@ impl WorkspaceState {
         let Some(copy) = self.copy.as_mut() else { return };
         let step = copy.copy.look(self.collection.revision);
         self.send_presence(false, cx);
+        self.refresh_comment_counts(cx);
         let behind = match step {
             Step::Pull => return self.pull(cx),
             Step::KeepUnsyncedBehind => true,
@@ -423,6 +424,7 @@ impl WorkspaceState {
         if self.load == Load::Loaded {
             self.install_config(config, &bodies, forget, cx);
             self.refresh_kept_variables(cx);
+            self.refresh_comment_counts(cx);
         } else {
             self.load_all(cx);
         }
@@ -763,6 +765,7 @@ impl WorkspaceState {
             self.sync_api(cx);
         }
         self.refresh_kept_variables(cx);
+        self.refresh_comment_counts(cx);
         for api in self.kept.values() {
             api.update(cx, |api, cx| api.reload_history(cx));
         }

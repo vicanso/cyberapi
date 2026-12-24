@@ -99,7 +99,7 @@ use crate::states::AppStore;
 use crate::views::StartupError;
 use cyberapi_core::prefs::{AppPrefs, MonitorPlacement, WindowPrefs, opening_monitor};
 use cyberapi_http::HttpEngine;
-use cyberapi_store::{BackupStore, DirectoryStore, MonitorStore, ServerCopyStore, Storage, VersionStore};
+use cyberapi_store::{BackupStore, CommentStore, DirectoryStore, MonitorStore, ServerCopyStore, Storage, VersionStore};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     App, AppContext as _, Bounds, DisplayId, Entity, Pixels, Render, Size, Window, WindowBounds, WindowOptions, point,
@@ -154,6 +154,8 @@ pub struct Extras {
     pub versions: Option<Arc<dyn VersionStore>>,
     /// G7: server-only scheduled monitors and notification channels.
     pub monitors: Option<Arc<dyn MonitorStore>>,
+    /// #11: server-only per-API comments and `@username` mentions.
+    pub comments: Option<Arc<dyn CommentStore>>,
     /// H3: the browser's transport to the bridge for `/v1/ai` and `/v1/ai/stream`.
     pub ai_transport: Option<Arc<dyn cyberapi_store_bridge::Transport>>,
     /// Ends the browser's login; the page then asks for one again.

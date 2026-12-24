@@ -14,7 +14,7 @@ pub fn text(row: &AnyRow, index: usize) -> Result<String, StoreError> {
     row.try_get::<String, _>(index).map_err(db)
 }
 
-fn time(row: &AnyRow, index: usize) -> Result<Timestamp, StoreError> {
+pub fn time(row: &AnyRow, index: usize) -> Result<Timestamp, StoreError> {
     Ok(Timestamp::parse_lenient(&text(row, index)?))
 }
 

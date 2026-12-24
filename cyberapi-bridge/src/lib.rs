@@ -812,8 +812,17 @@ async fn store_call(State(bridge): State<Bridge>, headers: HeaderMap, Json(call)
         let storage = bridge.inner.store.scoped(account.id.clone());
         let directory = bridge.inner.store.directory(account.id.clone());
         let versions = bridge.inner.store.versions(account.id.clone());
+        let comments = bridge.inner.store.comments(account.id.clone());
         let monitors = bridge.inner.store.monitors(account.id);
-        dispatch(&storage, directory.as_ref(), versions.as_ref(), monitors.as_ref(), call).await
+        dispatch(
+            &storage,
+            directory.as_ref(),
+            versions.as_ref(),
+            monitors.as_ref(),
+            comments.as_ref(),
+            call,
+        )
+        .await
     };
     let mut response = Json(reply).into_response();
     response.headers_mut().insert(MODEL_HEADER, HeaderValue::from(MODEL));

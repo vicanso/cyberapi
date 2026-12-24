@@ -1240,6 +1240,14 @@ impl TreeStore for Scoped {
                 });
             }
             let removal = this.tree_skeleton(&mut tx, &collection).await?.plan_remove(&item)?;
+            for gone in &removal.apis {
+                sqlx::query(this.dialect.sql(sql::API_COMMENTS_DELETE_OF_API))
+                    .bind(collection.as_str().to_string())
+                    .bind(gone.as_str().to_string())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            }
             for (statement, ids) in [(sql::FOLDER_DELETE, &removal.folders), (sql::API_DELETE, &removal.apis)] {
                 for id in ids {
                     sqlx::query(this.dialect.sql(statement))
@@ -1427,8 +1435,15 @@ impl Scoped {
             }
             let had: HashMap<&str, &ApiSetting> = before.apis.iter().map(|api| (api.id.as_str(), api)).collect();
             let staying: HashSet<&str> = config.apis.iter().map(|api| api.id.as_str()).collect();
-            // An API that goes takes its responses with it.
+            // An API that goes takes its responses and comments with it;
+            // surviving APIs keep theirs across `replace`.
             for gone in had.keys().filter(|api| !staying.contains(*api)) {
+                sqlx::query(this.dialect.sql(sql::API_COMMENTS_DELETE_OF_API))
+                    .bind(id.clone())
+                    .bind(gone.to_string())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
                 sqlx::query(this.dialect.sql(sql::API_DELETE))
                     .bind(gone.to_string())
                     .bind(id.clone())

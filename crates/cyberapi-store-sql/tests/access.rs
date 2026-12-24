@@ -1630,3 +1630,109 @@ async fn postgres_restrict_delete_to_managers() {
 async fn mysql_restrict_delete_to_managers() {
     restrict_delete_rules("CYBERAPI_TEST_MYSQL").await;
 }
+
+async fn comments_acl_rules(variable: &str) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let store = SqlStore::connect(&url).await.expect("connect");
+    let suffix = ulid::Ulid::generate();
+    let create_named = |prefix: &str| {
+        let store = store.clone();
+        let name = format!("{prefix}-{suffix}");
+        let display = prefix.to_string();
+        async move {
+            let id = store
+                .create_account(NewAccount {
+                    name: name.clone(),
+                    display_name: display,
+                    password_hash: "unused".into(),
+                    admin: false,
+                })
+                .await
+                .expect("account");
+            (id, name)
+        }
+    };
+    let (mgr_id, _mgr_name) = create_named("cmgr").await;
+    let (edt_id, edt_name) = create_named("cedt").await;
+    let (vwr_id, vwr_name) = create_named("cvwr").await;
+    let (out_id, out_name) = create_named("cout").await;
+
+    let manager = store.scoped(mgr_id.clone());
+    let editor = store.scoped(edt_id.clone());
+    let viewer = store.scoped(vwr_id.clone());
+    let project = manager
+        .collections()
+        .create(NewCollection {
+            name: "comments-acl".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("project");
+    store
+        .set_grant(
+            &project.id,
+            &Grantee::Account(edt_id.clone()),
+            Some(CollectionRole::Editor),
+        )
+        .await
+        .expect("grant editor");
+    store
+        .set_grant(
+            &project.id,
+            &Grantee::Account(vwr_id.clone()),
+            Some(CollectionRole::Viewer),
+        )
+        .await
+        .expect("grant viewer");
+
+    let mgr_comments = store.comments(mgr_id);
+    let edt_comments = store.comments(edt_id);
+    let vwr_comments = store.comments(vwr_id.clone());
+    let out_comments = store.comments(out_id);
+    cyberapi_store::conformance::comments_access(
+        cyberapi_store::conformance::CommentActors {
+            manager: &manager,
+            manager_comments: mgr_comments.as_ref(),
+            editor: &editor,
+            editor_comments: edt_comments.as_ref(),
+            viewer: &viewer,
+            viewer_comments: vwr_comments.as_ref(),
+            outsider_comments: out_comments.as_ref(),
+        },
+        cyberapi_store::conformance::CommentScenario {
+            collection: &project.id,
+            editor_name: &edt_name,
+            viewer_name: &vwr_name,
+            outsider_name: &out_name,
+        },
+    )
+    .await;
+
+    // Revoking viewer grant immediately hides their unread mentions in that project.
+    store
+        .set_grant(&project.id, &Grantee::Account(vwr_id), None)
+        .await
+        .expect("revoke viewer");
+    assert!(
+        vwr_comments
+            .unread_mentions()
+            .await
+            .expect("unread after revoke")
+            .iter()
+            .all(|m| m.collection != project.id),
+        "revoked member must no longer see unread mentions for that project"
+    );
+}
+
+#[tokio::test]
+async fn postgres_comments_acl_and_mentions() {
+    comments_acl_rules("CYBERAPI_TEST_POSTGRES").await;
+}
+
+#[tokio::test]
+async fn mysql_comments_acl_and_mentions() {
+    comments_acl_rules("CYBERAPI_TEST_MYSQL").await;
+}

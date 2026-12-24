@@ -40,6 +40,7 @@ pub fn new_ulid() -> String {
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
 use cyberapi_core::backup::Backup;
+use cyberapi_core::comments::{ApiComment, CommentMention, MentionAccount, NewComment};
 use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
     AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
@@ -503,6 +504,17 @@ pub trait MonitorStore: Send + Sync {
         input: ChannelInput,
     ) -> StoreFuture<NotificationChannel>;
     fn delete_channel(&self, collection: CollectionId, id: String) -> StoreFuture<()>;
+}
+
+/// Server-only per-API comments and `@username` mentions (#11).
+pub trait CommentStore: Send + Sync {
+    fn list_comments(&self, collection: CollectionId, api: ItemId) -> StoreFuture<Vec<ApiComment>>;
+    fn comment_counts(&self, collection: CollectionId) -> StoreFuture<BTreeMap<ItemId, u32>>;
+    fn add_comment(&self, input: NewComment) -> StoreFuture<ApiComment>;
+    fn delete_comment(&self, collection: CollectionId, comment_id: String) -> StoreFuture<()>;
+    fn mentionable_accounts(&self, collection: CollectionId) -> StoreFuture<Vec<MentionAccount>>;
+    fn unread_mentions(&self) -> StoreFuture<Vec<CommentMention>>;
+    fn mark_mentions_read(&self, ids: Vec<String>) -> StoreFuture<()>;
 }
 
 /// One backend's stores, as the layers above hold them.

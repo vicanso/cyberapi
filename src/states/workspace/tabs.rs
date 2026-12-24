@@ -25,7 +25,13 @@ impl WorkspaceState {
         };
         if self.prefs.tab(&id, &request) != tab {
             self.prefs.set_tab(&id, &request, tab);
+            if tab == RequestTab::Comments {
+                self.bump_comments_epoch();
+            }
             self.save_prefs(cx);
+            cx.notify();
+        } else if tab == RequestTab::Comments {
+            self.bump_comments_epoch();
             cx.notify();
         }
     }
@@ -203,7 +209,27 @@ impl WorkspaceState {
             state.update(cx, |state, cx| state.unpark(cx));
             self.api = Some(state);
         }
+        if let Some(tab) = Self::take_opening_tab_for(&self.collection.id, &api.id, cx) {
+            self.prefs.set_tab(&api.id, &api.request, tab);
+            if tab == RequestTab::Comments {
+                self.bump_comments_epoch();
+            }
+            self.save_prefs(cx);
+            cx.notify();
+        }
         self.note_presence_change(cx);
+    }
+
+    fn take_opening_tab_for(
+        collection: &cyberapi_core::CollectionId,
+        api: &ItemId,
+        cx: &mut Context<Self>,
+    ) -> Option<RequestTab> {
+        let app = cx.try_global::<super::AppStore>()?.state().clone();
+        if !app.read(cx).has_opening_tab(collection, api) {
+            return None;
+        }
+        app.update(cx, |app, _| app.take_opening_tab(collection, api))
     }
 
     pub(super) fn ensure_kept(&mut self, api: &ApiSetting, cx: &mut Context<Self>) -> Entity<ApiState> {

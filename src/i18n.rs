@@ -56,6 +56,7 @@ pub fn store_error(error: &StoreError) -> String {
             Entity::RunRecord => t!("errors.run_record_not_found").into(),
             Entity::Monitor => t!("errors.monitor_not_found").into(),
             Entity::NotificationChannel => t!("errors.channel_not_found").into(),
+            Entity::Comment => t!("errors.comment_not_found").into(),
         },
         StoreError::Refused { reason } => match reason {
             Refusal::AdminOnly => t!("errors.refused_admin_only").into(),
@@ -82,6 +83,12 @@ pub fn store_error(error: &StoreError) -> String {
             Refusal::MonitorKeyUnconfigured => t!("errors.refused_monitor_key_unconfigured").into(),
             Refusal::MonitorBusy => t!("errors.refused_monitor_busy").into(),
             Refusal::BadChannelUrl => t!("errors.refused_bad_channel_url").into(),
+            Refusal::CommentEmpty => t!("errors.refused_comment_empty").into(),
+            Refusal::CommentTooLong => t!(
+                "errors.refused_comment_too_long",
+                max = cyberapi_core::comments::MAX_COMMENT_CHARS
+            )
+            .into(),
         },
         StoreError::Forbidden { needed } => match needed {
             CollectionRole::Manager => t!("errors.forbidden_manager").into(),

@@ -9,6 +9,9 @@ use crate::{
     CollectionEdit, Entity, Imported, Inserted, NewCollection, NewVariable, Refusal, Storage, StoreError, StoreFuture,
     VariableEdit,
 };
+#[path = "conformance_comments.rs"]
+mod comments;
+pub use comments::{CommentActors, CommentScenario, comments_access, comments_round_trip};
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::auth::{Auth, KeyPlace};
 use cyberapi_core::collection::SortOrder;

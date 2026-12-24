@@ -19,6 +19,7 @@ mod json_tree;
 mod kv_editor;
 mod marked;
 mod mcp_dialog;
+mod mentions_popover;
 mod name_dialog;
 mod password_dialog;
 mod pick;
@@ -57,6 +58,7 @@ pub use dashboard::DashboardView;
 pub use dashboard::{bind_keys as bind_dashboard_keys, bind_mac_page_keys as bind_dashboard_mac_page_keys};
 pub use global_history_dialog::open_global_history_dialog;
 pub use mcp_dialog::open_mcp_dialog;
+pub use mentions_popover::mentions_chip;
 pub use password_dialog::open_password_dialog;
 pub use self_check_dialog::open_self_check_dialog;
 #[cfg(not(any(target_os = "macos", target_family = "wasm")))]

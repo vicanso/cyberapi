@@ -27,7 +27,10 @@ async fn conforms(variable: &str) {
         })
         .await
         .expect("create an account");
-    conformance::run(&store.scoped(account), &store).await;
+    let storage = store.scoped(account.clone());
+    conformance::run(&storage, &store).await;
+    let comments = store.comments(account);
+    conformance::comments_round_trip(&storage, comments.as_ref(), &store).await;
 }
 
 #[tokio::test]

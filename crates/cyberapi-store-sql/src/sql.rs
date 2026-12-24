@@ -572,10 +572,58 @@ pub const SOURCE_SYNC_STATE_UPSERT: Pair = Pair {
 };
 pub const SOURCE_SYNC_STATE_DELETE: &str = "DELETE FROM source_sync_state WHERE collection = $1 AND scope = $2";
 
+// ---- #11: per-API comments and @mentions -----------------------------------
+
+pub const API_EXISTS: &str = "SELECT id FROM apis WHERE collection = $1 AND id = $2";
+pub const API_COMMENTS_OF_API: &str = "\
+    SELECT c.id, c.collection, c.api, c.author, a.name, a.display_name, c.body, c.mentions_json, c.created_at \
+    FROM api_comments c \
+    JOIN accounts a ON a.id = c.author \
+    WHERE c.collection = $1 AND c.api = $2 \
+    ORDER BY c.seq ASC";
+pub const API_COMMENT_COUNTS: &str = "SELECT api, COUNT(*) FROM api_comments WHERE collection = $1 GROUP BY api";
+pub const API_COMMENT_INSERT: &str = "INSERT INTO api_comments \
+    (id, collection, api, author, body, mentions_json, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+pub const API_COMMENT_AUTHOR: &str = "SELECT author FROM api_comments WHERE id = $1 AND collection = $2";
+pub const API_COMMENT_DELETE: &str = "DELETE FROM api_comments WHERE id = $1 AND collection = $2";
+pub const API_COMMENTS_DELETE_OF_API: &str = "DELETE FROM api_comments WHERE collection = $1 AND api = $2";
+pub const COLLECTION_MENTIONABLE_ACCOUNTS: &str = "\
+    SELECT a.id, a.name, a.display_name \
+    FROM accounts a \
+    WHERE a.disabled = 0 \
+      AND ( \
+        EXISTS (SELECT 1 FROM collections c JOIN team_members tm ON tm.team = c.owner_team WHERE c.id = $1 AND tm.account = a.id) \
+        OR EXISTS (SELECT 1 FROM collection_grants g WHERE g.collection = $2 AND g.grantee_kind = 'account' AND g.grantee = a.id) \
+        OR EXISTS (SELECT 1 FROM collection_grants g JOIN team_members tm ON tm.team = g.grantee WHERE g.collection = $3 AND g.grantee_kind = 'team' AND tm.account = a.id) \
+      )";
+pub const COMMENT_MENTION_INSERT: Pair = Pair {
+    pg: "INSERT INTO comment_mentions (id, comment_id, account, read_at) VALUES ($1, $2, $3, NULL) \
+         ON CONFLICT (comment_id, account) DO NOTHING",
+    my: "INSERT IGNORE INTO comment_mentions (id, comment_id, account, read_at) VALUES (?, ?, ?, NULL)",
+};
+pub const COMMENT_MENTIONS_UNREAD: &str = "\
+    SELECT m.id, m.comment_id, cm.collection, col.name, cm.api, COALESCE(a.name, ''), \
+           cm.author, auth.name, auth.display_name, cm.body, cm.created_at, m.read_at \
+    FROM comment_mentions m \
+    JOIN api_comments cm ON cm.id = m.comment_id \
+    JOIN collections col ON col.id = cm.collection \
+    JOIN accounts auth ON auth.id = cm.author \
+    LEFT JOIN apis a ON a.collection = cm.collection AND a.id = cm.api \
+    WHERE m.account = $1 \
+      AND m.read_at IS NULL \
+      AND ( \
+        EXISTS (SELECT 1 FROM team_members tm WHERE tm.team = col.owner_team AND tm.account = $2) \
+        OR EXISTS (SELECT 1 FROM collection_grants g WHERE g.collection = col.id AND g.grantee_kind = 'account' AND g.grantee = $3) \
+        OR EXISTS (SELECT 1 FROM collection_grants g JOIN team_members tm ON tm.team = g.grantee WHERE g.collection = col.id AND g.grantee_kind = 'team' AND tm.account = $4) \
+      ) \
+    ORDER BY cm.seq DESC";
+pub const COMMENT_MENTION_MARK_READ: &str =
+    "UPDATE comment_mentions SET read_at = $1 WHERE account = $2 AND id = $3 AND read_at IS NULL";
+
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
-pub const PROBE_COUNTS: [&str; 16] = [
+pub const PROBE_COUNTS: [&str; 17] = [
     "SELECT COUNT(*) FROM collections WHERE id = $1",
     "SELECT COUNT(*) FROM folders WHERE collection = $1",
     "SELECT COUNT(*) FROM apis WHERE collection = $1",
@@ -591,6 +639,7 @@ pub const PROBE_COUNTS: [&str; 16] = [
     "SELECT COUNT(*) FROM project_settings WHERE collection = $1",
     "SELECT COUNT(*) FROM environments WHERE collection = $1",
     "SELECT COUNT(*) FROM variable_environments WHERE collection = $1",
+    "SELECT COUNT(*) FROM api_comments WHERE collection = $1",
     // Last: bound to the workspace scope, not the id.
     "SELECT COUNT(*) FROM prefs WHERE scope = $1",
 ];
@@ -766,6 +815,16 @@ mod tests {
         SOURCE_SYNC_STATE_ALL,
         SOURCE_SYNC_STATE_OF,
         SOURCE_SYNC_STATE_DELETE,
+        API_EXISTS,
+        API_COMMENTS_OF_API,
+        API_COMMENT_COUNTS,
+        API_COMMENT_INSERT,
+        API_COMMENT_AUTHOR,
+        API_COMMENT_DELETE,
+        API_COMMENTS_DELETE_OF_API,
+        COLLECTION_MENTIONABLE_ACCOUNTS,
+        COMMENT_MENTIONS_UNREAD,
+        COMMENT_MENTION_MARK_READ,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {
@@ -806,6 +865,7 @@ mod tests {
             LEADER_UNLOCK,
             GIT_MIRROR_PROJECT_UPSERT,
             SOURCE_SYNC_STATE_UPSERT,
+            COMMENT_MENTION_INSERT,
         ] {
             assert_eq!(placeholders(pair.pg).len(), pair.my.matches('?').count(), "{}", pair.pg);
         }

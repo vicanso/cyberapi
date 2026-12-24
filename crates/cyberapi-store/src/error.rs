@@ -107,6 +107,8 @@ pub enum Entity {
     Monitor,
     /// G7 / R16a: a project notification channel.
     NotificationChannel,
+    /// #11: a per-API comment on a server project.
+    Comment,
 }
 
 /// Why a change to accounts or teams was refused.
@@ -162,4 +164,8 @@ pub enum Refusal {
     MonitorBusy,
     /// G7 / R16a: webhook URL must be a valid `http://` or `https://` address.
     BadChannelUrl,
+    /// #11: comment body must contain non-whitespace characters.
+    CommentEmpty,
+    /// #11: comment body exceeds the maximum allowed length.
+    CommentTooLong,
 }

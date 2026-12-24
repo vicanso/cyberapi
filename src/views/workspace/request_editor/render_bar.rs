@@ -423,30 +423,49 @@ impl RequestEditor {
         load_dialog::open_load_dialog(self.workspace.clone(), id, name, window, cx);
     }
 
+    /// Whether the active request shows the server-only Comments tab (#11):
+    /// enabled only for synced APIs inside a shared server project when a
+    /// comments store is active (excludes local projects, scratches, and
+    /// local-only APIs).
+    pub(in crate::views::workspace) fn shows_comments_tab(&self, cx: &App) -> bool {
+        let Some(store) = cx.try_global::<AppStore>() else {
+            return false;
+        };
+        if store.comments(cx).is_none() || self.api.read(cx).is_scratch() {
+            return false;
+        }
+        let api_id = self.api.read(cx).api();
+        let ws = self.workspace.read(cx);
+        ws.is_server_copy() && !ws.local_members().contains(api_id)
+    }
+
     /// Returns the tabs shown in the tab bar for the current request and
     /// `query_in_url` setting (R5: hides `RequestTab::Query` when `query_in_url`
     /// is enabled and the URL has no `:param`/`{param}` path parameters).
     pub(in crate::views::workspace) fn visible_tabs(&self, cx: &App) -> Vec<RequestTab> {
         let request = self.api.read(cx).request();
         let has_path = !cyberapi_core::model::path_param_names(&self.current_full_uri(cx)).is_empty();
+        let show_comments = self.shows_comments_tab(cx);
         RequestTab::for_request(request)
             .iter()
             .copied()
-            .filter(|tab| !(*tab == RequestTab::Query && self.query_in_url && !has_path))
+            .filter(|tab| {
+                !(*tab == RequestTab::Query && self.query_in_url && !has_path)
+                    && !(*tab == RequestTab::Comments && !show_comments)
+            })
             .collect()
     }
 
     /// Resolves `tab` to a visible fallback when `RequestTab::Query` is hidden
-    /// in `query_in_url` mode (`RequestTab::Body` for methods with a body tab,
-    /// `RequestTab::Headers` for bodyless methods like GET/HEAD, R5).
+    /// in `query_in_url` mode or `RequestTab::Comments` is hidden for
+    /// non-server/local-only/scratch APIs, picking the first tab that
+    /// [`Self::visible_tabs`] actually displays.
     pub(in crate::views::workspace) fn effective_tab(&self, tab: RequestTab, cx: &App) -> RequestTab {
         let has_path = !cyberapi_core::model::path_param_names(&self.current_full_uri(cx)).is_empty();
-        if self.query_in_url && !has_path && tab == RequestTab::Query {
-            if self.api.read(cx).request().has_body_tab() {
-                RequestTab::Body
-            } else {
-                RequestTab::Headers
-            }
+        let hidden_query = self.query_in_url && !has_path && tab == RequestTab::Query;
+        let hidden_comments = tab == RequestTab::Comments && !self.shows_comments_tab(cx);
+        if hidden_query || hidden_comments {
+            self.visible_tabs(cx).into_iter().next().unwrap_or(RequestTab::Headers)
         } else {
             tab
         }
@@ -464,6 +483,8 @@ impl RequestEditor {
         // A gRPC call's body is its message, its headers the metadata.
         let grpc = request.method == HttpMethod::Grpc;
         let query_in_url = self.query_in_url;
+        let api_id = self.api.read(cx).api();
+        let comment_count = self.workspace.read(cx).comment_count(api_id) as usize;
         let label = |tab: &RequestTab| {
             let (name, count) = match tab {
                 RequestTab::Body if grpc || request.method == HttpMethod::WebSocket => (t!("editor.grpc_message"), 0),
@@ -506,6 +527,8 @@ impl RequestEditor {
                 RequestTab::Settings => (t!("editor.settings"), overridden(&request.settings)),
                 // F3: how many examples it keeps.
                 RequestTab::Docs => (t!("editor.docs"), request.examples.len()),
+                // #11: per-API comments count.
+                RequestTab::Comments => (t!("comments.tab"), comment_count),
             };
             if count > 0 {
                 format!("{name} ({count})")

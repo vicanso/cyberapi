@@ -25,6 +25,7 @@ pub mod certificates;
 pub mod code;
 #[cfg(feature = "full")]
 pub mod collection;
+pub mod comments;
 #[cfg(feature = "full")]
 pub mod cookie;
 #[cfg(feature = "full")]
