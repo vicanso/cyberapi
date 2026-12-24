@@ -64,6 +64,10 @@ pub const SOURCE_POLL: Duration = Duration::from_secs(60);
 #[cfg(target_family = "wasm")]
 pub const SOURCE_POLL: Duration = Duration::from_secs(60);
 
+/// Debounce delay after switching active tab/API before sending a teammate
+/// presence heartbeat.
+pub const PRESENCE_DEBOUNCE: Duration = Duration::from_millis(300);
+
 /// While the page is in a background tab, only one beat in this many asks:
 /// a minute apart, and back to every beat as soon as the tab shows.
 pub const HIDDEN_EVERY: u32 = 6;

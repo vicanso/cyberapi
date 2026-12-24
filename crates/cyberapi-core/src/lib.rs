@@ -100,6 +100,7 @@ pub mod monitor;
 pub mod oauth;
 #[cfg(feature = "full")]
 pub mod prefs;
+pub mod presence;
 #[cfg(feature = "full")]
 pub mod proxy;
 #[cfg(feature = "full")]

@@ -273,11 +273,17 @@ impl Render for TabsBar {
         let state = self.state.read(cx);
         let opened = state.opened().cloned();
         let editable = state.editable();
+        let local = state.local_members();
         let tabs: Vec<_> = state
             .tabs()
             .into_iter()
             .map(|tab| {
                 let sending = state.tab_sending(&tab.id, cx);
+                let viewers: Vec<cyberapi_core::presence::ApiViewer> = if tab.scratch || local.contains(&tab.id) {
+                    Vec::new()
+                } else {
+                    state.viewers_for(&tab.id).into_iter().cloned().collect()
+                };
                 (
                     tab.id,
                     tab.method,
@@ -286,6 +292,7 @@ impl Render for TabsBar {
                     tab.path,
                     sending,
                     tab.scratch,
+                    viewers,
                 )
             })
             .collect();
@@ -329,315 +336,324 @@ impl Render for TabsBar {
         let row: Vec<_> = tabs
             .into_iter()
             .enumerate()
-            .map(|(index, (id, method, name, folders, path, sending, scratch))| {
-                let active = opened.as_ref() == Some(&id);
-                let (open_id, close_id, middle_id) = (id.clone(), id.clone(), id.clone());
-                let menu_state = self.state.downgrade();
-                let disambiguate =
-                    (shared_names.contains(&name) && (!folders.is_empty() || !path.is_empty())).then(|| {
-                        if !folders.is_empty() {
-                            folders.rsplit(" / ").next().unwrap_or(&folders).to_string()
-                        } else {
-                            path.clone()
-                        }
-                    });
-                let tip = if !folders.is_empty() {
-                    format!("{folders} / {name}")
-                } else if !path.is_empty() {
-                    format!("{name} · {path}")
-                } else {
-                    name.clone()
-                };
-                let label_color = if active { foreground } else { muted.opacity(0.88) };
-                let method_tint = if active {
-                    method_color(method, cx)
-                } else {
-                    method_color(method, cx).opacity(0.72)
-                };
-                let is_dragging = self.dragging.as_ref() == Some(&id);
-                let drop_side = self
-                    .drop_target
-                    .as_ref()
-                    .filter(|(target, _)| *target == id)
-                    .map(|&(_, after)| after);
-                let (part_before, part_after) = crate::views::design::drag_part_offsets(
-                    "tab-part",
-                    &id,
-                    crate::views::design::drag_part_targets(index, tab_count, drop_gap),
-                    window,
-                    cx,
-                );
-                let dragged_tab = DraggedTab {
-                    id: id.clone(),
-                    name: name.clone().into(),
-                    method,
-                    grab_offset: Point::default(),
-                };
-                let drag_view = cx.entity().downgrade();
-                let drag_id = id.clone();
-                let target_id = id.clone();
-                h_flex()
-                    .id(("api-tab", index))
-                    .relative()
-                    .flex_none()
-                    .h_full()
-                    .ml(part_before)
-                    .mr(part_after)
-                    .pl_2p5()
-                    .pr_1()
-                    .gap_1p5()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(border)
-                    .text_xs()
-                    .when(is_dragging, |tab| tab.opacity(0.45))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_drag(dragged_tab, move |dragged, offset, _, cx| {
-                        let _ = drag_view.update(cx, |this, cx| {
-                            this.dragging = Some(drag_id.clone());
-                            cx.notify();
-                        });
-                        let mut preview = dragged.clone();
-                        preview.grab_offset = offset;
-                        cx.new(|_| preview)
-                    })
-                    .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                        let dragged_id = event.drag(cx).id.clone();
-                        this.dragging = Some(dragged_id.clone());
-                        let next = if dragged_id == target_id {
-                            None
-                        } else {
-                            let bounds = event.bounds;
-                            let after = event.event.position.x > bounds.left() + bounds.size.width / 2.;
-                            Some((target_id.clone(), after))
-                        };
-                        if this.drop_target != next {
-                            this.drop_target = next;
-                            cx.notify();
-                        }
-                    }))
-                    .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
-                        this.dragging = None;
-                        let Some((target, after)) = this.drop_target.take() else {
-                            cx.notify();
-                            return;
-                        };
-                        let id = dragged.id.clone();
-                        this.state
-                            .update(cx, |state, cx| state.move_tab(&id, &target, after, cx));
-                        cx.notify();
-                    }))
-                    .when(part_before > px(0.1), |tab| {
-                        tab.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(-part_before)
-                                .w(part_before)
-                                .h(px(1.))
-                                .bg(border),
-                        )
-                    })
-                    .when(part_after > px(0.1), |tab| {
-                        tab.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .right(-part_after)
-                                .w(part_after)
-                                .h(px(1.))
-                                .bg(border),
-                        )
-                    })
-                    .when_some(drop_side, |tab, after| {
-                        let bar = div().absolute().top_0().bottom_0().w(px(2.)).bg(primary);
-                        tab.child(if after {
-                            if index + 1 == tab_count {
-                                bar.right(-part_after * 0.5)
+            .map(
+                |(index, (id, method, name, folders, path, sending, scratch, viewers))| {
+                    let active = opened.as_ref() == Some(&id);
+                    let viewer_refs: Vec<&cyberapi_core::presence::ApiViewer> = viewers.iter().collect();
+                    let presence_pills =
+                        super::presence_pills::render_presence_pills("tab-presence", &id, &viewer_refs, 2, cx);
+                    let (open_id, close_id, middle_id) = (id.clone(), id.clone(), id.clone());
+                    let menu_state = self.state.downgrade();
+                    let disambiguate = (shared_names.contains(&name) && (!folders.is_empty() || !path.is_empty()))
+                        .then(|| {
+                            if !folders.is_empty() {
+                                folders.rsplit(" / ").next().unwrap_or(&folders).to_string()
                             } else {
-                                bar.right(-part_after - px(1.))
+                                path.clone()
                             }
-                        } else if index == 0 {
-                            bar.left(-part_before * 0.5)
-                        } else {
-                            bar.left(-part_before - px(1.))
+                        });
+                    let tip = if !folders.is_empty() {
+                        format!("{folders} / {name}")
+                    } else if !path.is_empty() {
+                        format!("{name} · {path}")
+                    } else {
+                        name.clone()
+                    };
+                    let label_color = if active { foreground } else { muted.opacity(0.88) };
+                    let method_tint = if active {
+                        method_color(method, cx)
+                    } else {
+                        method_color(method, cx).opacity(0.72)
+                    };
+                    let is_dragging = self.dragging.as_ref() == Some(&id);
+                    let drop_side = self
+                        .drop_target
+                        .as_ref()
+                        .filter(|(target, _)| *target == id)
+                        .map(|&(_, after)| after);
+                    let (part_before, part_after) = crate::views::design::drag_part_offsets(
+                        "tab-part",
+                        &id,
+                        crate::views::design::drag_part_targets(index, tab_count, drop_gap),
+                        window,
+                        cx,
+                    );
+                    let dragged_tab = DraggedTab {
+                        id: id.clone(),
+                        name: name.clone().into(),
+                        method,
+                        grab_offset: Point::default(),
+                    };
+                    let drag_view = cx.entity().downgrade();
+                    let drag_id = id.clone();
+                    let target_id = id.clone();
+                    h_flex()
+                        .id(("api-tab", index))
+                        .relative()
+                        .flex_none()
+                        .h_full()
+                        .ml(part_before)
+                        .mr(part_after)
+                        .pl_2p5()
+                        .pr_1()
+                        .gap_1p5()
+                        .items_center()
+                        .border_r_1()
+                        .border_color(border)
+                        .text_xs()
+                        .when(is_dragging, |tab| tab.opacity(0.45))
+                        .cursor_pointer()
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_drag(dragged_tab, move |dragged, offset, _, cx| {
+                            let _ = drag_view.update(cx, |this, cx| {
+                                this.dragging = Some(drag_id.clone());
+                                cx.notify();
+                            });
+                            let mut preview = dragged.clone();
+                            preview.grab_offset = offset;
+                            cx.new(|_| preview)
                         })
-                    })
-                    // Active tab merges into the editor surface below without a
-                    // bottom hairline; inactive tabs keep a 1px boundary on the trough.
-                    .when(active, |tab| {
-                        tab.bg(active_bg).child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(TAB_ACTIVE_ACCENT_HEIGHT)
-                                .bg(primary),
-                        )
-                    })
-                    .when(!active, |tab| {
-                        let wash = crate::views::design::active_wash(cx);
-                        tab.border_b_1()
-                            .border_color(border)
-                            .hover(move |style| style.bg(hover_bg))
-                            .active(move |style| style.bg(wash))
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(rems(0.7))
-                            .font_bold()
-                            .text_color(method_tint)
-                            .child(method_label(method)),
-                    )
-                    .child(
-                        div()
-                            .max_w(TAB_TITLE_MAX_WIDTH)
-                            .min_w_0()
-                            .truncate()
-                            .text_color(label_color)
-                            .when(active, |this| this.font_semibold())
-                            .child(name.clone()),
-                    )
-                    .when_some(disambiguate, |tab, folder| {
-                        tab.child(
+                        .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                            let dragged_id = event.drag(cx).id.clone();
+                            this.dragging = Some(dragged_id.clone());
+                            let next = if dragged_id == target_id {
+                                None
+                            } else {
+                                let bounds = event.bounds;
+                                let after = event.event.position.x > bounds.left() + bounds.size.width / 2.;
+                                Some((target_id.clone(), after))
+                            };
+                            if this.drop_target != next {
+                                this.drop_target = next;
+                                cx.notify();
+                            }
+                        }))
+                        .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                            this.dragging = None;
+                            let Some((target, after)) = this.drop_target.take() else {
+                                cx.notify();
+                                return;
+                            };
+                            let id = dragged.id.clone();
+                            this.state
+                                .update(cx, |state, cx| state.move_tab(&id, &target, after, cx));
+                            cx.notify();
+                        }))
+                        .when(part_before > px(0.1), |tab| {
+                            tab.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left(-part_before)
+                                    .w(part_before)
+                                    .h(px(1.))
+                                    .bg(border),
+                            )
+                        })
+                        .when(part_after > px(0.1), |tab| {
+                            tab.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .right(-part_after)
+                                    .w(part_after)
+                                    .h(px(1.))
+                                    .bg(border),
+                            )
+                        })
+                        .when_some(drop_side, |tab, after| {
+                            let bar = div().absolute().top_0().bottom_0().w(px(2.)).bg(primary);
+                            tab.child(if after {
+                                if index + 1 == tab_count {
+                                    bar.right(-part_after * 0.5)
+                                } else {
+                                    bar.right(-part_after - px(1.))
+                                }
+                            } else if index == 0 {
+                                bar.left(-part_before * 0.5)
+                            } else {
+                                bar.left(-part_before - px(1.))
+                            })
+                        })
+                        // Active tab merges into the editor surface below without a
+                        // bottom hairline; inactive tabs keep a 1px boundary on the trough.
+                        .when(active, |tab| {
+                            tab.bg(active_bg).child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(TAB_ACTIVE_ACCENT_HEIGHT)
+                                    .bg(primary),
+                            )
+                        })
+                        .when(!active, |tab| {
+                            let wash = crate::views::design::active_wash(cx);
+                            tab.border_b_1()
+                                .border_color(border)
+                                .hover(move |style| style.bg(hover_bg))
+                                .active(move |style| style.bg(wash))
+                        })
+                        .child(
                             div()
                                 .flex_none()
-                                .max_w(px(64.))
-                                .truncate()
-                                .text_size(rems(0.68))
-                                .text_color(muted.opacity(0.75))
-                                .child(folder),
+                                .text_size(rems(0.7))
+                                .font_bold()
+                                .text_color(method_tint)
+                                .child(method_label(method)),
                         )
-                    })
-                    .when(sending, |tab| {
-                        tab.child(div().flex_none().size(px(6.)).rounded_full().bg(primary))
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(!active, |this| this.opacity(0.45).hover(|style| style.opacity(1.0)))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                Button::new(("close-api-tab", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .compact()
-                                    .icon(IconName::Close)
-                                    .tooltip(t!("workspace.close_tab").to_string())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.state.update(cx, |state, cx| state.close_tab(&close_id, cx));
-                                    })),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.update(cx, |state, cx| state.select_tab(&open_id, cx));
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.state.update(cx, |state, cx| state.close_tab(&middle_id, cx));
-                        }),
-                    )
-                    .context_menu(move |menu, _, _| {
-                        let (close, others, right, all, md) = (
-                            menu_state.clone(),
-                            menu_state.clone(),
-                            menu_state.clone(),
-                            menu_state.clone(),
-                            menu_state.clone(),
-                        );
-                        let (close_id, others_id, right_id, md_id) = (id.clone(), id.clone(), id.clone(), id.clone());
-                        let menu = if scratch && editable {
-                            let (save, save_id, save_name) = (menu_state.clone(), id.clone(), name.clone());
-                            menu.item(PopupMenuItem::new(t!("workspace.save_scratch").to_string()).on_click(
-                                move |_, window, cx| {
-                                    super::move_dialog::open_save_scratch_dialog(
-                                        save.clone(),
-                                        save_id.clone(),
-                                        save_name.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            ))
-                        } else {
-                            menu
-                        };
-                        // F7: on the desktop, in a window of its own.
-                        let menu = if crate::this_build::opens_windows() {
-                            let (apart, apart_id) = (menu_state.clone(), id.clone());
-                            menu.item(
-                                PopupMenuItem::new(t!("apart.open").to_string()).on_click(move |_, _, cx| {
-                                    let _ = apart.update(cx, |state, cx| state.part(&apart_id, cx));
-                                }),
+                        .child(
+                            div()
+                                .max_w(TAB_TITLE_MAX_WIDTH)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(label_color)
+                                .when(active, |this| this.font_semibold())
+                                .child(name.clone()),
+                        )
+                        .when_some(disambiguate, |tab, folder| {
+                            tab.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(64.))
+                                    .truncate()
+                                    .text_size(rems(0.68))
+                                    .text_color(muted.opacity(0.75))
+                                    .child(folder),
                             )
-                        } else {
-                            menu
-                        };
-                        let menu = if crate::this_build::load_tests() {
-                            let (load, load_id, load_name) = (menu_state.clone(), id.clone(), name.clone());
-                            menu.item(
-                                PopupMenuItem::new(t!("load.menu").to_string())
-                                    .icon(Icons::Gauge)
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(workspace) = load.upgrade() {
-                                            super::load_dialog::open_load_dialog(
-                                                workspace,
-                                                load_id.clone(),
-                                                load_name.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                            )
-                        } else {
-                            menu
-                        };
-                        let menu = menu
-                            .item(
-                                PopupMenuItem::new(t!("docs.copy_markdown").to_string())
-                                    .icon(Icons::BookOpen)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = md.update(cx, |state, cx| state.copy_api_markdown(md_id.clone(), cx));
-                                    }),
-                            )
-                            .separator()
-                            .item(PopupMenuItem::new(t!("workspace.close_tab").to_string()).on_click(
-                                move |_, _, cx| {
-                                    let _ = close.update(cx, |state, cx| state.close_tab(&close_id, cx));
-                                },
-                            ))
-                            .item(
-                                PopupMenuItem::new(t!("workspace.close_other_tabs").to_string()).on_click(
-                                    move |_, _, cx| {
-                                        let _ = others.update(cx, |state, cx| state.close_other_tabs(&others_id, cx));
-                                    },
+                        })
+                        .when(sending, |tab| {
+                            tab.child(div().flex_none().size(px(6.)).rounded_full().bg(primary))
+                        })
+                        .when_some(presence_pills, |tab, pills| tab.child(pills))
+                        .child(
+                            div()
+                                .flex_none()
+                                .when(!active, |this| this.opacity(0.45).hover(|style| style.opacity(1.0)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    Button::new(("close-api-tab", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(IconName::Close)
+                                        .tooltip(t!("workspace.close_tab").to_string())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.state.update(cx, |state, cx| state.close_tab(&close_id, cx));
+                                        })),
                                 ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.update(cx, |state, cx| state.select_tab(&open_id, cx));
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.state.update(cx, |state, cx| state.close_tab(&middle_id, cx));
+                            }),
+                        )
+                        .context_menu(move |menu, _, _| {
+                            let (close, others, right, all, md) = (
+                                menu_state.clone(),
+                                menu_state.clone(),
+                                menu_state.clone(),
+                                menu_state.clone(),
+                                menu_state.clone(),
                             );
-                        let menu = if index + 1 < tab_count {
-                            menu.item(
-                                PopupMenuItem::new(t!("workspace.close_right_tabs").to_string()).on_click(
-                                    move |_, _, cx| {
-                                        let _ = right.update(cx, |state, cx| state.close_right_tabs(&right_id, cx));
+                            let (close_id, others_id, right_id, md_id) =
+                                (id.clone(), id.clone(), id.clone(), id.clone());
+                            let menu = if scratch && editable {
+                                let (save, save_id, save_name) = (menu_state.clone(), id.clone(), name.clone());
+                                menu.item(PopupMenuItem::new(t!("workspace.save_scratch").to_string()).on_click(
+                                    move |_, window, cx| {
+                                        super::move_dialog::open_save_scratch_dialog(
+                                            save.clone(),
+                                            save_id.clone(),
+                                            save_name.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     },
-                                ),
-                            )
-                        } else {
-                            menu
-                        };
-                        menu.item(PopupMenuItem::new(t!("workspace.close_all_tabs").to_string()).on_click(
-                            move |_, _, cx| {
-                                let _ = all.update(cx, |state, cx| state.close_all_tabs(cx));
-                            },
-                        ))
-                    })
-            })
+                                ))
+                            } else {
+                                menu
+                            };
+                            // F7: on the desktop, in a window of its own.
+                            let menu = if crate::this_build::opens_windows() {
+                                let (apart, apart_id) = (menu_state.clone(), id.clone());
+                                menu.item(
+                                    PopupMenuItem::new(t!("apart.open").to_string()).on_click(move |_, _, cx| {
+                                        let _ = apart.update(cx, |state, cx| state.part(&apart_id, cx));
+                                    }),
+                                )
+                            } else {
+                                menu
+                            };
+                            let menu = if crate::this_build::load_tests() {
+                                let (load, load_id, load_name) = (menu_state.clone(), id.clone(), name.clone());
+                                menu.item(
+                                    PopupMenuItem::new(t!("load.menu").to_string())
+                                        .icon(Icons::Gauge)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(workspace) = load.upgrade() {
+                                                super::load_dialog::open_load_dialog(
+                                                    workspace,
+                                                    load_id.clone(),
+                                                    load_name.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                )
+                            } else {
+                                menu
+                            };
+                            let menu = menu
+                                .item(
+                                    PopupMenuItem::new(t!("docs.copy_markdown").to_string())
+                                        .icon(Icons::BookOpen)
+                                        .on_click(move |_, _, cx| {
+                                            let _ =
+                                                md.update(cx, |state, cx| state.copy_api_markdown(md_id.clone(), cx));
+                                        }),
+                                )
+                                .separator()
+                                .item(PopupMenuItem::new(t!("workspace.close_tab").to_string()).on_click(
+                                    move |_, _, cx| {
+                                        let _ = close.update(cx, |state, cx| state.close_tab(&close_id, cx));
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new(t!("workspace.close_other_tabs").to_string()).on_click(
+                                        move |_, _, cx| {
+                                            let _ =
+                                                others.update(cx, |state, cx| state.close_other_tabs(&others_id, cx));
+                                        },
+                                    ),
+                                );
+                            let menu = if index + 1 < tab_count {
+                                menu.item(
+                                    PopupMenuItem::new(t!("workspace.close_right_tabs").to_string()).on_click(
+                                        move |_, _, cx| {
+                                            let _ = right.update(cx, |state, cx| state.close_right_tabs(&right_id, cx));
+                                        },
+                                    ),
+                                )
+                            } else {
+                                menu
+                            };
+                            menu.item(PopupMenuItem::new(t!("workspace.close_all_tabs").to_string()).on_click(
+                                move |_, _, cx| {
+                                    let _ = all.update(cx, |state, cx| state.close_all_tabs(cx));
+                                },
+                            ))
+                        })
+                },
+            )
             .collect();
 
         let pills = h_flex()

@@ -284,12 +284,15 @@ impl WorkspaceState {
         };
         let Some(copy) = self.copy.as_mut() else { return };
         let step = copy.copy.look(self.collection.revision);
+        self.send_presence(false, cx);
         let behind = match step {
             Step::Pull => return self.pull(cx),
             Step::KeepUnsyncedBehind => true,
             _ => false,
         };
-        if copy.behind != behind {
+        if let Some(copy) = self.copy.as_mut()
+            && copy.behind != behind
+        {
             copy.behind = behind;
             cx.notify();
         }
@@ -519,8 +522,11 @@ impl WorkspaceState {
             return;
         }
         let call = copy.copy.set_local(item, local);
-        run_serial(cx, &self.gate, call, |_, result, cx| match result {
-            Ok(()) => cx.notify(),
+        run_serial(cx, &self.gate, call, |this, result, cx| match result {
+            Ok(()) => {
+                this.note_presence_change(cx);
+                cx.notify();
+            }
             Err(error) => cx.emit(WorkspaceEvent::Failed(error)),
         });
         cx.notify();

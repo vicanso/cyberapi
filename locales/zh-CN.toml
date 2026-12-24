@@ -1050,6 +1050,10 @@ make_local = "设为仅本地（不同步）"
 make_synced = "改为同步"
 not_into_local = "已同步的接口和目录不能移进仅本地的目录：同步时它们会被留在本地。"
 
+[presence]
+viewing_single = "正在查看：%{name}"
+viewing_many = "正在查看：%{names}"
+
 [invites]
 open = "未使用的邀请"
 own_account = "新账号（个人空间）"

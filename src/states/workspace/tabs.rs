@@ -148,6 +148,7 @@ impl WorkspaceState {
                 self.save_prefs(cx);
             }
             self.api = None;
+            self.note_presence_change(cx);
             return;
         };
         if record_open && self.load == Load::Loaded {
@@ -183,6 +184,7 @@ impl WorkspaceState {
                 return;
             }
             self.fetch_body(api.id.clone(), cx);
+            self.note_presence_change(cx);
             return;
         }
         if current.as_ref() != Some(&api.id) {
@@ -201,6 +203,7 @@ impl WorkspaceState {
             state.update(cx, |state, cx| state.unpark(cx));
             self.api = Some(state);
         }
+        self.note_presence_change(cx);
     }
 
     pub(super) fn ensure_kept(&mut self, api: &ApiSetting, cx: &mut Context<Self>) -> Entity<ApiState> {

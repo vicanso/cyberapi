@@ -26,6 +26,7 @@ mod monitors;
 mod move_dialog;
 mod palette;
 mod pins;
+mod presence_pills;
 mod production_confirm;
 mod project_diff;
 mod project_title;

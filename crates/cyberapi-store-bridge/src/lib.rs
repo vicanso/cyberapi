@@ -37,6 +37,7 @@ use cyberapi_core::model::{
 use cyberapi_core::monitor::{ChannelInput, Monitor, MonitorInput, MonitorsSnapshot, NotificationChannel};
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
+use cyberapi_core::presence::{ApiViewer, PresenceHeartbeat, PresenceReply};
 use cyberapi_core::response::{HISTORY_LIMIT, HISTORY_SIZES, HttpResponse, RECENT_LIMIT};
 use cyberapi_core::response::{StreamEnd, StreamInfo};
 use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord};
@@ -116,6 +117,9 @@ pub const GIT_MIRROR_IMPORT_PATH: &str = "/v1/git-mirror/import";
 
 /// Queries persisted server-side scheduled source auto-sync statuses for a project.
 pub const SOURCE_SYNC_STATUS_PATH: &str = "/v1/source-sync/status";
+
+/// Ephemeral teammate presence heartbeat for a shared server project.
+pub const PRESENCE_PATH: &str = "/v1/presence";
 
 /// Request payload for [`SOURCE_SYNC_STATUS_PATH`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1377,6 +1381,24 @@ pub async fn fetch_source_sync_status(
     let response = transport.post(SOURCE_SYNC_STATUS_PATH, body).await?;
     match response.status {
         200 => serde_json::from_slice::<Vec<SourceSyncStatus>>(&response.body).map_err(|e| e.to_string()),
+        404 | 405 => Ok(Vec::new()),
+        status => Err(format!(
+            "the bridge answered {status}: {}",
+            String::from_utf8_lossy(&response.body)
+        )),
+    }
+}
+
+/// Sends an ephemeral presence heartbeat for a shared server project and
+/// returns active teammates (excluding caller).
+/// Older bridges without `/v1/presence` (`404`/`405`) return an empty list.
+pub async fn send_presence(transport: &dyn Transport, heartbeat: &PresenceHeartbeat) -> Result<Vec<ApiViewer>, String> {
+    let body = serde_json::to_vec(heartbeat).map_err(|e| e.to_string())?;
+    let response = transport.post(PRESENCE_PATH, body).await?;
+    match response.status {
+        200 => serde_json::from_slice::<PresenceReply>(&response.body)
+            .map(|reply| reply.peers)
+            .map_err(|e| e.to_string()),
         404 | 405 => Ok(Vec::new()),
         status => Err(format!(
             "the bridge answered {status}: {}",

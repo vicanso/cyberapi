@@ -55,6 +55,7 @@ mod env_secrets;
 mod export;
 mod import_ops;
 mod loader;
+mod presence;
 mod project_meta;
 mod sources;
 mod sync_copy;
@@ -356,6 +357,11 @@ pub struct WorkspaceState {
     body_wait: Vec<(HashSet<ItemId>, BodyReady)>,
     /// G9b: whether the connected bridge mirrors this server project to Git.
     git_mirror_enabled: bool,
+    /// Ephemeral teammates currently viewing this server project.
+    peers: Vec<cyberapi_core::presence::ApiViewer>,
+    last_presence_api: Option<Option<ItemId>>,
+    presence_debounce: Option<Task<()>>,
+    presence_task: Option<Task<()>>,
 }
 
 impl EventEmitter<WorkspaceEvent> for WorkspaceState {}
@@ -404,11 +410,13 @@ impl WorkspaceState {
                     _ => {}
                 })
             });
-        // PERF-13: a draft still waiting is written as the project closes.
-        cx.on_release(|this, _| {
+        // PERF-13: a draft still waiting is written as the project closes;
+        // announce departure only when the WorkspaceState entity itself drops.
+        cx.on_release(|this, cx| {
             if let Some(copy) = &this.copy {
                 copy.copy.keep_draft();
             }
+            this.leave_presence_on_release(cx);
         })
         .detach();
         let copy = copy.map(|(server, (copy, mut news))| {
@@ -494,6 +502,10 @@ impl WorkspaceState {
             fetching: HashSet::new(),
             body_wait: Vec::new(),
             git_mirror_enabled: false,
+            peers: Vec::new(),
+            last_presence_api: None,
+            presence_debounce: None,
+            presence_task: None,
         };
         if is_copy {
             if let Some(server) = cx.try_global::<AppStore>().and_then(|store| store.server().cloned()) {

@@ -590,6 +590,14 @@ impl TreePanel {
         let selected = state.selected() == Some(&row.id);
         let pinned = state.is_pinned(&row.id);
         let own = local.contains(&row.id);
+        let viewers: Vec<cyberapi_core::presence::ApiViewer> = if !own && row.kind == ItemKind::Api {
+            state.viewers_for(&row.id).into_iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let presence_refs: Vec<&cyberapi_core::presence::ApiViewer> = viewers.iter().collect();
+        let presence_pills =
+            super::presence_pills::render_presence_pills("tree-presence", &row.id, &presence_refs, 2, cx);
         // What a folder holds, folded or not.
         let count = (row.kind == ItemKind::Folder)
             .then(|| state.tree().api_count(&row.id))
@@ -765,6 +773,7 @@ impl TreePanel {
             })
             .child(icon)
             .child(label)
+            .when_some(presence_pills, |this, pills| this.child(pills))
             // Not synced: the reader's alone.
             .when(own, |this| {
                 this.child(Icon::new(Icons::CloudOff).xsmall().flex_none().text_color(muted))

@@ -24,6 +24,7 @@
 //! | `POST /v1/ai`, `POST /v1/ai/stream` | AI endpoint status and SSE streaming forwarding proxy (`H3`, [`ai`]) |
 //! | `POST /v1/self-check` | ephemeral post-deployment self-check diagnostics (`G10`, [`self_check`], system admin only) |
 //! | `POST /v1/git-mirror`, `POST /v1/git-mirror/import` | Git mirror status and subdirectory YAML import snapshot (`G9b`, [`git_mirror`]) |
+//! | `POST /v1/presence` | ephemeral active-API teammate presence heartbeat ([`presence`]) |
 //! | anything else | the page's files ([`static_files`]) |
 //!
 //! Under `--base-path /prefix` all of it is below the prefix — `/prefix/`,
@@ -49,6 +50,7 @@ mod mock;
 mod monitor;
 mod notify;
 mod oidc;
+mod presence;
 pub mod script_worker;
 mod self_check;
 mod source_sync;
@@ -73,8 +75,8 @@ use cyberapi_service::ScriptEngine;
 use cyberapi_store::{Refusal, StoreError};
 use cyberapi_store_bridge::{
     AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, Call, GIT_MIRROR_IMPORT_PATH, GIT_MIRROR_STATUS_PATH, LoginForm,
-    MODEL_HEADER, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, SOURCE_SYNC_STATUS_PATH, STORE_PATH, SendReply,
-    StreamReply, dispatch, refused_as_too_old,
+    MODEL_HEADER, PRESENCE_PATH, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, SOURCE_SYNC_STATUS_PATH,
+    STORE_PATH, SendReply, StreamReply, dispatch, refused_as_too_old,
 };
 use cyberapi_store_sql::{Acceptance, Account, NewAccount, SqlStore};
 use futures::StreamExt as _;
@@ -102,6 +104,8 @@ pub const UNKEPT_SESSION: i64 = 12 * 60 * 60;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// How often the logins that ran out are forgotten.
 const HOUSEKEEPING: Duration = Duration::from_secs(60 * 60);
+/// How often expired in-memory presence entries are pruned.
+const PRESENCE_PRUNE: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct Bridge {
@@ -147,6 +151,8 @@ struct Inner {
     ai: Option<ai::AiService>,
     /// G10: configured `--allow-target` CIDR ranges reported in deployment self-check.
     allow_targets: Vec<String>,
+    /// Ephemeral active-API teammate presence table for this bridge process.
+    presence: Arc<presence::PresenceRegistry>,
 }
 
 impl Bridge {
@@ -189,6 +195,7 @@ impl Bridge {
                 scripts,
                 ai: None,
                 allow_targets: Vec::new(),
+                presence: Arc::new(presence::PresenceRegistry::default()),
             }),
         }
     }
@@ -380,9 +387,18 @@ impl Bridge {
         }
         let bridge = self.clone();
         tokio::spawn(async move {
-            let mut every = tokio::time::interval(HOUSEKEEPING);
+            let mut prune_every = tokio::time::interval(PRESENCE_PRUNE);
+            let mut last_cleanup = Instant::now();
             loop {
-                every.tick().await;
+                prune_every.tick().await;
+                let stale_presence = bridge.inner.presence.prune();
+                if stale_presence > 0 {
+                    tracing::debug!(stale_presence, "pruned expired presence entries");
+                }
+                if last_cleanup.elapsed() < HOUSEKEEPING {
+                    continue;
+                }
+                last_cleanup = Instant::now();
                 match bridge.inner.store.delete_expired_sessions(auth::unix_now()).await {
                     Ok(0) => {}
                     Ok(forgotten) => tracing::info!(forgotten, "forgot the logins that ran out"),
@@ -430,6 +446,7 @@ impl Bridge {
             )
             .route(&at(GIT_MIRROR_IMPORT_PATH), post(git_mirror::import_dir))
             .route(&at(SOURCE_SYNC_STATUS_PATH), post(source_sync::status))
+            .route(&at(PRESENCE_PATH), post(presence::handle))
             .route(
                 &at("/v1/mcp"),
                 post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed),
