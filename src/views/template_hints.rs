@@ -9,11 +9,18 @@
 //! list's values are single-line fields, which have no such menu, so
 //! [`FieldHints`] draws one under the field.
 
+mod format;
+#[cfg(test)]
+mod tests;
+
+use format::format_hover_markdown;
+pub use format::{format_env_tooltip, format_preview_line};
+
 use crate::states::{ApiState, HintTarget, WorkspaceState};
 use crate::this_build;
 use cyberapi_core::ItemId;
 use cyberapi_core::script::ScriptScope;
-use cyberapi_core::template_hints::{self, Field, Hint, HintKind, ResolvedVar, VarRef, VarSource};
+use cyberapi_core::template_hints::{self, Field, Hint, HintKind, ResolvedVar, VarRef};
 use gpui_kit::component::input::{
     CompletionProvider, EditorState, Enter, HoverProvider, InputEvent, InputState, Rope, RopeExt as _,
 };
@@ -182,58 +189,6 @@ impl HintSource {
             }
         }
         (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-}
-
-/// UI-9 / M2: human-readable source layer label (e.g. `From: Login`, `Staging`,
-/// `Shared`, `Folder: Auth`, `API`).
-pub fn format_source(source: &VarSource, secret: bool) -> String {
-    let base = match source {
-        VarSource::Extracted(api) => t!("hints.source_extracted", name = api).to_string(),
-        VarSource::Runtime => t!("hints.source_runtime").to_string(),
-        VarSource::ApiOwn => t!("hints.source_api").to_string(),
-        VarSource::Folder(name) => t!("hints.source_folder", name = name).to_string(),
-        VarSource::NamedEnv(name) => name.clone(),
-        VarSource::Shared => t!("hints.source_shared").to_string(),
-        VarSource::Undefined => t!("hints.source_undefined").to_string(),
-    };
-    if secret
-        && !matches!(
-            source,
-            VarSource::Undefined | VarSource::Extracted(_) | VarSource::Runtime
-        )
-    {
-        format!("{base} · {}", t!("hints.source_secret"))
-    } else {
-        base
-    }
-}
-
-/// UI-9: single-line summary for tooltips: `NAME = value (source)` or `NAME — Undefined`.
-pub fn format_preview_line(resolved: &ResolvedVar) -> String {
-    let source = format_source(&resolved.source, resolved.secret);
-    match &resolved.value {
-        Some(value) if value.is_empty() => {
-            format!("{} = {} ({source})", resolved.name, t!("hints.value_empty"))
-        }
-        Some(value) => format!("{} = {value} ({source})", resolved.name),
-        None => format!("{} — {source}", resolved.name),
-    }
-}
-
-/// UI-9: Markdown content for `HoverProvider` popovers in code editors.
-fn format_hover_markdown(resolved: &ResolvedVar) -> String {
-    let source = format_source(&resolved.source, resolved.secret);
-    match &resolved.value {
-        Some(value) if value.is_empty() => {
-            format!("**`{}`** · *{source}*\n\n*{}*", resolved.name, t!("hints.value_empty"))
-        }
-        Some(value) => format!(
-            "**`{}`** · *{source}*\n\n`{}`",
-            resolved.name,
-            value.replace('`', "\\`")
-        ),
-        None => format!("**`{}`** · *{source}*", resolved.name),
     }
 }
 

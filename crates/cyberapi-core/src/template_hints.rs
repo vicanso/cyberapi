@@ -622,6 +622,21 @@ pub struct ExtractedPreview<'a> {
     pub api_name: &'a str,
 }
 
+/// One layer in a variable's resolution chain, ordered highest-to-lowest
+/// precedence on [`ResolvedVar::chain`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VarLayer {
+    pub value: String,
+    pub source: VarSource,
+    pub secret: bool,
+    /// `true` when this layer contained a pure self-reference (`{{NAME}}` or
+    /// `{{value(NAME)}}`) and passed resolution through to lower layers.
+    pub passed_through: bool,
+    /// `true` when this layer expanded a composite self-reference against a
+    /// lower layer (`sub-{{NAME}}`, `{{b64.value(NAME)}}`, …).
+    pub expanded: bool,
+}
+
 /// UI-9: a variable's effective value and where it came from, with secrets
 /// already masked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -630,6 +645,9 @@ pub struct ResolvedVar {
     pub value: Option<String>,
     pub source: VarSource,
     pub secret: bool,
+    /// Resolution chain ordered highest-to-lowest precedence (active layer,
+    /// pass-through self-references, and shadowed lower layers).
+    pub chain: Vec<VarLayer>,
 }
 
 /// Parses the variable reference inside `inner` (between `{{` and `}}`) whose
@@ -732,6 +750,104 @@ pub struct ResolveContext<'a> {
     pub extracted: &'a [ExtractedPreview<'a>],
 }
 
+fn mask_var_value(v: &Variable, secret_ids: &[VariableId]) -> (String, bool) {
+    let secret = secret_ids.contains(&v.id);
+    let value = if secret {
+        if v.value.is_empty() {
+            String::new()
+        } else {
+            secrets::MASK.to_string()
+        }
+    } else {
+        v.value.clone()
+    };
+    (value, secret)
+}
+
+fn push_project_category_layers(
+    name: &str,
+    cat: VariableCategory,
+    cx: &ResolveContext<'_>,
+    layers: &mut Vec<VarLayer>,
+    active: &mut Option<(String, VarSource, bool)>,
+) {
+    if let Some(v) = cx
+        .variables
+        .iter()
+        .find(|v| v.category == cat && v.enabled && v.environment.is_none() && v.name == name)
+    {
+        let (value, secret) = mask_var_value(v, cx.secret_ids);
+        layers.push(VarLayer {
+            value: value.clone(),
+            source: VarSource::Shared,
+            secret,
+            passed_through: false,
+            expanded: false,
+        });
+        *active = Some((value, VarSource::Shared, secret));
+    }
+    if let Some((env_id, env_name)) = cx.active_env
+        && let Some(v) = cx
+            .variables
+            .iter()
+            .find(|v| v.category == cat && v.enabled && v.environment.as_ref() == Some(env_id) && v.name == name)
+    {
+        let (value, secret) = mask_var_value(v, cx.secret_ids);
+        let source = VarSource::NamedEnv(env_name.to_string());
+        layers.push(VarLayer {
+            value: value.clone(),
+            source: source.clone(),
+            secret,
+            passed_through: false,
+            expanded: false,
+        });
+        *active = Some((value, source, secret));
+    }
+}
+
+fn push_kv_layers(
+    name: &str,
+    vars: &[KvParam],
+    source: impl Fn() -> VarSource,
+    skip_empty: bool,
+    layers: &mut Vec<VarLayer>,
+    active: &mut Option<(String, VarSource, bool)>,
+) {
+    for kv in vars
+        .iter()
+        .filter(|kv| kv.enabled && kv.key.trim() == name && (!skip_empty || !kv.value.is_empty()))
+    {
+        if crate::inherit::is_self_reference(name, &kv.value) {
+            layers.push(VarLayer {
+                value: kv.value.clone(),
+                source: source(),
+                secret: false,
+                passed_through: true,
+                expanded: false,
+            });
+            continue;
+        }
+        let (val, sec, expanded) = if kv.value.contains("{{")
+            && let Some((lower_val, _, lower_secret)) = active.as_ref()
+        {
+            let next = crate::inherit::expand_self_reference(name, &kv.value, lower_val);
+            let did_expand = next != kv.value;
+            (next, did_expand && *lower_secret, did_expand)
+        } else {
+            (kv.value.clone(), false, false)
+        };
+        let layer_source = source();
+        layers.push(VarLayer {
+            value: val.clone(),
+            source: layer_source.clone(),
+            secret: sec,
+            passed_through: false,
+            expanded,
+        });
+        *active = Some((val, layer_source, sec));
+    }
+}
+
 /// UI-9 / M2: resolves `name` for `kind` following CyberAPI's precedence:
 /// session extracted value -> API own non-empty variable (`Value` only) ->
 /// nearest folder variable -> active named environment -> shared project layer ->
@@ -739,118 +855,67 @@ pub struct ResolveContext<'a> {
 /// `Environment`; pure self-references pass through and composite ones expand
 /// against the underlying layer.
 ///
-/// Secret variables always return a masked value (`secrets::MASK`) when
-/// non-empty, never leaking the underlying secret.
+/// Every secret layer in [`ResolvedVar::chain`] (including shadowed lower layers
+/// and composite self-references) stays masked with `secrets::MASK`.
 pub fn resolve_with_source(name: &str, kind: VarRefKind, cx: &ResolveContext<'_>) -> ResolvedVar {
+    let mut layers = Vec::new();
+    let mut active: Option<(String, VarSource, bool)> = None;
+
+    match kind {
+        VarRefKind::EnvPrefix => {
+            push_project_category_layers(name, VariableCategory::Environment, cx, &mut layers, &mut active);
+        }
+        VarRefKind::Value => {
+            push_project_category_layers(name, VariableCategory::Environment, cx, &mut layers, &mut active);
+            push_project_category_layers(name, VariableCategory::Custom, cx, &mut layers, &mut active);
+        }
+    }
+    // `cx.folders` is nearest-first (`inherit::folders_above`); walk outermost to nearest.
+    for (folder_name, vars) in cx.folders.iter().rev() {
+        push_kv_layers(
+            name,
+            vars,
+            || VarSource::Folder((*folder_name).to_string()),
+            false,
+            &mut layers,
+            &mut active,
+        );
+    }
+    if kind == VarRefKind::Value {
+        push_kv_layers(name, cx.api_own, || VarSource::ApiOwn, true, &mut layers, &mut active);
+    }
     if let Some(entry) = cx.extracted.iter().rev().find(|entry| entry.name == name) {
         let source = if entry.api_name.is_empty() {
             VarSource::Runtime
         } else {
             VarSource::Extracted(entry.api_name.to_string())
         };
-        return ResolvedVar {
-            name: name.to_string(),
-            value: Some(entry.value.to_string()),
-            source,
+        let val = entry.value.to_string();
+        layers.push(VarLayer {
+            value: val.clone(),
+            source: source.clone(),
             secret: false,
-        };
+            passed_through: false,
+            expanded: false,
+        });
+        active = Some((val, source, false));
     }
-    let mask_if_secret = |v: &Variable| {
-        let secret = cx.secret_ids.contains(&v.id);
-        let value = if secret {
-            if v.value.is_empty() {
-                String::new()
-            } else {
-                secrets::MASK.to_string()
-            }
-        } else {
-            v.value.clone()
-        };
-        (value, secret)
-    };
-    let lookup_project = |cat: VariableCategory| -> Option<(String, VarSource, bool)> {
-        if let Some((env_id, env_name)) = cx.active_env
-            && let Some(v) = cx
-                .variables
-                .iter()
-                .find(|v| v.category == cat && v.enabled && v.environment.as_ref() == Some(env_id) && v.name == name)
-        {
-            let (value, secret) = mask_if_secret(v);
-            return Some((value, VarSource::NamedEnv(env_name.to_string()), secret));
-        }
-        if let Some(v) = cx
-            .variables
-            .iter()
-            .find(|v| v.category == cat && v.enabled && v.environment.is_none() && v.name == name)
-        {
-            let (value, secret) = mask_if_secret(v);
-            return Some((value, VarSource::Shared, secret));
-        }
-        None
-    };
-    let mut current: Option<(String, VarSource, bool)> = match kind {
-        VarRefKind::EnvPrefix => lookup_project(VariableCategory::Environment),
-        VarRefKind::Value => {
-            lookup_project(VariableCategory::Custom).or_else(|| lookup_project(VariableCategory::Environment))
-        }
-    };
-    // `cx.folders` is nearest-first (`inherit::folders_above`); walk outermost to nearest.
-    for (folder_name, vars) in cx.folders.iter().rev() {
-        for kv in vars.iter().filter(|kv| kv.enabled && kv.key.trim() == name) {
-            if crate::inherit::is_self_reference(name, &kv.value) {
-                continue;
-            }
-            current = Some(
-                if kv.value.contains("{{")
-                    && let Some((lower_val, _, lower_secret)) = &current
-                {
-                    (
-                        crate::inherit::expand_self_reference(name, &kv.value, lower_val),
-                        VarSource::Folder((*folder_name).to_string()),
-                        *lower_secret,
-                    )
-                } else {
-                    (kv.value.clone(), VarSource::Folder((*folder_name).to_string()), false)
-                },
-            );
-        }
-    }
-    if kind == VarRefKind::Value {
-        for kv in cx
-            .api_own
-            .iter()
-            .filter(|kv| kv.enabled && kv.key.trim() == name && !kv.value.is_empty())
-        {
-            if crate::inherit::is_self_reference(name, &kv.value) {
-                continue;
-            }
-            current = Some(
-                if kv.value.contains("{{")
-                    && let Some((lower_val, _, lower_secret)) = &current
-                {
-                    (
-                        crate::inherit::expand_self_reference(name, &kv.value, lower_val),
-                        VarSource::ApiOwn,
-                        *lower_secret,
-                    )
-                } else {
-                    (kv.value.clone(), VarSource::ApiOwn, false)
-                },
-            );
-        }
-    }
-    match current {
+
+    layers.reverse();
+    match active {
         Some((value, source, secret)) => ResolvedVar {
             name: name.to_string(),
             value: Some(value),
             source,
             secret,
+            chain: layers,
         },
         None => ResolvedVar {
             name: name.to_string(),
             value: None,
             source: VarSource::Undefined,
             secret: false,
+            chain: layers,
         },
     }
 }
@@ -1636,5 +1701,296 @@ mod tests {
             .collect();
         assert_eq!(uuids.len(), 1);
         assert!(matches!(uuids[0].kind, HintKind::Function(_)));
+    }
+
+    #[test]
+    fn resolve_with_source_records_multi_layer_chain_and_preserves_secret_masking() {
+        let staging_id = EnvironmentId::from("env-staging");
+        let secret_id = VariableId::from("var-secret");
+        let env_secret_id = VariableId::from("var-env-secret");
+        let make_var = |id: &str, name: &str, value: &str, category: VariableCategory, env| Variable {
+            id: VariableId::from(id),
+            collection: crate::CollectionId::from("col-1"),
+            category,
+            name: name.into(),
+            value: value.into(),
+            enabled: true,
+            environment: env,
+            created_at: crate::Timestamp::default(),
+            updated_at: crate::Timestamp::default(),
+        };
+        let vars = vec![
+            make_var(
+                "v1",
+                "HOST",
+                "https://shared-env.test",
+                VariableCategory::Environment,
+                None,
+            ),
+            make_var(
+                "v2",
+                "HOST",
+                "https://staging-env.test",
+                VariableCategory::Environment,
+                Some(staging_id.clone()),
+            ),
+            make_var("v3", "HOST", "https://custom.test", VariableCategory::Custom, None),
+            make_var(
+                "var-secret",
+                "API_KEY",
+                "plaintext-shared-secret",
+                VariableCategory::Custom,
+                None,
+            ),
+            make_var(
+                "var-env-secret",
+                "API_KEY",
+                "plaintext-staging-secret",
+                VariableCategory::Custom,
+                Some(staging_id.clone()),
+            ),
+        ];
+        let secret_ids = [secret_id, env_secret_id];
+        let outer_folder = [KvParam {
+            key: "HOST".into(),
+            value: "https://outer.test".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let inner_folder = [KvParam {
+            key: "HOST".into(),
+            value: "{{HOST}}".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let api_own = [KvParam {
+            key: "HOST".into(),
+            value: "sub-{{HOST}}".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let extracted = [ExtractedPreview {
+            name: "HOST",
+            value: "https://extracted.test",
+            api_name: "Login",
+        }];
+
+        // 1. Full stack: Extracted -> ApiOwn (expanded) -> Inner Folder (pass-through) ->
+        // Outer Folder -> Custom Shared -> Staging Env -> Shared Env.
+        let r = resolve_with_source(
+            "HOST",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Inner", &inner_folder), ("Outer", &outer_folder)],
+                api_own: &api_own,
+                extracted: &extracted,
+            },
+        );
+        assert_eq!(r.value.as_deref(), Some("https://extracted.test"));
+        assert_eq!(r.source, VarSource::Extracted("Login".into()));
+        assert_eq!(
+            r.chain,
+            vec![
+                VarLayer {
+                    value: "https://extracted.test".into(),
+                    source: VarSource::Extracted("Login".into()),
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "sub-https://outer.test".into(),
+                    source: VarSource::ApiOwn,
+                    secret: false,
+                    passed_through: false,
+                    expanded: true,
+                },
+                VarLayer {
+                    value: "{{HOST}}".into(),
+                    source: VarSource::Folder("Inner".into()),
+                    secret: false,
+                    passed_through: true,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://outer.test".into(),
+                    source: VarSource::Folder("Outer".into()),
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://custom.test".into(),
+                    source: VarSource::Shared,
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://staging-env.test".into(),
+                    source: VarSource::NamedEnv("Staging".into()),
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://shared-env.test".into(),
+                    source: VarSource::Shared,
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+            ]
+        );
+
+        // 2. EnvPrefix ignores ApiOwn and Custom layers in its chain.
+        let r_prefix = resolve_with_source(
+            "HOST",
+            VarRefKind::EnvPrefix,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Inner", &inner_folder), ("Outer", &outer_folder)],
+                api_own: &api_own,
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_prefix.value.as_deref(), Some("https://outer.test"));
+        assert_eq!(r_prefix.source, VarSource::Folder("Outer".into()));
+        assert_eq!(
+            r_prefix.chain,
+            vec![
+                VarLayer {
+                    value: "{{HOST}}".into(),
+                    source: VarSource::Folder("Inner".into()),
+                    secret: false,
+                    passed_through: true,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://outer.test".into(),
+                    source: VarSource::Folder("Outer".into()),
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://staging-env.test".into(),
+                    source: VarSource::NamedEnv("Staging".into()),
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "https://shared-env.test".into(),
+                    source: VarSource::Shared,
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+            ]
+        );
+
+        // 3. CRITICAL SECRET GUARD: composite self-reference (`{{b64.value(API_KEY)}}`),
+        // shadowed NamedEnv & Shared secrets, and Runtime overriding a secret all mask
+        // every secret layer and never expose plaintext.
+        let secret_folder = [KvParam {
+            key: "API_KEY".into(),
+            value: "{{b64.value(API_KEY)}}".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let runtime_override = [ExtractedPreview {
+            name: "API_KEY",
+            value: "runtime-token-123",
+            api_name: "",
+        }];
+        let r_secret = resolve_with_source(
+            "API_KEY",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: Some((&staging_id, "Staging")),
+                folders: &[("Auth", &secret_folder)],
+                api_own: &[],
+                extracted: &runtime_override,
+            },
+        );
+        assert_eq!(r_secret.value.as_deref(), Some("runtime-token-123"));
+        assert_eq!(r_secret.source, VarSource::Runtime);
+        assert!(!r_secret.secret);
+        assert_eq!(
+            r_secret.chain,
+            vec![
+                VarLayer {
+                    value: "runtime-token-123".into(),
+                    source: VarSource::Runtime,
+                    secret: false,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: "{{b64(••••)}}".into(),
+                    source: VarSource::Folder("Auth".into()),
+                    secret: true,
+                    passed_through: false,
+                    expanded: true,
+                },
+                VarLayer {
+                    value: secrets::MASK.into(),
+                    source: VarSource::NamedEnv("Staging".into()),
+                    secret: true,
+                    passed_through: false,
+                    expanded: false,
+                },
+                VarLayer {
+                    value: secrets::MASK.into(),
+                    source: VarSource::Shared,
+                    secret: true,
+                    passed_through: false,
+                    expanded: false,
+                },
+            ]
+        );
+        let serialized = format!("{r_secret:?}");
+        assert!(!serialized.contains("plaintext-"));
+
+        // 4. Undefined variable with only a pure self-reference preserves the pass-through
+        // entry in `chain` while staying Undefined.
+        let orphan_api = [KvParam {
+            key: "MISSING".into(),
+            value: "{{MISSING}}".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let r_orphan = resolve_with_source(
+            "MISSING",
+            VarRefKind::Value,
+            &ResolveContext {
+                variables: &vars,
+                secret_ids: &secret_ids,
+                active_env: None,
+                folders: &[],
+                api_own: &orphan_api,
+                extracted: &[],
+            },
+        );
+        assert_eq!(r_orphan.value, None);
+        assert_eq!(r_orphan.source, VarSource::Undefined);
+        assert_eq!(
+            r_orphan.chain,
+            vec![VarLayer {
+                value: "{{MISSING}}".into(),
+                source: VarSource::ApiOwn,
+                secret: false,
+                passed_through: true,
+                expanded: false,
+            }]
+        );
     }
 }

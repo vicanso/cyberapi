@@ -90,11 +90,7 @@ impl RequestEditor {
         });
         let env_value = env_resolved.as_ref().and_then(|r| r.value.clone());
         let env_tooltip = match (&env, &env_resolved) {
-            (Some(name), Some(resolved)) if resolved.value.is_some() => {
-                let source = template_hints::format_source(&resolved.source, resolved.secret);
-                let val = resolved.value.as_deref().unwrap_or_default();
-                format!("{{{{{name}}}}} = {val} ({source})")
-            }
+            (Some(_), Some(resolved)) if resolved.value.is_some() => template_hints::format_env_tooltip(resolved),
             (Some(name), _) => t!("editor.environment_missing", name = name).to_string(),
             (None, _) => t!("editor.environment").to_string(),
         };
