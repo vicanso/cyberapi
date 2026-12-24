@@ -1,18 +1,25 @@
-//! A request as code to run elsewhere (#69): cURL, HTTPie, JavaScript's
-//! `fetch`, Python's `requests`, Go's `net/http`; and (B6) Node's axios,
-//! PHP's Guzzle, Rust's reqwest, Java's and C#'s `HttpClient`, Swift's
-//! `URLSession`. Made, as the cURL command is (F7.8), from the
-//! [`PreparedRequest`], so each sends what the app sends: variables
-//! resolved, functions run, headers merged, the jar's cookies in. Redirects
-//! are followed, and certificates taken, as the app's settings say. A gRPC
-//! call is a grpcurl command, whatever is asked for.
+//! A request as code to run elsewhere (#69): cURL, HTTPie, wget, JavaScript's
+//! `fetch`, Python's `requests`, Go's `net/http`, Node's axios, PHP's Guzzle,
+//! Ruby's `Net::HTTP`, Dart's `http`, PowerShell, Rust's reqwest, Java's and
+//! C#'s `HttpClient`, Kotlin's `OkHttp`, Swift's `URLSession`. Made, as the
+//! cURL command is (F7.8), from the [`PreparedRequest`], so each sends what the
+//! app sends: variables resolved, functions run, headers merged, the jar's
+//! cookies in. Redirects are followed, and certificates taken, as the app's
+//! settings say. A gRPC call is a grpcurl command, whatever is asked for.
 
 mod axios;
 mod csharp;
+mod dart;
 mod java;
+mod kotlin_okhttp;
 mod php;
+mod powershell;
 mod reqwest;
+mod ruby;
 mod swift;
+#[cfg(test)]
+mod tests_more;
+mod wget;
 
 use crate::curl::curl;
 use crate::model::{ContentType, HttpMethod, HttpRequest};
@@ -23,14 +30,19 @@ use crate::send::{PreparedRequest, form_fields};
 pub enum CodeTarget {
     Curl,
     Httpie,
+    Wget,
     Fetch,
     Python,
     Go,
     /// B6.
     Axios,
     Php,
+    Ruby,
+    Dart,
+    PowerShell,
     Rust,
     Java,
+    Kotlin,
     CSharp,
     Swift,
 }
@@ -39,21 +51,41 @@ impl CodeTarget {
     /// The menu's groups, cURL first: the command line, scripts, compiled
     /// languages.
     pub const GROUPS: [&'static [Self]; 3] = [
-        &[Self::Curl, Self::Httpie],
-        &[Self::Fetch, Self::Axios, Self::Python, Self::Php],
-        &[Self::Go, Self::Rust, Self::Java, Self::CSharp, Self::Swift],
+        &[Self::Curl, Self::Httpie, Self::Wget],
+        &[
+            Self::Fetch,
+            Self::Axios,
+            Self::Python,
+            Self::Php,
+            Self::Ruby,
+            Self::Dart,
+            Self::PowerShell,
+        ],
+        &[
+            Self::Go,
+            Self::Rust,
+            Self::Java,
+            Self::Kotlin,
+            Self::CSharp,
+            Self::Swift,
+        ],
     ];
 
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 16] = [
         Self::Curl,
         Self::Httpie,
+        Self::Wget,
         Self::Fetch,
         Self::Axios,
         Self::Python,
         Self::Php,
+        Self::Ruby,
+        Self::Dart,
+        Self::PowerShell,
         Self::Go,
         Self::Rust,
         Self::Java,
+        Self::Kotlin,
         Self::CSharp,
         Self::Swift,
     ];
@@ -63,13 +95,18 @@ impl CodeTarget {
         match self {
             Self::Curl => "cURL",
             Self::Httpie => "HTTPie",
+            Self::Wget => "wget",
             Self::Fetch => "JavaScript fetch",
             Self::Python => "Python requests",
             Self::Go => "Go net/http",
             Self::Axios => "Node.js axios",
             Self::Php => "PHP Guzzle",
+            Self::Ruby => "Ruby Net::HTTP",
+            Self::Dart => "Dart http",
+            Self::PowerShell => "PowerShell",
             Self::Rust => "Rust reqwest",
             Self::Java => "Java HttpClient",
+            Self::Kotlin => "Kotlin OkHttp",
             Self::CSharp => "C# HttpClient",
             Self::Swift => "Swift URLSession",
         }
@@ -85,19 +122,26 @@ pub fn code(target: CodeTarget, prepared: &PreparedRequest, request: &HttpReques
     let generated = match target {
         CodeTarget::Curl => unreachable!("made above"),
         CodeTarget::Httpie => httpie(prepared, &parts, follow_redirects),
+        CodeTarget::Wget => wget::wget(prepared, &parts, follow_redirects),
         CodeTarget::Fetch => fetch(prepared, &parts, follow_redirects),
         CodeTarget::Python => python(prepared, &parts, follow_redirects),
         CodeTarget::Go => go(prepared, &parts, follow_redirects),
         CodeTarget::Axios => axios::axios(prepared, &parts, follow_redirects),
         CodeTarget::Php => php::guzzle(prepared, &parts, follow_redirects),
+        CodeTarget::Ruby => ruby::net_http(prepared, &parts, follow_redirects),
+        CodeTarget::Dart => dart::http_client(prepared, &parts, follow_redirects),
+        CodeTarget::PowerShell => powershell::invoke_web_request(prepared, &parts, follow_redirects),
         CodeTarget::Rust => reqwest::reqwest(prepared, &parts, follow_redirects),
         CodeTarget::Java => java::http_client(prepared, &parts, follow_redirects),
+        CodeTarget::Kotlin => kotlin_okhttp::okhttp(prepared, &parts, follow_redirects),
         CodeTarget::CSharp => csharp::http_client(prepared, &parts, follow_redirects),
         CodeTarget::Swift => swift::url_session(prepared, &parts, follow_redirects),
     };
     if prepared.aws_sigv4.is_some() || prepared.jwt_bearer {
         let prefix = match target {
-            CodeTarget::Httpie | CodeTarget::Python => "#",
+            CodeTarget::Httpie | CodeTarget::Python | CodeTarget::Wget | CodeTarget::Ruby | CodeTarget::PowerShell => {
+                "#"
+            }
             _ => "//",
         };
         let mut notes = String::new();
@@ -518,7 +562,7 @@ mod tests {
     use crate::model::KvParam;
     use pretty_assertions::assert_eq;
 
-    fn post() -> (PreparedRequest, HttpRequest) {
+    pub(super) fn post() -> (PreparedRequest, HttpRequest) {
         let prepared = PreparedRequest {
             method: HttpMethod::Post,
             url: "https://api.test/v1/orders?x=1".into(),
@@ -537,7 +581,7 @@ mod tests {
         (prepared, request)
     }
 
-    fn multipart() -> (PreparedRequest, HttpRequest) {
+    pub(super) fn multipart() -> (PreparedRequest, HttpRequest) {
         let kv = |key: &str, value: &str| KvParam {
             key: key.into(),
             value: value.into(),

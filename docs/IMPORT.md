@@ -91,7 +91,7 @@ A folder or a project can also be a Postman collection (v2.1, including collecti
 
 Any request can be copied as code. The menu groups the command line, scripting languages and compiled languages. cURL is first.
 
-cURL, HTTPie, JavaScript `fetch`, Node.js axios, Python `requests`, PHP Guzzle, Go `net/http`, Rust reqwest, Java `HttpClient`, C# `HttpClient`, Swift `URLSession`.
+cURL, HTTPie, wget, JavaScript `fetch`, Node.js axios, Python `requests`, PHP Guzzle, Ruby `Net::HTTP`, Dart `http`, PowerShell, Go `net/http`, Rust reqwest, Java `HttpClient`, Kotlin OkHttp, C# `HttpClient`, Swift `URLSession`.
 
 cURL is one option a line, as Postman and Insomnia write it: `--request`, `--url`, `--header`s, then `--data` (a JSON body indented by 4 spaces), `--data-binary` or `--form`, each line ending in `\`; it pastes back in as an API.
 
