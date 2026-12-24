@@ -4,9 +4,11 @@
 //! No JavaScript engine, clock or RNG lives here: execution happens in
 //! `cyberapi-script` (L1) and `cyberapi-bridge --script-worker` (A5b).
 
-use crate::model::{ContentType, HttpMethod, HttpRequest, KvParam};
+use crate::ItemId;
+#[cfg(feature = "full")]
+use crate::model::HttpRequest;
+use crate::model::{ContentType, HttpMethod, KvParam};
 use crate::secrets::{self, SecretValues};
-use crate::{ItemId, run};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -196,7 +198,7 @@ impl RuntimeValues {
         self.0.iter().map(|(k, v)| k.len() + v.len()).sum()
     }
 
-    pub fn to_pairs(&self) -> run::Values {
+    pub fn to_pairs(&self) -> Vec<(String, String)> {
         self.0.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
@@ -279,6 +281,7 @@ pub struct ScriptRequestDraft {
 
 impl ScriptRequestDraft {
     /// Builds an in-flight draft from `request` and enabled inherited/global headers.
+    #[cfg(feature = "full")]
     pub fn from_request(request: &HttpRequest, inherited_headers: Vec<KvParam>) -> Self {
         Self {
             method: request.method,
@@ -293,6 +296,7 @@ impl ScriptRequestDraft {
     }
 
     /// Writes pre-request script edits onto a cloned `HttpRequest` used for sending.
+    #[cfg(feature = "full")]
     pub fn apply_to_request(&self, request: &mut HttpRequest) {
         request.method = self.method;
         request.uri = self.uri.clone();

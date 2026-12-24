@@ -10,13 +10,13 @@ publish = false
 
 [features]
 default = []
-wasm-vm = ["dep:rquickjs"]
+wasm-vm = ["dep:rquickjs", "rquickjs/disable-assertions"]
 
 # Everything except `runner_native` and the QuickJS VM compiles cleanly to
 # pure Rust on wasm32-unknown-unknown unless `wasm-vm` is explicitly enabled.
 [dependencies]
 base64 = { workspace = true }
-cyberapi-core = { workspace = true }
+cyberapi-core = { workspace = true, default-features = false }
 futures = { workspace = true }
 hmac = { workspace = true }
 jsonschema = { workspace = true }

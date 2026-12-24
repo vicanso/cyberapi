@@ -10,30 +10,48 @@ publish = false
 
 # Everything here builds for wasm32-unknown-unknown: the browser build links
 # this crate through the GUI. No gpui, no I/O, no clock.
+[features]
+default = ["full"]
+full = [
+    "dep:imagesize",
+    "dep:jsonpath-rust",
+    "dep:jsonschema",
+    "dep:jsonwebtoken",
+    "dep:mime_guess",
+    "dep:pinyin",
+    "dep:prost",
+    "dep:prost-reflect",
+    "dep:prost-types",
+    "dep:regex",
+    "dep:serde-saphyr",
+    "dep:similar",
+    "dep:url",
+]
+
 [dependencies]
 base64 = { workspace = true }
 jiff = { workspace = true }
-imagesize = { workspace = true }
+imagesize = { workspace = true, optional = true }
 hmac = { workspace = true }
-jsonpath-rust = { workspace = true }
-jsonschema = { workspace = true }
-jsonwebtoken = { workspace = true }
+jsonpath-rust = { workspace = true, optional = true }
+jsonschema = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
 md-5 = { workspace = true }
-mime_guess = { workspace = true }
+mime_guess = { workspace = true, optional = true }
 percent-encoding = { workspace = true }
-pinyin = { workspace = true }
-prost = { workspace = true }
-prost-reflect = { workspace = true }
-prost-types = { workspace = true }
-regex = { workspace = true }
+pinyin = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+prost-reflect = { workspace = true, optional = true }
+prost-types = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 serde = { workspace = true }
-serde-saphyr = { workspace = true }
+serde-saphyr = { workspace = true, optional = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
-similar = { workspace = true }
+similar = { workspace = true, optional = true }
 snafu = { workspace = true }
-url = { workspace = true }
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
@@ -43,3 +61,8 @@ jiff = { workspace = true }
 
 [lints.clippy]
 unwrap_used = "deny"
+
+[[test]]
+name = "perf_memory_bench"
+path = "tests/perf_memory_bench.rs"
+required-features = ["full"]

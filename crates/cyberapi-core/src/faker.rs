@@ -9,6 +9,7 @@ use crate::Timestamp;
 use crate::template::{Draws, Inputs};
 
 /// Logical category of a Postman dynamic variable, shown in autocomplete hints.
+#[cfg(feature = "full")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DynCategory {
     Common,
@@ -29,6 +30,7 @@ pub enum DynCategory {
     Lorem,
 }
 
+#[cfg(feature = "full")]
 impl DynCategory {
     /// Suffix used under `hints.dyn_<key>` in the locale tables.
     pub const fn key(self) -> &'static str {
@@ -54,6 +56,7 @@ impl DynCategory {
 }
 
 /// Metadata for one `$...` dynamic variable offered in template hints.
+#[cfg(feature = "full")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DynamicVar {
     pub name: &'static str,
@@ -61,6 +64,7 @@ pub struct DynamicVar {
     pub example: &'static str,
 }
 
+#[cfg(feature = "full")]
 const fn dyn_var(name: &'static str, category: DynCategory, example: &'static str) -> DynamicVar {
     DynamicVar {
         name,
@@ -70,6 +74,7 @@ const fn dyn_var(name: &'static str, category: DynCategory, example: &'static st
 }
 
 /// Complete list of Postman Faker-style dynamic variables offered by hints.
+#[cfg(feature = "full")]
 pub const DYNAMIC_VARS: &[DynamicVar] = &[
     // Common
     dyn_var("$guid", DynCategory::Common, "550e8400-e29b-41d4-a716-446655440000"),
@@ -1441,7 +1446,7 @@ const CN_AREA_CODES: &[&str] = &[
     "500103", "510104", "520102", "530102", "610102",
 ];
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
     use crate::template::{NoFiles, has_dynamic, is_known_dollar_var, render};

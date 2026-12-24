@@ -42,7 +42,7 @@ repository = "https://github.com/vicanso/cyberapi"
 # platform (`gpui_kit::platform`, and `gpui_kit::web` on wasm), the component
 # library (`gpui_kit::component`) and its icons (`gpui_kit::assets`). It pins
 # the `gpui-pre-*` family itself, so there is no second version to keep in step.
-gpui-kit = { version = "1.1.0", default-features = false, features = ["component", "assets", "x11", "web-threads"] }
+gpui-kit = { version = "1.1.0", default-features = false, features = ["component", "assets"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 # The in-tree crates. `crates/*` compile for wasm as well as natively.
@@ -154,7 +154,8 @@ gpui-fast = ["gpui-kit/gpui-fast"]
 async-lock = { workspace = true }
 # "Now", for showing times relative to it. `js` is what lets the browser
 # build read the clock and local time zone; the desktop ignores it.
-jiff = { workspace = true, features = ["tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated", "js"] }
+# Filesystem tzdb loaders stay desktop-only below so wasm omits them.
+jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-platform", "js"] }
 cyberapi-core = { workspace = true }
 cyberapi-http = { workspace = true }
 cyberapi-service = { workspace = true }
@@ -191,7 +192,8 @@ getrandom = { workspace = true }
 # The desktop engine comes from the `gpui-pre` (default) or `gpui-fast`
 # Cargo feature above (`cyberapi-web` keeps `gpui-pre`; this table is not
 # read for wasm).
-gpui-kit = { workspace = true, features = ["tree-sitter", "tree-sitter-html"] }
+gpui-kit = { workspace = true, features = ["x11", "tree-sitter", "tree-sitter-html"] }
+jiff = { workspace = true, features = ["tz-fat", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # GraphQL's grammar for the GraphQL body's query, registered with highlights
 # of our own (`src/syntax.rs`): gpui-kit's `tree-sitter-graphql` feature
 # brings the grammar with an empty highlight query.
@@ -315,7 +317,7 @@ strip = "none"
 # -Oz --strip-debug --strip-producers` strips the `name` section right after.
 [profile.web-release]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 strip = "none"
 
 [patch.crates-io]

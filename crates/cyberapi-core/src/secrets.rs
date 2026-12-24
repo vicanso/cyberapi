@@ -7,7 +7,9 @@
 //! ([`mask_sent`]).
 
 use crate::VariableId;
+#[cfg(feature = "full")]
 use crate::model::Variable;
+#[cfg(feature = "full")]
 use crate::response::SentRequest;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -47,6 +49,7 @@ impl SecretValues {
 }
 
 /// `variables` with the reader's values in place of the secret ones'.
+#[cfg(feature = "full")]
 pub fn fill(variables: Vec<Variable>, values: &SecretValues) -> Vec<Variable> {
     if values.is_empty() {
         return variables;
@@ -90,6 +93,7 @@ pub fn mask(text: &str, values: &SecretValues) -> String {
 
 /// The request as sent, its secret values masked: its address, header
 /// values and body.
+#[cfg(feature = "full")]
 pub fn mask_sent(sent: SentRequest, values: &SecretValues) -> SentRequest {
     if !values.0.values().any(|value| value.chars().count() >= SHORTEST) {
         return sent;
@@ -109,7 +113,7 @@ pub fn mask_sent(sent: SentRequest, values: &SecretValues) -> SentRequest {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
     use crate::response::SentHeader;

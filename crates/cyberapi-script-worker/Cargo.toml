@@ -16,7 +16,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-cyberapi-core = { path = "../cyberapi-core" }
+cyberapi-core = { path = "../cyberapi-core", default-features = false }
 cyberapi-script = { path = "../cyberapi-script", features = ["wasm-vm"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
@@ -37,7 +37,7 @@ strip = "none"
 [profile.web-release]
 inherits = "release"
 opt-level = "z"
-strip = "none"
+strip = "symbols"
 
 [lints.clippy]
 unwrap_used = "deny"

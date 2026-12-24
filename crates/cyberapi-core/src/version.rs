@@ -112,6 +112,7 @@ mod tests {
         assert!(BUILD_TIME.is_some_and(|time| time.ends_with("UTC")));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn a_nightly_is_newer_than_the_release_before_it_and_older_than_the_next() {
         let nightly = "0.2.2-nightly.20261024.137a858";

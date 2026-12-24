@@ -135,14 +135,20 @@ if ! (cd cyberapi-web && rustup target list --installed | grep -qx wasm32-wasip1
 fi
 
 profile=web
+web_rustflags=${RUSTFLAGS:-}
+worker_rustflags=${RUSTFLAGS:-}
 if [ "$mode" = release ]; then
   profile=web-release
+  repo_root=$(pwd)
+  cargo_src="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+  web_rustflags="${web_rustflags:+$web_rustflags }--remap-path-prefix=${repo_root}=. --remap-path-prefix=${cargo_src}=cargo"
+  worker_rustflags="${worker_rustflags:+$worker_rustflags }-Zlocation-detail=none --remap-path-prefix=${repo_root}=. --remap-path-prefix=${cargo_src}=cargo"
 fi
 (
   cd cyberapi-web
   # `--no-opt` in both modes: the release form runs wasm-opt itself below,
   # with its flags in view, rather than through wasm-pack's defaults.
-  wasm-pack build . --target web --profile "$profile" --no-opt --out-dir www/wasm --out-name cyberapi_web
+  RUSTFLAGS="$web_rustflags" wasm-pack build . --target web --profile "$profile" --no-opt --out-dir www/wasm --out-name cyberapi_web
 )
 
 # Build the standalone WASI QuickJS worker under the same pinned toolchain as
@@ -153,7 +159,7 @@ if [ -f crates/cyberapi-script-worker/Cargo.lock ]; then
 fi
 worker_wasm_built=$(
   cd cyberapi-web && \
-    cargo build \
+    RUSTFLAGS="$worker_rustflags" cargo build \
       --manifest-path ../crates/cyberapi-script-worker/Cargo.toml \
       --target wasm32-wasip1 \
       --profile "$profile" \
@@ -205,7 +211,7 @@ if [ "$mode" = release ]; then
     --enable-simd
     --enable-threads
   )
-  wasm-opt -Oz --strip-debug --strip-producers "${features[@]}" -o "$wasm.opt" "$wasm"
+  wasm-opt -Oz --converge --strip-debug --strip-producers "${features[@]}" -o "$wasm.opt" "$wasm"
   mv "$wasm.opt" "$wasm"
   echo "wasm-opt -Oz (web): $(mib "$before") -> $(mib "$(size "$wasm")")"
   gzip -9 -k -f "$wasm"
@@ -225,7 +231,7 @@ if [ "$mode" = release ]; then
     --enable-reference-types
     --enable-simd
   )
-  wasm-opt -Oz --strip-debug --strip-producers "${worker_features[@]}" -o "$worker_wasm.opt" "$worker_wasm"
+  wasm-opt -Oz --converge --strip-debug --strip-producers "${worker_features[@]}" -o "$worker_wasm.opt" "$worker_wasm"
   mv "$worker_wasm.opt" "$worker_wasm"
   echo "wasm-opt -Oz (worker): $(kib "$worker_before") -> $(kib "$(size "$worker_wasm")")"
   gzip -9 -k -f "$worker_wasm"

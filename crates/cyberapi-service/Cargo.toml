@@ -12,8 +12,9 @@ publish = false
 # build runs the same pipeline, with the bridge's store and engine.
 [dependencies]
 # The local offset for the `now` template function: in a page the browser's
-# (`js`).
-jiff = { workspace = true, features = ["tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
+# (`js`). Filesystem tzdb loaders (`tz-fat`, `tzdb-zoneinfo`,
+# `tzdb-concatenated`) stay native-only below so wasm omits them.
+jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-platform"] }
 cyberapi-core = { workspace = true }
 cyberapi-http = { workspace = true }
 cyberapi-script = { workspace = true }
@@ -29,6 +30,9 @@ zip = { workspace = true }
 # The seed of a send's random template values (`uuid`, `random`): the
 # browser's crypto in a page (`wasm_js`).
 getrandom = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+jiff = { workspace = true, features = ["tz-fat", "tzdb-zoneinfo", "tzdb-concatenated"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 jiff = { workspace = true, features = ["js"] }

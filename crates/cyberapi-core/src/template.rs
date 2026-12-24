@@ -375,6 +375,7 @@ pub(crate) fn parse_inner(whole: &str, inner: &str) -> Option<Expr> {
 }
 
 /// Whether `trimmed` (inside `{{...}}`) is a supported `$...` dynamic variable.
+#[cfg(any(test, feature = "full"))]
 pub(crate) fn is_known_dollar_var(trimmed: &str) -> bool {
     parse_dollar_var("", trimmed).is_some()
 }
