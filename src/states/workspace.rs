@@ -236,6 +236,8 @@ pub struct WorkspaceState {
     /// F2: the API to select once the tree and the reader's state of it
     /// are read — the state names a selection of its own.
     waiting_select: Option<ItemId>,
+    /// Cross-project history: `(api, response_id)` to open once loaded.
+    waiting_response: Option<(ItemId, String)>,
     /// The reader's state of the tree has been read, or could not be.
     prefs_read: bool,
     /// F1: initial Stable Top-5 Frecency settlement ran once tree & prefs loaded.
@@ -441,6 +443,7 @@ impl WorkspaceState {
             load: Load::Loading,
             waiting_import: None,
             waiting_select: None,
+            waiting_response: None,
             prefs_read: false,
             tabs_ordered: false,
             keyword: String::new(),

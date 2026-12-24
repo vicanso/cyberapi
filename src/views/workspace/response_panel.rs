@@ -58,8 +58,8 @@ enum ResponseTab {
 /// A history entry as the menu lists it, and the project's recent list
 /// (D4).
 #[derive(Clone)]
-pub(super) struct HistoryRow {
-    pub(super) id: String,
+pub(crate) struct HistoryRow {
+    pub(crate) id: String,
     color: Hsla,
     status: String,
     measures: String,
@@ -70,7 +70,7 @@ pub(super) struct HistoryRow {
 
 impl HistoryRow {
     /// Its status in its colour, how long it took, how big it was, when.
-    pub(super) fn of(response: &HttpResponse, today: jiff::civil::Date, cx: &App) -> Self {
+    pub(crate) fn of(response: &HttpResponse, today: jiff::civil::Date, cx: &App) -> Self {
         let (status, color) = match (response.grpc_status(), response.status) {
             (Some(grpc), _) => (grpc.code.to_string(), grpc_color(&grpc, cx)),
             (None, Some(code)) => (code.to_string(), status_color(code, cx)),
@@ -112,7 +112,7 @@ impl HistoryRow {
 
     /// Two lines: the answer, then what it sent; `name` before the path,
     /// the API it was of, where that is not plain.
-    pub(super) fn render(&self, name: Option<&str>, width: Option<f32>, cx: &App) -> impl IntoElement + use<> {
+    pub(crate) fn render(&self, name: Option<&str>, width: Option<f32>, cx: &App) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let name_max = width.map_or(px(180.), |w| px(w * 0.4));
         v_flex()

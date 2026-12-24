@@ -66,6 +66,7 @@ enum Command {
     NotificationChannels,
     LoadTest,
     Recent,
+    GlobalHistory,
     Variables,
     Projects,
     Settings,
@@ -90,6 +91,7 @@ impl Command {
             Self::NotificationChannels => t!("palette.notification_channels"),
             Self::LoadTest => t!("load.menu"),
             Self::Recent => t!("recent.open"),
+            Self::GlobalHistory => t!("global_history.open"),
             Self::Variables => t!("palette.variables"),
             Self::Projects => t!("palette.projects"),
             Self::Settings => t!("palette.settings"),
@@ -114,6 +116,7 @@ impl Command {
             Self::NotificationChannels => Icons::Send,
             Self::LoadTest => Icons::Gauge,
             Self::Recent => Icons::Clock,
+            Self::GlobalHistory => Icons::Clock,
             Self::Variables => Icons::Globe,
             Self::Projects => Icons::FolderOpen,
             Self::Settings => Icons::Settings,
@@ -239,7 +242,12 @@ impl PaletteView {
             }
             commands.extend([Command::Recent, Command::Variables, Command::Projects]);
         }
-        commands.extend([Command::Settings, Command::Cookies, Command::Shortcuts]);
+        commands.extend([
+            Command::GlobalHistory,
+            Command::Settings,
+            Command::Cookies,
+            Command::Shortcuts,
+        ]);
         commands
     }
 
@@ -391,6 +399,7 @@ impl PaletteView {
                     }
                 }
                 (Command::Recent, _, Some(state)) => open_recent_dialog(state, window, cx),
+                (Command::GlobalHistory, ..) => crate::views::open_global_history_dialog(window, cx),
                 (Command::Variables, _, Some(state)) => {
                     open_variables_dialog(&state, VariableCategory::Environment, window, cx)
                 }
@@ -640,5 +649,38 @@ mod tests {
             );
         })
         .expect("palette overflow scroll");
+    }
+
+    #[gpui_kit::test]
+    async fn palette_offers_global_history_with_or_without_workspace(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            AppStore::init(
+                storage.clone(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                Extras::default(),
+                cx,
+            );
+        });
+        let mut dashboard_palette = None;
+        let window: gpui_kit::AnyWindowHandle = cx
+            .open_window(size(px(800.), px(640.)), |window, cx| {
+                let view = cx.new(|cx| PaletteView::new(None, window, cx));
+                dashboard_palette = Some(view.clone());
+                Root::new(view, window, cx)
+            })
+            .into();
+        let dashboard_palette = dashboard_palette.expect("palette view");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            dashboard_palette.read_with(cx, |view, cx| {
+                assert!(view.commands(cx).contains(&Command::GlobalHistory));
+            });
+        })
+        .expect("dashboard palette commands");
     }
 }

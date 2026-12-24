@@ -11,6 +11,7 @@ mod dashboard;
 #[cfg(test)]
 mod desktop_copies;
 mod directory;
+mod global_history;
 mod load;
 mod mcp_local;
 mod mock;
@@ -32,6 +33,7 @@ pub use cookies::{CookieKey, CookiesEvent, CookiesState, cookie_key};
 pub use copy::{ServerCopy, keep_due_drafts};
 pub use dashboard::{DashboardEvent, DashboardState, ProjectSourceEdit};
 pub use directory::{DirectoryDone, DirectoryEvent, DirectoryState};
+pub use global_history::{GlobalHistoryEntry, GlobalHistoryFilter, GlobalHistoryState, LatencyFilter, StatusFilter};
 pub use load::LoadState;
 pub use mcp_local::{LocalMcpEvent, LocalMcpHandle, LocalMcpState};
 pub use mock::{DEFAULT_PORT as MOCK_PORT, MockHandle, MockState};

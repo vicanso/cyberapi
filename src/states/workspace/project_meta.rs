@@ -164,9 +164,20 @@ impl WorkspaceState {
             return;
         }
         self.select(api, cx);
-        if let Some(state) = &self.api {
-            state.update(cx, |state, cx| state.show_response(response.to_string(), cx));
-        }
+        let api_id = api.clone();
+        let response_id = response.to_string();
+        self.with_bodies(
+            vec![api_id.clone()],
+            Box::new(move |this, cx| {
+                if this.opened() == Some(&api_id)
+                    && let Some(state) = &this.api
+                    && state.read(cx).api() == &api_id
+                {
+                    state.update(cx, |state, cx| state.show_response(response_id, cx));
+                }
+            }),
+            cx,
+        );
     }
 
     /// An API's name, for a list of responses.

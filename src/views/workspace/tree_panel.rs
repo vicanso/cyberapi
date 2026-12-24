@@ -1289,6 +1289,13 @@ fn project_more_menu(
                 }
             }),
     );
+    let menu = menu.item(
+        PopupMenuItem::new(t!("global_history.open").to_string())
+            .icon(Icons::Clock)
+            .on_click(|_, window, cx| {
+                crate::views::open_global_history_dialog(window, cx);
+            }),
+    );
     // G3: read-only HTML documentation hosted on the bridge for a server project.
     // Whether that page is public is chosen in the home page's Edit project dialog.
     let docs_url = state.upgrade().and_then(|state| state.read(cx).server_docs_url(cx));

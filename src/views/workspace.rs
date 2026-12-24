@@ -52,6 +52,7 @@ pub use apart_window::is_apart_window;
 pub use apart_window::{close_apart, open_apart};
 
 pub(crate) use import_dialog::address;
+pub(crate) use response_panel::HistoryRow;
 
 use crate::APP_NAME;
 use crate::i18n;

@@ -65,6 +65,7 @@ impl AppStore {
             opening: None,
             importing: None,
             selecting: None,
+            opening_response: None,
             deep_link: None,
             booting_route: false,
             replace_next_url: false,
@@ -140,6 +141,7 @@ impl AppStore {
             opening: None,
             importing: None,
             selecting: None,
+            opening_response: None,
             deep_link: None,
             booting_route: false,
             replace_next_url: false,
@@ -173,6 +175,7 @@ impl AppStore {
             opening: None,
             importing: None,
             selecting: None,
+            opening_response: None,
             deep_link: None,
             booting_route: false,
             replace_next_url: false,
@@ -424,6 +427,8 @@ pub struct AppState {
     importing: Option<(CollectionId, Arc<ImportBundle>)>,
     /// F2: the API to select in a project as it opens.
     selecting: Option<(CollectionId, ItemId)>,
+    /// Cross-project history: `(collection, api, response_id)` to open once loaded.
+    opening_response: Option<(CollectionId, ItemId, String)>,
     /// G7 / R16a: deep link target to open inside the project once its workspace opens.
     deep_link: Option<DeepLink>,
     /// True while an automatic startup or deep-link route lookup is still in flight.
@@ -572,6 +577,8 @@ impl AppState {
 
     /// #65: a project just made from an import, opened to take it in.
     pub fn open_importing(&mut self, collection: Collection, import: Arc<ImportBundle>, cx: &mut Context<Self>) {
+        self.selecting = None;
+        self.opening_response = None;
         self.importing = Some((collection.id.clone(), import));
         self.open_collection(collection, cx);
     }
@@ -579,7 +586,22 @@ impl AppState {
     /// F2: a project opened at one of its APIs, as the command palette
     /// picks one.
     pub fn open_at(&mut self, collection: Collection, api: ItemId, cx: &mut Context<Self>) {
+        self.opening_response = None;
         self.selecting = Some((collection.id.clone(), api));
+        self.open_collection(collection, cx);
+    }
+
+    /// Opens `collection`, selects `api`, and restores response `response_id`.
+    pub fn open_response_at(
+        &mut self,
+        collection: Collection,
+        api: ItemId,
+        response_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.selecting = None;
+        self.deep_link = None;
+        self.opening_response = Some((collection.id.clone(), api, response_id));
         self.open_collection(collection, cx);
     }
 
@@ -594,12 +616,24 @@ impl AppState {
         }
     }
 
+    /// The `(api, response_id)` to open in `id` once it loads, once.
+    pub fn take_opening_response(&mut self, id: &CollectionId) -> Option<(ItemId, String)> {
+        match self.opening_response.take() {
+            Some((opening, api, response_id)) if opening == *id => Some((api, response_id)),
+            other => {
+                self.opening_response = other;
+                None
+            }
+        }
+    }
+
     /// Opens the project named by `link` and keeps the inner API or dialog target for workspace startup.
     pub fn open_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
         self.nav_gen = self.nav_gen.wrapping_add(1);
-        let nav_gen = self.nav_gen;
         self.booting_route = true;
         self.replace_next_url = true;
+        self.opening_response = None;
+        let nav_gen = self.nav_gen;
         let collection_id = link.collection().clone();
         match link {
             DeepLink::Project { collection, api } => {
@@ -655,6 +689,7 @@ impl AppState {
                 if !self.is_route_settling()
                     && matches!(&self.route, Route::Workspace(current) if &current.id == link.collection())
                 {
+                    self.opening_response = None;
                     match link {
                         DeepLink::Project { collection, api } => {
                             self.deep_link = None;
@@ -698,6 +733,7 @@ impl AppState {
         self.booting_route = false;
         self.opening = None;
         self.selecting = None;
+        self.opening_response = None;
         self.deep_link = None;
         self.remember_page(None, cx);
         self.route = Route::Dashboard;
@@ -1228,6 +1264,25 @@ mod tests {
             assert_eq!(state.take_selecting(&other.id), None, "another project's");
             assert_eq!(state.take_selecting(&shop.id), Some(api));
             assert_eq!(state.take_selecting(&shop.id), None, "once");
+        });
+    }
+
+    /// Global history: opening a specific response targets that project once.
+    #[gpui_kit::test]
+    async fn opening_response_at_targets_project_and_consumes_once(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let shop = create(&store, "shop");
+        let other = create(&store, "other");
+        let (state, _) = launch(&store, cx);
+        let api = ItemId::new("login");
+        state.update(cx, |state, cx| {
+            state.open_response_at(shop.clone(), api.clone(), "resp-42".into(), cx)
+        });
+        state.update(cx, |state, _| {
+            assert_eq!(state.route(), &Route::Workspace(shop.clone()));
+            assert_eq!(state.take_opening_response(&other.id), None);
+            assert_eq!(state.take_opening_response(&shop.id), Some((api, "resp-42".into())));
+            assert_eq!(state.take_opening_response(&shop.id), None);
         });
     }
 

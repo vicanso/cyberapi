@@ -281,11 +281,17 @@ impl CyberApi {
                 let import = state.update(cx, |state, _| state.take_import(&collection.id));
                 // F2: opened at one of its APIs.
                 let selecting = state.update(cx, |state, _| state.take_selecting(&collection.id));
+                let opening_response = state.update(cx, |state, _| state.take_opening_response(&collection.id));
                 let view = cx.new(|cx| WorkspaceView::new(collection, window, cx));
                 if let Some(import) = import {
                     view.update(cx, |view, cx| view.import_when_loaded(import, cx));
                 }
-                if let Some(api) = selecting {
+                if let Some((api, response_id)) = opening_response {
+                    let workspace = view.read(cx).state().clone();
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_response_when_loaded(api, response_id, cx)
+                    });
+                } else if let Some(api) = selecting {
                     let workspace = view.read(cx).state().clone();
                     workspace.update(cx, |workspace, cx| workspace.select_when_loaded(api, cx));
                 }
@@ -359,8 +365,14 @@ impl CyberApi {
                 if let Route::Workspace(collection) = &route {
                     let app_state = AppStore::global(cx).state().clone();
                     let selecting = app_state.update(cx, |app, _| app.take_selecting(&collection.id));
+                    let opening_response = app_state.update(cx, |app, _| app.take_opening_response(&collection.id));
                     let has_deep_link = app_state.read(cx).has_deep_link(&collection.id);
-                    if let Some(api) = selecting {
+                    if let Some((api, response_id)) = opening_response {
+                        let workspace = view.read(cx).state().clone();
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_response_when_loaded(api, response_id, cx)
+                        });
+                    } else if let Some(api) = selecting {
                         let workspace = view.read(cx).state().clone();
                         workspace.update(cx, |workspace, cx| workspace.select_when_loaded(api, cx));
                     }

@@ -211,7 +211,15 @@ impl WorkspaceState {
 
     /// F2: `api` selected as soon as the project has loaded.
     pub fn select_when_loaded(&mut self, api: ItemId, cx: &mut Context<Self>) {
+        self.waiting_response = None;
         self.waiting_select = Some(api);
+        self.select_waiting(cx);
+    }
+
+    /// Global history: opens `api` and selects `response` once the project has loaded.
+    pub fn open_response_when_loaded(&mut self, api: ItemId, response: String, cx: &mut Context<Self>) {
+        self.waiting_select = None;
+        self.waiting_response = Some((api, response));
         self.select_waiting(cx);
     }
 
@@ -246,7 +254,17 @@ impl WorkspaceState {
             self.ensure_source_poll(cx);
             self.refresh_opted_in_sources(cx);
         }
-        if let Some(api) = self.waiting_select.take() {
+        if let Some((api, response)) = self.waiting_response.take() {
+            if self.data.apis.iter().any(|found| found.id == api) {
+                self.open_response(&api, &response, cx);
+            } else {
+                cx.emit(WorkspaceEvent::Failed(StoreError::not_found(
+                    cyberapi_store::Entity::Api,
+                    api.to_string(),
+                )));
+                cx.notify();
+            }
+        } else if let Some(api) = self.waiting_select.take() {
             if self.data.apis.iter().any(|found| found.id == api) {
                 self.select(&api, cx);
             } else {

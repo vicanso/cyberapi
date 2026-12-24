@@ -28,7 +28,7 @@ A version in italics is in nightly builds until that release.
 - Copy or move an API or a folder to another project — the project, then the folder. The whole request and a folder's settings go along. The response history does not. Variables the other project lacks are named afterwards (*0.4.1*).
 - Undo a delete from its notice within 10 seconds. It comes back where it was, with what it held and its pins. Its APIs' response history does not (*0.4.1*).
 - ⌘/Ctrl-Enter sends, ⌘/Ctrl-N adds an API, ⌘/Ctrl-F finds one, ⌘/Ctrl-L goes to the address. Arrow keys walk the tree. Delete and ⌘/Ctrl-D delete and duplicate. A list shows every shortcut.
-- ⌘/Ctrl-K opens the command palette on any page: find an API in any project (name, path, folder, method, pinyin), open a project, switch the environment, or run a command (new API, import, run, load test, recent responses, settings).
+- ⌘/Ctrl-K opens the command palette on any page: find an API in any project (name, path, folder, method, pinyin), open a project, switch the environment, or run a command (new API, import, run, load test, recent responses, global history, settings).
 - In the web version, opening a project or selecting an API updates the browser URL (`#project=…` / `#project=…&api=…`) so links can be copied and shared directly (*0.9.2*).
 
 ## Requests
@@ -97,7 +97,7 @@ An event stream (`text/event-stream`) shows as it arrives: time, type, id and da
 - Copy a body or save it. Search the body or the wire text from the status bar or ⌘/Ctrl-F, with match case and next / previous. Narrow JSON with a JSONPath kept per API.
 - A history per API, 5 to 100 entries (10 by default), set under Data. Each entry shows the method and path. Picking one puts that request back in the editor. Compare two responses line by line; JSON is indented first, and unchanged parts fold.
 - **Console** in the response panel shows secret-masked `console.log`/`info`/`warn`/`error`/`debug` output from pre-request and post-response scripts with source layer tags and level filtering; pre-request script failures abort sending cleanly and display an inline error card with line/column details and pre-failure console logs.
-- **Recent responses** on the project lists the newest 50 across its APIs. Pick one to open that API there.
+- **Recent responses** on the project lists the newest 50 across its APIs. Pick one to open that API there. **Global history…** (from the home page toolbar, project menu, or ⌘/Ctrl-K) merges recent responses across all visible projects with instant keyword, project, method, status group (`2xx`/`3xx`/`4xx`/`5xx`/`Error`), and latency filters, and jumps straight to that API and response.
 - A large body stays quick. The panel shows the first 1–2 MiB of a text body and of the wire view, 1 by default, set under Data (*0.3.1*). A line too long to wrap scrolls sideways.
 
 ## Docs, checks and runs

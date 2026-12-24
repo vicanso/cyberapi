@@ -494,9 +494,11 @@ impl DashboardView {
         let muted = theme.muted_foreground;
         let bg = theme.background;
         h_flex()
+            .flex_wrap()
             .px_6()
             .py_4()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_2()
             .items_center()
             .bg(if translucent { toolbar_bg } else { bg })
             .border_b_1()
@@ -517,7 +519,7 @@ impl DashboardView {
             )
             .child(
                 Input::new(&self.search)
-                    .w(px(280.))
+                    .w(px(260.))
                     .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).text_color(muted))
@@ -540,7 +542,7 @@ impl DashboardView {
                         })
                     }),
             )
-            .child(div().flex_1())
+            .child(div().flex_1().min_w(px(0.)))
             // The server's list again, at once.
             .when(self.state.read(cx).hears_server(), |this| {
                 this.child(
@@ -552,6 +554,15 @@ impl DashboardView {
                         .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.refresh(cx)))),
                 )
             })
+            .child(
+                Button::new("dashboard-history")
+                    .outline()
+                    .small()
+                    .icon(Icons::Clock)
+                    .label(t!("global_history.button").to_string())
+                    .tooltip(t!("global_history.tooltip").to_string())
+                    .on_click(|_, window, cx| crate::views::open_global_history_dialog(window, cx)),
+            )
             .child(
                 Button::new("dashboard-import")
                     .outline()
