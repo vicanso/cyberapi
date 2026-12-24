@@ -472,3 +472,165 @@ async fn url_bar_completes_environment_variables_and_keeps_path_params_out_of_pr
     assert!(!window_editor.read_with(cx, |ed, cx| ed.uri_hints.read(cx).is_open()));
     assert!(api.read_with(cx, |a, _| a.sending_since().is_none()));
 }
+
+#[gpui_kit::test]
+async fn unresolved_variables_banner_tracks_live_draft_renders_narrow_and_warns_non_blocking_on_send(
+    cx: &mut TestAppContext,
+) {
+    use cyberapi_core::response::Exchange;
+    use gpui_kit::test::TestWindowExt as _;
+    use std::sync::Mutex;
+
+    struct RecordingEngine {
+        sent: Mutex<Vec<PreparedRequest>>,
+    }
+
+    impl HttpEngine for RecordingEngine {
+        fn send(&self, request: PreparedRequest) -> SendFuture {
+            self.sent.lock().expect("sent").push(request);
+            Box::pin(async {
+                Ok(Exchange {
+                    status: 200,
+                    body: b"ok".to_vec(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let store = MemoryStore::new();
+    let storage = store.storage();
+    let engine = Arc::new(RecordingEngine {
+        sent: Mutex::new(Vec::new()),
+    });
+    cx.update(|cx| {
+        AppStore::init(
+            storage.clone(),
+            engine.clone(),
+            AppPrefs::default(),
+            Extras::default(),
+            cx,
+        );
+    });
+    let collection = pollster::block_on(storage.collections().create(NewCollection {
+        name: "p".into(),
+        ..Default::default()
+    }))
+    .expect("create");
+    let login =
+        pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "Login".into())).expect("login api");
+    pollster::block_on(storage.tree().save_request(
+        collection.id.clone(),
+        login.item.id.clone(),
+        HttpRequest {
+            method: HttpMethod::Post,
+            uri: "https://api.test/login".into(),
+            extractions: vec![cyberapi_core::assertions::Extraction {
+                enabled: true,
+                name: "auth_tok".into(),
+                subject: cyberapi_core::assertions::Subject::Json,
+                target: "$.token".into(),
+            }],
+            ..Default::default()
+        },
+    ))
+    .expect("save login");
+    let target =
+        pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "Items".into())).expect("target api");
+    pollster::block_on(storage.tree().save_request(
+        collection.id.clone(),
+        target.item.id.clone(),
+        HttpRequest {
+            method: HttpMethod::Get,
+            uri: "https://api.test/items/:item_id".into(),
+            headers: vec![KvParam {
+                key: "Authorization".into(),
+                value: "Bearer {{auth_tok}}".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ))
+    .expect("save target");
+
+    let sender = Sender {
+        storage: storage.clone(),
+        engine: engine.clone(),
+        files: Arc::new(NoFiles("no files in tests")),
+        env: Arc::new(cyberapi_core::template::NoEnv("no environment in tests")),
+        user_agent: "CyberAPI/test".into(),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs::default(),
+        inherited: Default::default(),
+        environment: None,
+        tokens: Default::default(),
+        secrets: Default::default(),
+        runtime: Vec::new(),
+        cookie_scope: Default::default(),
+        scripts: Default::default(),
+    };
+    let workspace = cx.new(|cx| WorkspaceState::new(sender, collection.clone(), cx));
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.select(&target.item.id, cx));
+    cx.run_until_parked();
+    let api = workspace.read_with(cx, |ws, _| ws.api().expect("selected").clone());
+
+    let mut built_editor = None;
+    let render_window: AnyWindowHandle = cx
+        .open_window(size(px(360.), px(600.)), |window, cx| {
+            let ed = cx.new(|cx| RequestEditor::new(workspace.clone(), api.clone(), window, cx));
+            built_editor = Some(ed.clone());
+            Root::new(ed, window, cx)
+        })
+        .into();
+    let editor = built_editor.expect("editor");
+    cx.run_until_parked();
+
+    // Empty `:item_id` path param is not flagged, and `auth_tok` is owned by `missing_extractions`.
+    assert!(editor.read_with(cx, |ed, cx| ed.unresolved_variables(cx).is_empty()));
+    assert_eq!(editor.read_with(cx, |ed, cx| ed.missing_extractions(cx).len()), 1);
+
+    // Live typing `{{missing_seg}}` in the URL bar updates `unresolved_variables` before blur
+    // and renders cleanly alongside `missing_extractions` even in a narrow 360px window.
+    cx.update_window(render_window, |_, window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.type_uri("https://api.test/items/:item_id/{{missing_seg}}/{{uuid()}}", window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .expect("render narrow");
+    assert_eq!(
+        editor.read_with(cx, |ed, cx| ed.unresolved_variables(cx)),
+        vec!["missing_seg"]
+    );
+
+    // Sending with unresolved variables pushes a non-blocking warning and proceeds with send.
+    cx.update_window(render_window, |_, window, cx| {
+        editor.update(cx, |ed, cx| ed.send(window, cx));
+        assert_eq!(window.notifications(cx).len(), 1);
+    })
+    .expect("send with warning");
+    cx.run_until_parked();
+    assert_eq!(engine.sent.lock().expect("sent").len(), 1);
+
+    // Defining `missing_seg` clears the unresolved indicator.
+    storage
+        .variables()
+        .create(cyberapi_store::NewVariable {
+            collection: collection.id,
+            category: cyberapi_core::model::VariableCategory::Custom,
+            name: "missing_seg".into(),
+            value: "v1".into(),
+            enabled: true,
+            environment: None,
+        })
+        .await
+        .expect("var");
+    workspace.update(cx, |ws, cx| {
+        ws.refresh_variables(cyberapi_core::model::VariableCategory::Custom, cx);
+    });
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |ed, cx| ed.unresolved_variables(cx).is_empty()));
+}

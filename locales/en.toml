@@ -379,6 +379,9 @@ send_producer = "Send %{api} first"
 producer_extracted = "Sent “%{api}” — extracted %{vars}"
 producer_no_extract = "Sent “%{api}” (%{status}), but %{vars} was not extracted"
 producer_failed = "Could not send “%{api}”: %{reason}"
+unresolved_variables = "Unresolved variables: %{vars}"
+open_variables = "Variables…"
+unresolved_variables_warning = "Sending with unresolved variables: %{vars}"
 
 [response]
 copy_body = "Copy the body"

@@ -595,3 +595,133 @@ async fn what_was_typed_for_a_prompt_is_kept_for_its_project(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(heard.borrow()[0].contains("code=123456"), "{:?}", heard.borrow());
 }
+
+#[gpui_kit::test]
+async fn unresolved_variables_respects_secrets_folders_and_producers(cx: &mut TestAppContext) {
+    let storage = MemoryStore::new().storage();
+    let collection = project(&storage).await;
+    let folder = storage
+        .tree()
+        .create_folder(collection.id.clone(), None, "Auth".into())
+        .await
+        .expect("folder");
+    let secret_var = storage
+        .variables()
+        .create(NewVariable {
+            collection: collection.id.clone(),
+            category: VariableCategory::Custom,
+            name: "api_secret".into(),
+            value: String::new(),
+            enabled: true,
+            environment: None,
+        })
+        .await
+        .expect("secret var");
+    storage
+        .variables()
+        .create(NewVariable {
+            collection: collection.id.clone(),
+            category: VariableCategory::Environment,
+            name: "base_url".into(),
+            value: "https://api.test".into(),
+            enabled: true,
+            environment: None,
+        })
+        .await
+        .expect("base url");
+    storage
+        .tree()
+        .set_project_settings(
+            collection.id.clone(),
+            ProjectSettings {
+                secret_variables: vec![secret_var.id.clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("settings");
+    storage
+        .tree()
+        .set_folder_settings(
+            collection.id.clone(),
+            folder.item.id.clone(),
+            FolderSettings {
+                variables: vec![KvParam {
+                    key: "folder_key".into(),
+                    value: "folder-1".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("folder settings");
+
+    let state = open(&storage, collection.clone(), cx);
+    state.update(cx, |ws, cx| ws.create_api(None, "Login".into(), cx));
+    cx.run_until_parked();
+    let login_editor = editor(&state, cx);
+    login_editor.update(cx, |api, cx| {
+        api.set_extractions(
+            vec![cyberapi_core::assertions::Extraction {
+                enabled: true,
+                name: "extracted_tok".into(),
+                subject: cyberapi_core::assertions::Subject::Json,
+                target: "$.token".into(),
+            }],
+            cx,
+        );
+        api.save_now(cx);
+    });
+    cx.run_until_parked();
+
+    state.update(cx, |ws, cx| {
+        ws.create_api(Some(folder.item.id.clone()), "Target".into(), cx);
+    });
+    cx.run_until_parked();
+    let target_id = find(&state, "Target", cx);
+    let target_req = HttpRequest {
+        method: HttpMethod::Post,
+        uri: "{{base_url}}/items/:item_id/{{missing_path}}".into(),
+        variables: vec![KvParam {
+            key: "item_id".into(),
+            value: String::new(),
+            enabled: true,
+            ..Default::default()
+        }],
+        headers: vec![
+            header("X-Secret", "{{api_secret}}"),
+            header("X-Folder", "{{folder_key}}"),
+            header("X-Token", "{{extracted_tok}}"),
+        ],
+        body: r#"{"id":"{{uuid()}}","body":"{{missing_body}}"}"#.into(),
+        ..Default::default()
+    };
+
+    // Before filling `api_secret`, both `api_secret` and undefined vars show;
+    // `extracted_tok` belongs to `missing_extractions` and `:item_id` is skipped.
+    state.read_with(cx, |ws, cx| {
+        assert!(ws.has_environment_variable_named("base_url"));
+        assert!(!ws.has_environment_variable_named("missing_body"));
+        assert_eq!(
+            ws.unresolved_variables(&target_id, &target_req, None, cx),
+            vec!["missing_path", "api_secret", "missing_body"]
+        );
+        let missing = ws.missing_extractions(&target_id, &target_req, None, cx);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].variables, ["extracted_tok"]);
+    });
+
+    // Filling reader's secret value resolves `api_secret`.
+    state.update(cx, |ws, cx| {
+        ws.set_secret_value(secret_var.id.clone(), "my-secret".into(), cx);
+    });
+    cx.run_until_parked();
+    state.read_with(cx, |ws, cx| {
+        assert_eq!(
+            ws.unresolved_variables(&target_id, &target_req, None, cx),
+            vec!["missing_path", "missing_body"]
+        );
+    });
+}

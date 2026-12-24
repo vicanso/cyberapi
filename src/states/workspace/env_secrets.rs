@@ -324,16 +324,13 @@ impl WorkspaceState {
         self.sending_producers.contains_key(api) || self.tab_sending(api, cx)
     }
 
-    /// R7: returns missing extractions that `request` (belonging to `api_id`)
-    /// references without any current runtime/variable value, grouped by
-    /// nearest producer API.
-    pub fn missing_extractions(
-        &self,
-        api_id: &ItemId,
-        request: &HttpRequest,
-        environment: Option<&EnvironmentId>,
-        cx: &App,
-    ) -> Vec<MissingExtraction> {
+    /// Whether `name` appears in the project's environment variables (shared or
+    /// per-environment), used to open the matching Variables dialog category.
+    pub fn has_environment_variable_named(&self, name: &str) -> bool {
+        self.environment.iter().any(|variable| variable.name == name)
+    }
+
+    fn extraction_producers(&self, api_id: &ItemId, cx: &App) -> Vec<(ItemId, String, Vec<String>)> {
         let ordered = template_hints::apis(&self.tree, Some(api_id));
         let mut producers: Vec<(ItemId, String, Vec<String>)> = Vec::new();
         for hint in ordered {
@@ -353,9 +350,10 @@ impl WorkspaceState {
                 producers.push((producer_id, hint.name, names));
             }
         }
-        if producers.is_empty() {
-            return Vec::new();
-        }
+        producers
+    }
+
+    fn effective_variables(&self, environment: Option<&EnvironmentId>) -> Vec<Variable> {
         let mut raw_vars: Vec<Variable> =
             Vec::with_capacity(self.environment.len() + self.custom.len() + self.global_headers.len());
         raw_vars.extend(self.environment.iter().cloned());
@@ -363,9 +361,41 @@ impl WorkspaceState {
         raw_vars.extend(self.global_headers.iter().cloned());
         let secrets = self.secrets();
         let filled = secrets::fill(raw_vars, &secrets);
-        let effective = environments::effective(&filled, environment);
+        environments::effective(&filled, environment)
+    }
+
+    /// R7: returns missing extractions that `request` (belonging to `api_id`)
+    /// references without any current runtime/variable value, grouped by
+    /// nearest producer API.
+    pub fn missing_extractions(
+        &self,
+        api_id: &ItemId,
+        request: &HttpRequest,
+        environment: Option<&EnvironmentId>,
+        cx: &App,
+    ) -> Vec<MissingExtraction> {
+        let producers = self.extraction_producers(api_id, cx);
+        if producers.is_empty() {
+            return Vec::new();
+        }
+        let effective = self.effective_variables(environment);
         let runtime = self.runtime_values();
         cyberapi_core::send::missing_extractions(request, &effective, &self.inherited(api_id), &runtime, &producers)
+    }
+
+    /// Returns unique undefined `{{variable}}` names on `request` (belonging to
+    /// `api_id`) that have no active definition and no extraction producer API.
+    pub fn unresolved_variables(
+        &self,
+        api_id: &ItemId,
+        request: &HttpRequest,
+        environment: Option<&EnvironmentId>,
+        cx: &App,
+    ) -> Vec<String> {
+        let producers = self.extraction_producers(api_id, cx);
+        let effective = self.effective_variables(environment);
+        let runtime = self.runtime_values();
+        cyberapi_core::send::unresolved_variables(request, &effective, &self.inherited(api_id), &runtime, &producers)
     }
 
     /// R7: returns the latest request definition of `producer_id` (preferring an

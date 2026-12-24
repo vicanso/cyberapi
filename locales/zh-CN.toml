@@ -379,6 +379,9 @@ send_producer = "先发送%{api}"
 producer_extracted = "已发送「%{api}」，已提取 %{vars}"
 producer_no_extract = "已发送「%{api}」（%{status}），但未提取到 %{vars}"
 producer_failed = "发送「%{api}」失败：%{reason}"
+unresolved_variables = "未定义的变量：%{vars}"
+open_variables = "变量…"
+unresolved_variables_warning = "包含未定义的变量，仍继续发送：%{vars}"
 
 [response]
 copy_body = "复制响应体"

@@ -3,21 +3,33 @@
 use super::super::prompt_dialog::open_prompt_dialog;
 use super::RequestEditor;
 use crate::this_build;
-use cyberapi_core::model::{ContentType, HttpMethod};
+use crate::views::open_variables_dialog;
+use cyberapi_core::import::parse_uri_into_query;
+use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest, VariableCategory, split_env_prefix};
 use cyberapi_core::send::{self};
 use cyberapi_core::template::Answers;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Styled as _, Window,
-    div, px,
+    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use rust_i18n::t;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+fn format_unresolved_vars(unresolved: &[String]) -> String {
+    unresolved
+        .iter()
+        .map(|name| format!("{{{{{name}}}}}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 impl RequestEditor {
     /// F5.1: sends — after asking for what its `prompt`s (D1) and its
@@ -45,6 +57,17 @@ impl RequestEditor {
                 Notification::warning(t!("editor.schema_problem", why = problem).to_string()),
                 cx,
             );
+        }
+        // Warn without blocking when the request still references undefined `{{variable}}`s.
+        if self.api.read(cx).sending_since().is_none() {
+            let unresolved = self.unresolved_variables(cx);
+            if !unresolved.is_empty() {
+                let vars = format_unresolved_vars(&unresolved);
+                window.push_notification(
+                    Notification::warning(t!("editor.unresolved_variables_warning", vars = vars).to_string()),
+                    cx,
+                );
+            }
         }
         let api = self.api.read(cx);
         // D6: what starts — not a message on what is open — in production.
@@ -160,21 +183,107 @@ impl RequestEditor {
         }
     }
 
+    fn live_request_draft<'a>(&self, request: &'a HttpRequest, cx: &App) -> Cow<'a, HttpRequest> {
+        let full_uri = self.current_full_uri(cx);
+        if full_uri == request.uri {
+            return Cow::Borrowed(request);
+        }
+        let mut draft = request.clone();
+        if self.query_in_url {
+            let (clean_uri, parsed_query) = parse_uri_into_query(&full_uri, &request.query);
+            draft.uri = clean_uri;
+            draft.query = parsed_query;
+        } else {
+            draft.uri = full_uri;
+        }
+        Cow::Owned(draft)
+    }
+
     /// R7: missing extractions referenced by this request that come from
     /// another API's enabled extraction and currently have no value.
     pub(super) fn missing_extractions(&self, cx: &App) -> Vec<cyberapi_core::assertions::MissingExtraction> {
         let api = self.api.read(cx);
         let workspace = self.workspace.read(cx);
         let effective_env = api.effective_environment(workspace).map(|env| &env.id);
+        let draft = self.live_request_draft(api.request(), cx);
+        workspace.missing_extractions(api.api(), draft.as_ref(), effective_env, cx)
+    }
+
+    /// Unique undefined `{{variable}}` names across the live request draft
+    /// (excluding variables owned by `missing_extractions` and built-in/shared calls).
+    pub(super) fn unresolved_variables(&self, cx: &App) -> Vec<String> {
+        let api = self.api.read(cx);
+        let workspace = self.workspace.read(cx);
+        let effective_env = api.effective_environment(workspace).map(|env| &env.id);
+        let draft = self.live_request_draft(api.request(), cx);
+        workspace.unresolved_variables(api.api(), draft.as_ref(), effective_env, cx)
+    }
+
+    fn unresolved_variables_category(&self, unresolved: &[String], cx: &App) -> VariableCategory {
         let full_uri = self.current_full_uri(cx);
-        let request = api.request();
-        if full_uri == request.uri {
-            workspace.missing_extractions(api.api(), request, effective_env, cx)
-        } else {
-            let mut draft = request.clone();
-            draft.uri = full_uri;
-            workspace.missing_extractions(api.api(), &draft, effective_env, cx)
+        if let (Some(prefix), _) = split_env_prefix(full_uri.trim())
+            && unresolved.iter().any(|name| name == prefix)
+        {
+            return VariableCategory::Environment;
         }
+        let workspace = self.workspace.read(cx);
+        if unresolved
+            .iter()
+            .any(|name| workspace.has_environment_variable_named(name))
+        {
+            return VariableCategory::Environment;
+        }
+        VariableCategory::Custom
+    }
+
+    /// Compact, non-intrusive bar below the URL bar listing undefined
+    /// `{{variable}}` names with a quick shortcut to open the Variables dialog.
+    pub(super) fn render_unresolved_variables(
+        &self,
+        unresolved: &[String],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let hairline = crate::views::design::subtle_hairline(cx);
+        let bg = warning.opacity(0.06);
+        let vars_text = format_unresolved_vars(unresolved);
+        let message = t!("editor.unresolved_variables", vars = vars_text).to_string();
+        let tip = message.clone();
+        let category = self.unresolved_variables_category(unresolved, cx);
+        h_flex()
+            .id("unresolved-variables-banner")
+            .flex_none()
+            .h(px(28.))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(hairline)
+            .bg(bg)
+            .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warning))
+            .child(
+                div()
+                    .id("unresolved-variables-list")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(message),
+            )
+            .child(
+                Button::new("open-unresolved-variables")
+                    .outline()
+                    .xsmall()
+                    .flex_none()
+                    .label(t!("editor.open_variables").to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let workspace = this.workspace.clone();
+                        open_variables_dialog(&workspace, category, window, cx);
+                    })),
+            )
     }
 
     /// R7: compact bar under the URI bar offering to send a producer API

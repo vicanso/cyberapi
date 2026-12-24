@@ -130,6 +130,8 @@ pub mod send {
 }
 mod send_lite;
 #[cfg(feature = "full")]
+mod send_vars;
+#[cfg(feature = "full")]
 pub mod shared_script;
 #[cfg(feature = "full")]
 pub mod sse;

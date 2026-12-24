@@ -140,7 +140,7 @@ pub struct Context<'a> {
     pub environment: Option<&'a str>,
 }
 
-fn enabled(variables: &[Variable], category: VariableCategory) -> impl Iterator<Item = &Variable> {
+pub(crate) fn enabled(variables: &[Variable], category: VariableCategory) -> impl Iterator<Item = &Variable> {
     variables
         .iter()
         .filter(move |variable| variable.enabled && variable.category == category)
@@ -149,7 +149,7 @@ fn enabled(variables: &[Variable], category: VariableCategory) -> impl Iterator<
 /// The project's global headers that are sent: enabled, with a name and a
 /// value (#50). A row left without one is unfinished, not a header to put
 /// on every request; a request's own header may be empty on purpose.
-fn global_headers(variables: &[Variable]) -> impl Iterator<Item = &Variable> {
+pub(crate) fn global_headers(variables: &[Variable]) -> impl Iterator<Item = &Variable> {
     enabled(variables, VariableCategory::GlobalRequestHeader)
         .filter(|variable| !variable.name.trim().is_empty() && !variable.value.trim().is_empty())
 }
@@ -273,7 +273,7 @@ pub fn resolve_uri(uri: &str, variables: &[Variable]) -> String {
     }
 }
 
-fn raw_path_param<'a>(
+pub(crate) fn raw_path_param<'a>(
     request: &'a HttpRequest,
     variables: &'a [Variable],
     inherited: &'a Inherited,
@@ -450,7 +450,10 @@ pub fn custom_and_env_values(variables: &[Variable]) -> Vec<(String, String)> {
     out
 }
 
-fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, request: &'a HttpRequest) {
+pub(crate) fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, request: &'a HttpRequest) {
+    if !request.body.contains("{{") {
+        return;
+    }
     if request.method == HttpMethod::Grpc {
         texts.push(strip_json_comments(&GrpcBody::read(&request.body).message).into());
     } else if request.content_type == ContentType::GraphQl {
@@ -459,7 +462,12 @@ fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, request: &'
         texts.push(strip_json_comments(&graphql.variables).into());
     } else if request.method.has_body() {
         if request.content_type.is_key_value() {
-            texts.extend(form_fields(&request.body).into_iter().map(|kv| kv.value.into()));
+            texts.extend(
+                form_fields(&request.body)
+                    .into_iter()
+                    .filter(|kv| kv.enabled)
+                    .map(|kv| kv.value.into()),
+            );
         } else if request.content_type == ContentType::Binary {
             if let Some(path) = request.body.trim().strip_prefix("file://") {
                 texts.push(path.into());
@@ -475,7 +483,7 @@ fn append_body_texts<'a>(texts: &mut Vec<std::borrow::Cow<'a, str>>, request: &'
 /// its value (so nested templates inside the host are scanned too); otherwise
 /// returns only the tail after the unresolved prefix so `referenced_variables`
 /// preserves `env_only = true` for that leading name.
-fn uri_templated_tail<'a>(uri: &'a str, variables: &'a [Variable]) -> std::borrow::Cow<'a, str> {
+pub(crate) fn uri_templated_tail<'a>(uri: &'a str, variables: &'a [Variable]) -> std::borrow::Cow<'a, str> {
     let trimmed = uri.trim();
     match split_env_prefix(trimmed) {
         (Some(name), rest) => match enabled(variables, VariableCategory::Environment).find(|v| v.name == name) {
@@ -584,7 +592,7 @@ fn collect_templated_texts<'a>(
 /// URL templates after the leading environment prefix; path parameter, query,
 /// and header values (not keys); the global headers, the folders' and the
 /// auth it signs in with (#66).
-fn templated_texts<'a>(
+pub(crate) fn templated_texts<'a>(
     request: &'a HttpRequest,
     variables: &'a [Variable],
     inherited: &'a Inherited,
@@ -626,155 +634,7 @@ pub fn needs(request: &HttpRequest, variables: &[Variable], inherited: &Inherite
     needs
 }
 
-/// Collects variable names referenced by `request` (leading URI `{{ENV}}`,
-/// path params `:p`/`{p}`, `{{value(name)}}` chains, and bare `{{name}}` across
-/// URI, query, headers, body, path param values, global/inherited headers, and
-/// effective auth), paired with whether the reference is environment-only.
-pub fn referenced_variables(
-    request: &HttpRequest,
-    variables: &[Variable],
-    inherited: &Inherited,
-) -> Vec<(String, bool)> {
-    let mut refs: Vec<(String, bool)> = Vec::new();
-    let push_ref = |refs: &mut Vec<(String, bool)>, name: &str, env_only: bool| {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        if let Some(existing) = refs.iter_mut().find(|(seen, _)| seen == name) {
-            if !env_only {
-                existing.1 = false;
-            }
-        } else {
-            refs.push((name.to_string(), env_only));
-        }
-    };
-
-    if let (Some(name), _) = split_env_prefix(request.uri.trim()) {
-        push_ref(&mut refs, name, true);
-    }
-    for name in path_param_names(&request.uri) {
-        push_ref(&mut refs, &name, false);
-    }
-    for text in templated_texts(request, variables, inherited) {
-        let mut rest = text.as_ref();
-        while let Some(start) = rest.find("{{") {
-            let after = &rest[start + 2..];
-            let Some(end) = after.get(1..).and_then(|tail| tail.find("}}")).map(|at| at + 1) else {
-                break;
-            };
-            let inner = &after[..end];
-            let whole = &rest[start..start + 2 + end + 2];
-            if let Some(expr) = template::parse_inner(whole, inner) {
-                if expr.chain.last().map(String::as_str) == Some("value")
-                    && let Some(param) = expr.params.first()
-                {
-                    push_ref(&mut refs, param, false);
-                }
-            } else {
-                let trimmed = inner.trim();
-                if !trimmed.is_empty()
-                    && !trimmed.starts_with('$')
-                    && !trimmed.contains(['(', ')', '.', ' ', '\t', '\r', '\n', '{', '}'])
-                {
-                    push_ref(&mut refs, trimmed, false);
-                }
-            }
-            rest = &rest[start + 2 + end + 2..];
-        }
-    }
-    refs
-}
-
-/// R7: finds variables referenced by `request` (leading URI `{{ENV}}`,
-/// path params `:p`/`{p}`, `{{value(name)}}` including chains like
-/// `{{b64.value(name)}}`, and bare `{{name}}` across URI, query, headers,
-/// body, path param values, global/inherited headers, and effective auth)
-/// that currently have no non-empty value from session `extracted`, API own,
-/// folder, active environment, or shared variables, and are produced by another
-/// API's enabled extraction.
-///
-/// `variables` must already be filtered for the active environment with
-/// secrets filled (empty string when a secret has no value).
-/// `producers` must be ordered by preference (nearest in tree first, excluding
-/// the current API itself): `(api_id, api_name, enabled_extraction_names)`.
-pub fn missing_extractions(
-    request: &HttpRequest,
-    variables: &[Variable],
-    inherited: &Inherited,
-    extracted: &[(String, String)],
-    producers: &[(crate::ItemId, String, Vec<String>)],
-) -> Vec<crate::assertions::MissingExtraction> {
-    if producers.is_empty() {
-        return Vec::new();
-    }
-    let any_missing_candidate = producers
-        .iter()
-        .flat_map(|(_, _, names)| names.iter())
-        .any(|name| !extracted.iter().any(|(known, _)| known == name));
-    if !any_missing_candidate {
-        return Vec::new();
-    }
-
-    let has_value = |name: &str, env_only: bool| -> bool {
-        if extracted.iter().any(|(known, _)| known == name) {
-            return true;
-        }
-        if request.variables.iter().any(|kv| {
-            kv.enabled
-                && kv.key.trim() == name
-                && !kv.value.is_empty()
-                && !crate::inherit::is_self_reference(name, &kv.value)
-        }) {
-            return true;
-        }
-        if inherited.variables.iter().any(|kv| {
-            kv.enabled
-                && kv.key.trim() == name
-                && !kv.value.is_empty()
-                && !crate::inherit::is_self_reference(name, &kv.value)
-        }) {
-            return true;
-        }
-        variables.iter().any(|v| {
-            v.enabled
-                && v.name == name
-                && !v.value.is_empty()
-                && if env_only {
-                    v.category == VariableCategory::Environment
-                } else {
-                    matches!(v.category, VariableCategory::Custom | VariableCategory::Environment)
-                }
-        })
-    };
-
-    let refs: Vec<(String, bool)> = referenced_variables(request, variables, inherited);
-
-    let mut out: Vec<crate::assertions::MissingExtraction> = Vec::new();
-    for (name, env_only) in refs {
-        if has_value(&name, env_only) {
-            continue;
-        }
-        let Some((producer_id, producer_name, _)) = producers
-            .iter()
-            .find(|(_, _, names)| names.iter().any(|candidate| candidate == &name))
-        else {
-            continue;
-        };
-        if let Some(existing) = out.iter_mut().find(|entry| &entry.producer_id == producer_id) {
-            if !existing.variables.contains(&name) {
-                existing.variables.push(name);
-            }
-        } else {
-            out.push(crate::assertions::MissingExtraction {
-                producer_id: producer_id.clone(),
-                producer_name: producer_name.clone(),
-                variables: vec![name],
-            });
-        }
-    }
-    out
-}
+pub use crate::send_vars::{missing_extractions, referenced_variables, unresolved_variables};
 
 /// A7b: whether `request` or any header/auth/variable it sends calls a
 /// dynamic template function (`uuid`, `random`, `randomString`, `now`,
@@ -2621,108 +2481,6 @@ mod tests {
                     message: "missing file".into(),
                 }
             })
-        );
-    }
-
-    #[test]
-    fn missing_extractions_detects_unresolved_references_and_clears_when_provided() {
-        let login_id = crate::ItemId::new("login");
-        let refresh_id = crate::ItemId::new("refresh");
-        let producers = vec![
-            (
-                login_id.clone(),
-                "Login".to_string(),
-                vec!["token".to_string(), "baseUrl".to_string(), "userId".to_string()],
-            ),
-            (
-                refresh_id.clone(),
-                "Refresh".to_string(),
-                vec!["refreshToken".to_string()],
-            ),
-        ];
-        let req = HttpRequest {
-            method: HttpMethod::Post,
-            uri: "{{baseUrl}}/users/:userId".into(),
-            headers: vec![kv("X-Refresh", "{{value(refreshToken)}}")],
-            body: r#"{"sig": "{{b64.value(sig)}}", "id": "{{$randomUUID}}", "now": "{{timestamp()}}"}"#.into(),
-            auth: Auth::Bearer {
-                token: "{{token}}".into(),
-            },
-            ..Default::default()
-        };
-
-        let found = missing_extractions(&req, &[], &Inherited::default(), &[], &producers);
-        assert_eq!(
-            found,
-            vec![
-                crate::assertions::MissingExtraction {
-                    producer_id: login_id.clone(),
-                    producer_name: "Login".into(),
-                    variables: vec!["baseUrl".into(), "userId".into(), "token".into()],
-                },
-                crate::assertions::MissingExtraction {
-                    producer_id: refresh_id.clone(),
-                    producer_name: "Refresh".into(),
-                    variables: vec!["refreshToken".into()],
-                },
-            ]
-        );
-
-        // Empty placeholder variables in the project do not hide the prompt,
-        // while non-empty variables or extracted values suppress it.
-        let var = |category, name: &str, value: &str| Variable {
-            id: crate::VariableId::new(name),
-            collection: crate::CollectionId::new("col"),
-            category,
-            name: name.into(),
-            value: value.into(),
-            enabled: true,
-            environment: None,
-            created_at: crate::Timestamp::default(),
-            updated_at: crate::Timestamp::default(),
-        };
-        let empty_env = var(VariableCategory::Custom, "token", "");
-        let non_empty_env = var(VariableCategory::Environment, "baseUrl", "https://api.example.com");
-        let partially_satisfied = missing_extractions(
-            &req,
-            &[empty_env, non_empty_env],
-            &Inherited::default(),
-            &[("userId".into(), "42".into()), ("refreshToken".into(), "r1".into())],
-            &producers,
-        );
-        assert_eq!(
-            partially_satisfied,
-            vec![crate::assertions::MissingExtraction {
-                producer_id: login_id.clone(),
-                producer_name: "Login".into(),
-                variables: vec!["token".into()],
-            }]
-        );
-
-        // Chained {{b64.value(...)}} is detected too when a producer owns it.
-        let chain_req = HttpRequest {
-            method: HttpMethod::Get,
-            uri: "https://api.example.com/me".into(),
-            headers: vec![kv("X-Sig", "{{b64.value(token)}}")],
-            ..Default::default()
-        };
-        assert_eq!(
-            missing_extractions(&chain_req, &[], &Inherited::default(), &[], &producers),
-            vec![crate::assertions::MissingExtraction {
-                producer_id: login_id,
-                producer_name: "Login".into(),
-                variables: vec!["token".into()],
-            }]
-        );
-        assert!(
-            missing_extractions(
-                &chain_req,
-                &[],
-                &Inherited::default(),
-                &[("token".into(), "abc".into())],
-                &producers
-            )
-            .is_empty()
         );
     }
 

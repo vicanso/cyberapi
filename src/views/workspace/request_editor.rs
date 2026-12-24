@@ -661,11 +661,15 @@ impl Render for RequestEditor {
         };
         let scratch = self.api.read(cx).is_scratch();
         let missing = self.missing_extractions(cx);
+        let unresolved = self.unresolved_variables(cx);
         v_flex()
             .size_full()
             .child(self.render_bar(window, cx))
             .when(!missing.is_empty(), |column| {
                 column.child(self.render_missing_extractions(&missing, cx))
+            })
+            .when(!unresolved.is_empty(), |column| {
+                column.child(self.render_unresolved_variables(&unresolved, cx))
             })
             .when(scratch, |column| column.child(self.scratch_note(cx)))
             .child(self.render_tabs(tab, cx))
