@@ -571,3 +571,155 @@ fn install_mac_menus(cx: &mut App) {
         ]),
     ]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyberapi_core::prefs::AppPrefs;
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt as _;
+
+    struct NoEngine;
+
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn reset_local_test_state() {
+        crate::server_local::write(&crate::server_local::ServerFile::default());
+        crate::mcp_local::write(&crate::mcp_local::McpFile::default());
+        #[cfg(not(target_family = "wasm"))]
+        crate::ai_local::clear_for_test();
+    }
+
+    /// Catches `#108`-class startup frame-freeze regressions on both GPUI and
+    /// GPUI Fast across macOS, Linux, and Windows by exercising the full
+    /// `launch` -> `Root` -> `CyberApi` -> `DashboardView` first-frame render.
+    #[gpui_kit::test]
+    async fn startup_launch_renders_first_frame_without_stalling(cx: &mut TestAppContext) {
+        reset_local_test_state();
+        let store = MemoryStore::new();
+        store
+            .storage()
+            .collections()
+            .create(NewCollection {
+                name: "Smoke Project".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("seed collection");
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            launch(
+                cx,
+                store.storage(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                Extras::default(),
+            );
+        });
+        cx.run_until_parked();
+
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), 1, "launch must open exactly one main window");
+        let handle = windows[0];
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                window.root::<Root>().flatten().is_some(),
+                "main window must be hosted by gpui_kit Root"
+            );
+            window.render_frame(cx);
+            assert!(
+                window.try_find("title-settings").is_some(),
+                "first startup frame must render the root title-bar settings button"
+            );
+        })
+        .expect("main window should remain open after first frame");
+
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("title-settings").visible());
+            assert!(window.find("dashboard-new").visible());
+        })
+        .expect("main window should remain open after startup tasks settle");
+    }
+
+    /// Verifies reopening the last project at startup transitions through
+    /// `AppState::reopen_last_page` into `WorkspaceView` and renders frames
+    /// cleanly without stalling.
+    #[gpui_kit::test]
+    async fn startup_reopen_workspace_renders_first_frame_without_stalling(cx: &mut TestAppContext) {
+        reset_local_test_state();
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        let collection = storage
+            .collections()
+            .create(NewCollection {
+                name: "Smoke Workspace".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("seed workspace collection");
+        storage
+            .tree()
+            .create_api(collection.id.clone(), None, "ping".into())
+            .await
+            .expect("seed workspace api");
+
+        let prefs = AppPrefs {
+            last_collection: Some(collection.id),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            launch(cx, storage, Arc::new(NoEngine), prefs, Extras::default());
+        });
+        cx.run_until_parked();
+
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), 1, "launch must open exactly one main window");
+        let handle = windows[0];
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.root::<Root>().flatten().is_some());
+            window.render_frame(cx);
+            assert!(window.find("title-settings").visible());
+            assert!(window.find("title-back").visible());
+        })
+        .expect("workspace startup window should remain open after first frame");
+
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("title-settings").visible());
+            assert!(window.find("title-back").visible());
+        })
+        .expect("workspace startup window should remain open after parked load");
+    }
+
+    /// Verifies the startup-error fallback window renders cleanly when opening
+    /// desktop storage fails.
+    #[gpui_kit::test]
+    async fn startup_error_window_renders_first_frame(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            launch_failed(cx, "simulated storage open failure".into());
+        });
+        cx.run_until_parked();
+
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), 1, "launch_failed must open one fallback window");
+        cx.update_window(windows[0], |_, window, cx| {
+            assert!(window.root::<Root>().flatten().is_some());
+            window.render_frame(cx);
+            assert!(window.find("startup-copy").visible());
+        })
+        .expect("startup error window should remain open");
+    }
+}

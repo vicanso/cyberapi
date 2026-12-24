@@ -1,6 +1,6 @@
 # The gates `CLAUDE.md` asks of every change, on every push: the desktop's
-# lint and tests on macOS and Linux, the SQL store and the bridge against
-# real PostgreSQL and MySQL, and the browser build's wasm check.
+# lint and tests on macOS, Linux and Windows, the SQL store and the bridge
+# against real PostgreSQL and MySQL, and the browser build's wasm check.
 name: CI
 
 on:
@@ -84,6 +84,33 @@ jobs:
         run: make test-sql
       - name: lint and test GPUI Fast
         run: make lint-fast
+
+  windows:
+    name: desktop (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Match scripts/desktop-dist.sh / package.yml: static C runtime linkage.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - name: toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets --all -- --deny=warnings
+      - name: test
+        run: cargo test --all
+      - name: lint and test GPUI Fast
+        run: |
+          cargo clippy --all-targets --no-default-features --features gpui-fast -- --deny=warnings
+          cargo test --no-default-features --features gpui-fast
+      - name: headless CLI smoke check
+        run: cargo run -p cyberapi-cli -- --version
 
   web:
     name: browser build (wasm)
