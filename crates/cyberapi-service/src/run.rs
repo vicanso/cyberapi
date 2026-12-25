@@ -4,8 +4,8 @@
 //! them (`cyberapi_core::run`). Every send is kept in the history as any
 //! send is; how each went is told as it ends, to be shown.
 
-use crate::send::{SendFailure, Sender, send_detailed};
-use crate::send_scripts::{SendMeta, SendOptions, load_raw_variables, runtime_from_pairs};
+use crate::send::{SendFailure, Sender, send_detailed_inner};
+use crate::send_scripts::{SendInnerOptions, SendMeta, SendOptions, load_raw_variables, runtime_from_pairs};
 use cyberapi_core::assertions::{self, Outcomes};
 use cyberapi_core::inherit::Inherited;
 use cyberapi_core::model::HttpRequest;
@@ -135,21 +135,24 @@ pub async fn run_with_options(
                     ..sender.clone()
                 };
                 step_sender.inherited = step.inherited.clone();
-                let sent = send_detailed(
+                let sent = send_detailed_inner(
                     step_sender,
                     collection.clone(),
                     step.api.clone(),
                     step.request.clone(),
-                    SendOptions {
-                        answers: answers.clone(),
-                        watch: None,
-                        values: &row,
-                        meta: SendMeta {
-                            api_name: step.name.clone(),
-                            iteration: u32::try_from(pass).unwrap_or(u32::MAX),
-                            iteration_count: total_passes,
+                    SendInnerOptions {
+                        options: SendOptions {
+                            answers: answers.clone(),
+                            watch: None,
+                            values: &row,
+                            meta: SendMeta {
+                                api_name: step.name.clone(),
+                                iteration: u32::try_from(pass).unwrap_or(u32::MAX),
+                                iteration_count: total_passes,
+                            },
+                            raw_variables: preloaded_vars.as_deref(),
                         },
-                        raw_variables: preloaded_vars.as_deref(),
+                        pooled: true,
                     },
                 )
                 .await;
@@ -413,6 +416,110 @@ mod tests {
             assert!(resp.status.is_none());
             let err = resp.error.as_deref().expect("error message");
             assert!(err.contains("authorize this API via device code first"), "got: {err}");
+        });
+    }
+
+    #[test]
+    fn run_uses_pooled_connections_while_interactive_send_stays_unpooled() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct ModeCounter {
+            unpooled: AtomicUsize,
+            pooled: AtomicUsize,
+        }
+
+        impl HttpEngine for ModeCounter {
+            fn send(&self, _: PreparedRequest) -> SendFuture {
+                self.unpooled.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {
+                    Ok(Exchange {
+                        status: 200,
+                        ..Default::default()
+                    })
+                })
+            }
+
+            fn send_pooled(&self, _: PreparedRequest) -> SendFuture {
+                self.pooled.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {
+                    Ok(Exchange {
+                        status: 200,
+                        ..Default::default()
+                    })
+                })
+            }
+        }
+
+        futures::executor::block_on(async {
+            let storage = Storage::from_backend(Arc::new(MemoryStore::new()));
+            let collection = storage
+                .collections()
+                .create(NewCollection {
+                    name: "RunPooled".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("collection");
+            let api = storage
+                .tree()
+                .create_api(collection.id.clone(), None, "a".into())
+                .await
+                .expect("api");
+            let engine = Arc::new(ModeCounter::default());
+            let sender = Sender {
+                storage,
+                engine: engine.clone(),
+                files: Arc::new(NoFiles("no files")),
+                env: Arc::new(NoEnv("no env")),
+                op: Arc::new(NoOp("no op")),
+                user_agent: "CyberAPI/test".into(),
+                timeouts: Timeouts::default(),
+                sending: SendPrefs::default(),
+                inherited: Default::default(),
+                environment: None,
+                tokens: Default::default(),
+                secrets: Default::default(),
+                runtime: Vec::new(),
+                cookie_scope: Default::default(),
+                scripts: Default::default(),
+            };
+            let req = HttpRequest {
+                method: HttpMethod::Get,
+                uri: "https://api.example.com/a".into(),
+                ..Default::default()
+            };
+            crate::send(
+                sender.clone(),
+                collection.id.clone(),
+                api.item.id.clone(),
+                req.clone(),
+                Answers::default(),
+            )
+            .await
+            .expect("single send");
+            assert_eq!(engine.unpooled.load(Ordering::Relaxed), 1);
+            assert_eq!(engine.pooled.load(Ordering::Relaxed), 0);
+
+            let steps = vec![RunStep {
+                api: api.item.id,
+                name: "a".into(),
+                request: req,
+                inherited: Default::default(),
+            }];
+            run_with_options(
+                sender,
+                collection.id,
+                steps,
+                Vec::new(),
+                Answers::default(),
+                RunOptions::default(),
+                Arc::new(|_| Box::pin(async {})),
+                Arc::new(|_| {}),
+            )
+            .await;
+            assert_eq!(engine.unpooled.load(Ordering::Relaxed), 1);
+            assert_eq!(engine.pooled.load(Ordering::Relaxed), 1);
         });
     }
 }

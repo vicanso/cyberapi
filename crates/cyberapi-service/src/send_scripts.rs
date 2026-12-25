@@ -66,6 +66,14 @@ pub struct SendOptions<'a> {
     pub raw_variables: Option<&'a [Variable]>,
 }
 
+/// Crate-internal execution flags threaded alongside [`SendOptions`] without
+/// breaking exhaustive struct-literal construction in external crates.
+#[derive(Default)]
+pub(crate) struct SendInnerOptions<'a> {
+    pub options: SendOptions<'a>,
+    pub pooled: bool,
+}
+
 /// Boxed details returned inside `SendFailure::PreScript`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreScriptFailure {

@@ -40,6 +40,8 @@ mod native;
 mod oauth_callback;
 mod policy;
 #[cfg(not(target_family = "wasm"))]
+mod pool;
+#[cfg(not(target_family = "wasm"))]
 mod proxy;
 #[cfg(not(target_family = "wasm"))]
 mod socket;
@@ -140,6 +142,13 @@ impl SendError {
 }
 
 pub type SendFuture = Pin<Box<dyn Future<Output = Result<Exchange, SendError>> + Send + 'static>>;
+
+/// Recommended worker thread count for desktop executors and batch runners.
+pub fn recommended_worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 8))
+        .unwrap_or(4)
+}
 
 /// What a watched send tells as an event stream comes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +267,12 @@ pub type CallFuture = Pin<Box<dyn Future<Output = Result<LiveCall, SendError>> +
 pub trait HttpEngine: Send + Sync {
     fn send(&self, request: PreparedRequest) -> SendFuture;
 
+    /// As [`Self::send`], reusing pooled connections when supported (for load
+    /// tests and batch runs). Engines that do not pool fall back to `send`.
+    fn send_pooled(&self, request: PreparedRequest) -> SendFuture {
+        self.send(request)
+    }
+
     /// As [`Self::send`]; an answer that is an event stream is told to
     /// `watch` as it comes and read until it ends, goes quiet or is
     /// stopped. An engine that cannot watch sends as `send` does.
@@ -315,5 +330,11 @@ mod tests {
         assert!(text.contains("public addresses only"), "{text}");
         assert!(text.contains("--allow-target"), "{text}");
         assert!(!SendError::is_forbidden_target("could not connect: reset"));
+    }
+
+    #[test]
+    fn recommended_worker_threads_is_clamped() {
+        let threads = recommended_worker_threads();
+        assert!((2..=8).contains(&threads), "unexpected thread count: {threads}");
     }
 }

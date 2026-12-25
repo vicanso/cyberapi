@@ -71,6 +71,7 @@ pub struct NativeEngine {
     spill_max: u64,
     proxies: bool,
     certificates: bool,
+    pool: Arc<crate::pool::ConnectionPool>,
 }
 
 impl NativeEngine {
@@ -83,6 +84,7 @@ impl NativeEngine {
             spill_max: DESKTOP_SPILL_MAX,
             proxies: false,
             certificates: false,
+            pool: Arc::new(crate::pool::ConnectionPool::default()),
         }
     }
 
@@ -124,6 +126,10 @@ impl NativeEngine {
 impl HttpEngine for NativeEngine {
     fn send(&self, request: PreparedRequest) -> SendFuture {
         self.spawned(request, None)
+    }
+
+    fn send_pooled(&self, request: PreparedRequest) -> SendFuture {
+        self.spawned_pooled(request)
     }
 
     fn send_watched(&self, request: PreparedRequest, watch: Watch) -> SendFuture {
@@ -187,6 +193,35 @@ impl NativeEngine {
             Reading {
                 limit: self.body_limit,
                 watch,
+                spill: self.spill_dir.clone().map(|dir| SpillConfig {
+                    dir,
+                    max_bytes: self.spill_max.max(self.body_limit as u64),
+                }),
+            },
+        ));
+        let guard = AbortOnDrop(task.abort_handle());
+        Box::pin(async move {
+            let _guard = guard;
+            task.await.unwrap_or_else(|error| {
+                Err(SendError::Http {
+                    message: error.to_string(),
+                })
+            })
+        })
+    }
+
+    fn spawned_pooled(&self, request: PreparedRequest) -> SendFuture {
+        let task = self.runtime.spawn(crate::pool::exchange_pooled(
+            self.pool.clone(),
+            request,
+            self.policy.clone(),
+            Desktop {
+                proxies: self.proxies,
+                certificates: self.certificates,
+            },
+            Reading {
+                limit: self.body_limit,
+                watch: None,
                 spill: self.spill_dir.clone().map(|dir| SpillConfig {
                     dir,
                     max_bytes: self.spill_max.max(self.body_limit as u64),
@@ -369,7 +404,7 @@ pub(crate) struct Dialed {
     pub stream: Box<dyn Io>,
     pub stats: HttpStats,
     pub h2: bool,
-    forward: Option<Forward>,
+    pub(crate) forward: Option<Forward>,
 }
 
 /// Connects to where `url` (`http` or `https`) is — through the request's
@@ -586,8 +621,9 @@ pub(crate) async fn dial(
 
 /// A plain request an HTTP proxy is sent whole (#60): with the address in
 /// full on its first line, and the proxy's sign-in.
-struct Forward {
-    authorization: Option<String>,
+#[derive(Clone)]
+pub(crate) struct Forward {
+    pub(crate) authorization: Option<String>,
 }
 
 /// The exchange on a connected stream, in HTTP/2 when `h2`.
@@ -644,12 +680,7 @@ where
         if let Ok(mut line) = timeline.lock() {
             line.headers = Some(Instant::now());
         }
-        let version = match response.version() {
-            http::Version::HTTP_2 => "HTTP/2".to_string(),
-            http::Version::HTTP_11 => "HTTP/1.1".to_string(),
-            http::Version::HTTP_10 => "HTTP/1.0".to_string(),
-            other => format!("{other:?}"),
-        };
+        let version = format_version(response.version());
         let status = response.status().as_u16();
         let headers = pairs(response.headers());
         Ok::<_, SendError>((response, _kept, version, status, headers))
@@ -714,6 +745,34 @@ where
     stats.total = ended.duration_since(started);
     stats.version = version;
 
+    build_exchange(
+        (status, headers),
+        (raw, truncated, trailers),
+        stats,
+        stream,
+        body_limit,
+        spill,
+    )
+    .await
+}
+
+pub(crate) fn format_version(version: http::Version) -> String {
+    match version {
+        http::Version::HTTP_2 => "HTTP/2".to_string(),
+        http::Version::HTTP_11 => "HTTP/1.1".to_string(),
+        http::Version::HTTP_10 => "HTTP/1.0".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+pub(crate) async fn build_exchange(
+    (status, headers): (u16, Vec<(String, String)>),
+    (raw, truncated, trailers): (RawBody, bool, Vec<(String, String)>),
+    stats: HttpStats,
+    stream: Option<StreamInfo>,
+    body_limit: usize,
+    spill: Option<SpillConfig>,
+) -> Result<Exchange, SendError> {
     let body_size = raw.len();
     let encoding = headers
         .iter()
@@ -858,7 +917,7 @@ const HTTP1_ONLY: [&str; 5] = [
 /// address in full and the proxy's sign-in; over HTTP/2 with the address in
 /// full, a `Host` the request names as its authority, and the headers
 /// HTTP/2 forbids left out.
-fn build(
+pub(crate) fn build(
     request: &PreparedRequest,
     url: &Url,
     h2: bool,
@@ -931,24 +990,24 @@ fn build(
 
 /// When the request went out and the answer began, as the stream saw it.
 #[derive(Clone, Debug, Default)]
-struct Timeline {
-    first_write: Option<Instant>,
+pub(crate) struct Timeline {
+    pub(crate) first_write: Option<Instant>,
     /// The last write before the answer: the request's end over HTTP/1.1.
-    last_write: Option<Instant>,
+    pub(crate) last_write: Option<Instant>,
     /// The connection has taken all of the request's body.
-    body_taken: bool,
+    pub(crate) body_taken: bool,
     /// The first write after that: the request's end over HTTP/2, whose
     /// connection goes on writing for itself — answering the server's
     /// settings, which from a server far away arrive after the request.
-    sent: Option<Instant>,
-    first_read: Option<Instant>,
+    pub(crate) sent: Option<Instant>,
+    pub(crate) first_read: Option<Instant>,
     /// When the answer's headers were in.
-    headers: Option<Instant>,
+    pub(crate) headers: Option<Instant>,
 }
 
-struct Timed<S> {
-    inner: S,
-    timeline: Arc<Mutex<Timeline>>,
+pub(crate) struct Timed<S> {
+    pub(crate) inner: S,
+    pub(crate) timeline: Arc<Mutex<Timeline>>,
 }
 
 impl<S> Timed<S> {

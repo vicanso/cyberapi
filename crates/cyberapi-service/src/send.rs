@@ -17,8 +17,9 @@
 
 use crate::oauth::{self, Signed, Tokens};
 use crate::send_scripts::{
-    self, PostPhaseArgs, PrePhaseArgs, PreScriptFailure, ResolveSharedArgs, ScriptEngine, SendMeta, SendOptions,
-    SendOutcome, inherited_draft_headers, load_variables, merge_variables, resolve_variables, runtime_from_pairs,
+    self, PostPhaseArgs, PrePhaseArgs, PreScriptFailure, ResolveSharedArgs, ScriptEngine, SendInnerOptions, SendMeta,
+    SendOptions, SendOutcome, inherited_draft_headers, load_variables, merge_variables, resolve_variables,
+    runtime_from_pairs,
 };
 use cyberapi_core::Timestamp;
 use cyberapi_core::assertions;
@@ -221,6 +222,25 @@ pub async fn send_detailed(
     request: HttpRequest,
     options: SendOptions<'_>,
 ) -> Result<SendOutcome, SendFailure> {
+    send_detailed_inner(
+        sender,
+        collection,
+        api,
+        request,
+        SendInnerOptions { options, pooled: false },
+    )
+    .await
+}
+
+pub(crate) async fn send_detailed_inner(
+    sender: Sender,
+    collection: CollectionId,
+    api: ItemId,
+    request: HttpRequest,
+    inner: SendInnerOptions<'_>,
+) -> Result<SendOutcome, SendFailure> {
+    let options = inner.options;
+    let pooled = inner.pooled;
     if request.method == HttpMethod::WebSocket {
         return Err(SendFailure::WebSocket);
     }
@@ -303,8 +323,14 @@ pub async fn send_detailed(
         return Err(SendFailure::GraphQlSocket);
     }
     let grpc = (effective_request.method == HttpMethod::Grpc).then(|| GrpcBody::read(&effective_request.body));
-    let exchange_run =
-        execute_http_exchange(&effective_sender, &mut prepared, options.watch.as_ref(), grpc.is_none()).await?;
+    let exchange_run = execute_http_exchange(
+        &effective_sender,
+        &mut prepared,
+        options.watch.as_ref(),
+        grpc.is_none(),
+        pooled,
+    )
+    .await?;
     let mut response = build_http_response(
         BuildResponseArgs {
             sender: &effective_sender,
@@ -376,6 +402,7 @@ async fn execute_http_exchange(
     prepared: &mut PreparedRequest,
     watch: Option<&Watch>,
     can_redirect: bool,
+    pooled: bool,
 ) -> Result<ExchangeRun, SendFailure> {
     let from_jar = prepared.header("cookie").is_none();
     let own_cookie = prepared.header("cookie").map(str::to_string);
@@ -398,6 +425,7 @@ async fn execute_http_exchange(
         let sent_to = prepared.url.clone();
         let answered = match watch {
             Some(watch) => sender.engine.send_watched(prepared.clone(), watch.clone()).await,
+            None if pooled => sender.engine.send_pooled(prepared.clone()).await,
             None => sender.engine.send(prepared.clone()).await,
         };
         let Ok(exchange) = &answered else {

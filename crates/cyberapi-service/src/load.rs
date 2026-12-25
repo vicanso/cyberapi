@@ -101,7 +101,7 @@ pub async fn load(
                 prepared.clone()
             };
             let at = Instant::now();
-            let answered = sender.engine.send(call_prepared).await;
+            let answered = sender.engine.send_pooled(call_prepared).await;
             let took = at.elapsed();
             report(match answered {
                 Ok(exchange) => Sample {
@@ -354,7 +354,7 @@ async fn run_scripted_load(
             let sample = match prepare_virtual_turn(&sender, &base, turn).await {
                 Ok(prepared) => {
                     let at = Instant::now();
-                    let answered = sender.engine.send(prepared).await;
+                    let answered = sender.engine.send_pooled(prepared).await;
                     let took = at.elapsed();
                     match answered {
                         Ok(exchange) => Sample {
@@ -604,6 +604,105 @@ mod tests {
                 cookies.is_empty(),
                 "load test responses must not mutate the project's CookieStore"
             );
+        });
+    }
+
+    #[test]
+    fn load_and_scripted_load_use_send_pooled() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Default)]
+        struct PooledCounter {
+            unpooled: AtomicUsize,
+            pooled: AtomicUsize,
+        }
+
+        impl HttpEngine for PooledCounter {
+            fn send(&self, _: PreparedRequest) -> SendFuture {
+                self.unpooled.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {
+                    Ok(Exchange {
+                        status: 200,
+                        ..Default::default()
+                    })
+                })
+            }
+
+            fn send_pooled(&self, _: PreparedRequest) -> SendFuture {
+                self.pooled.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {
+                    Ok(Exchange {
+                        status: 200,
+                        ..Default::default()
+                    })
+                })
+            }
+        }
+
+        futures::executor::block_on(async {
+            let store = Arc::new(MemoryStore::new());
+            let storage = Storage::from_backend(store);
+            let collection = storage
+                .collections()
+                .create(NewCollection {
+                    name: "PooledLoad".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("collection");
+            let engine = Arc::new(PooledCounter::default());
+            let sender = Sender {
+                storage,
+                engine: engine.clone(),
+                files: Arc::new(NoFiles("no files")),
+                env: Arc::new(NoEnv("no env")),
+                op: Arc::new(NoOp("no op")),
+                user_agent: "CyberAPI/test".into(),
+                timeouts: Timeouts::default(),
+                sending: SendPrefs::default(),
+                inherited: Default::default(),
+                environment: None,
+                tokens: Default::default(),
+                secrets: Default::default(),
+                runtime: Vec::new(),
+                cookie_scope: Default::default(),
+                scripts: Default::default(),
+            };
+            let plan = cyberapi_core::load::Plan {
+                senders: 1,
+                limit: cyberapi_core::load::Limit::Count(3),
+            };
+            let plain = HttpRequest {
+                uri: "https://api.example.com/plain".into(),
+                ..Default::default()
+            };
+            load(
+                sender.clone(),
+                collection.id.clone(),
+                plain,
+                Answers::default(),
+                plan,
+                Arc::new(|_| {}),
+            )
+            .await
+            .expect("unscripted load");
+            let scripted = HttpRequest {
+                uri: "https://api.example.com/scripted".into(),
+                pre_request_script: "pm.variables.set('x', '1');".into(),
+                ..Default::default()
+            };
+            load(
+                sender,
+                collection.id,
+                scripted,
+                Answers::default(),
+                plan,
+                Arc::new(|_| {}),
+            )
+            .await
+            .expect("scripted load");
+            assert_eq!(engine.unpooled.load(Ordering::Relaxed), 0);
+            assert_eq!(engine.pooled.load(Ordering::Relaxed), 6);
         });
     }
 
