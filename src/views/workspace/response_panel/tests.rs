@@ -1,6 +1,19 @@
+use super::ResponsePanel;
 use super::body::{editor_text, effective_response_language};
+use crate::Extras;
 use crate::json_view_local::JsonView;
+use crate::states::{AppStore, WorkspaceState};
+use cyberapi_core::model::HttpRequest;
+use cyberapi_core::prefs::{AppPrefs, SendPrefs, Timeouts};
 use cyberapi_core::response::{HttpResponse, TREE_LIMIT, WRAP_LINE_LIMIT, unwrappable_line};
+use cyberapi_core::template::NoFiles;
+use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+use cyberapi_service::Sender;
+use cyberapi_store::{MemoryStore, NewCollection};
+use gpui_kit::component::Root;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px, size};
+use std::sync::Arc;
 
 /// Text stops at the settings' limit. Bytes keep the hex limit.
 #[test]
@@ -110,4 +123,111 @@ fn long_lines_skip_highlighting_only_when_single_threaded() {
         effective_response_language("json", Some(WRAP_LINE_LIMIT + 1), true),
         "json"
     );
+}
+
+struct NoEngine;
+
+impl HttpEngine for NoEngine {
+    fn send(&self, _: PreparedRequest) -> SendFuture {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[gpui_kit::test]
+async fn response_panel_renders_restore_action_for_diverged_history_across_widths(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = MemoryStore::new();
+    let storage = store.storage();
+    cx.update(|cx| {
+        AppStore::init(
+            storage.clone(),
+            Arc::new(NoEngine),
+            AppPrefs::default(),
+            Extras::default(),
+            cx,
+        );
+    });
+    let collection = pollster::block_on(storage.collections().create(NewCollection {
+        name: "p".into(),
+        ..Default::default()
+    }))
+    .expect("create collection");
+    let inserted =
+        pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "users".into())).expect("create api");
+    let api_id = inserted.item.id;
+    let first = pollster::block_on(storage.history().add(
+        HttpResponse {
+            collection: collection.id.clone(),
+            api: api_id.clone(),
+            request: HttpRequest {
+                uri: "https://old.test/v1".into(),
+                ..Default::default()
+            },
+            status: Some(200),
+            body: br#"{"ok":true}"#.to_vec(),
+            ..Default::default()
+        },
+        10,
+    ))
+    .expect("add first");
+    pollster::block_on(storage.tree().save_request(
+        collection.id.clone(),
+        api_id.clone(),
+        HttpRequest {
+            uri: "https://draft.test/v2".into(),
+            ..Default::default()
+        },
+    ))
+    .expect("save active draft");
+
+    let sender = Sender {
+        storage,
+        engine: Arc::new(NoEngine),
+        files: Arc::new(NoFiles("no files in tests")),
+        env: Arc::new(cyberapi_core::template::NoEnv("no environment in tests")),
+        op: Arc::new(cyberapi_core::template::NoOp("no 1Password in tests")),
+        user_agent: "CyberAPI/test".into(),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs::default(),
+        inherited: Default::default(),
+        environment: None,
+        tokens: Default::default(),
+        secrets: Default::default(),
+        runtime: Vec::new(),
+        cookie_scope: Default::default(),
+        scripts: Default::default(),
+    };
+    let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.select(&api_id, cx));
+    cx.run_until_parked();
+    let api = workspace.read_with(cx, |ws, _| ws.api().expect("selected api").clone());
+    api.update(cx, |api, cx| api.choose_response(&first.id, cx));
+    cx.run_until_parked();
+    assert!(api.read_with(cx, |api, _| api.can_restore_shown_request()));
+
+    for width in [900., 340.] {
+        let mut built: Option<Entity<ResponsePanel>> = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(width), px(540.)), |window, cx| {
+                let panel = cx.new(|cx| ResponsePanel::new(workspace.clone(), api.clone(), window, cx));
+                built = Some(panel.clone());
+                Root::new(panel, window, cx)
+            })
+            .into();
+        let panel = built.expect("panel");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(panel.read(cx).shown_body(cx).contains("\"ok\": true"));
+        })
+        .expect("render wide/narrow");
+    }
+
+    api.update(cx, |api, cx| api.restore_shown_request(cx));
+    cx.run_until_parked();
+    api.read_with(cx, |api, _| {
+        assert_eq!(api.request().uri, "https://old.test/v1");
+        assert!(!api.can_restore_shown_request());
+    });
 }

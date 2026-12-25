@@ -181,6 +181,9 @@ async fn choosing_a_response_puts_its_request_back(cx: &mut TestAppContext) {
     let first = api.read_with(cx, |api, _| api.responses()[0].id.clone());
     api.update(cx, |api, cx| api.set_uri("http://second.test".into(), cx));
     cx.run_until_parked();
+    // Leave an unsaved debounced edit in the editor to ensure choose_response
+    // preserves it and restore_shown_request flushes it first.
+    api.update(cx, |api, cx| api.set_body("unsaved-draft".into(), cx));
 
     let replaced = Rc::new(RefCell::new(0));
     let seen = replaced.clone();
@@ -194,14 +197,30 @@ async fn choosing_a_response_puts_its_request_back(cx: &mut TestAppContext) {
     });
     api.update(cx, |api, cx| api.choose_response(&first, cx));
     api.read_with(cx, |api, _| {
-        assert_eq!(api.request().uri, "http://first.test");
+        assert_eq!(api.request().uri, "http://second.test");
+        assert_eq!(api.request().body, "unsaved-draft");
         assert_eq!(api.shown_response().map(|r| r.id.clone()), Some(first.clone()));
+        assert!(api.can_restore_shown_request());
+    });
+    assert_eq!(*replaced.borrow(), 0, "choosing history does not overwrite draft");
+
+    // Explicit restore flushes any pending edit, puts the historical request
+    // back into the editor, and only persists on the next edit (F7.10).
+    api.update(cx, |api, cx| api.restore_shown_request(cx));
+    api.read_with(cx, |api, _| {
+        assert_eq!(api.request().uri, "http://first.test");
+        assert_eq!(api.request().body, "");
+        assert!(!api.can_restore_shown_request());
     });
     assert_eq!(*replaced.borrow(), 1);
     let id = api.read_with(cx, |api, _| api.api().clone());
     // Not saved until it is changed (F7.10): not by sending it,
     cx.run_until_parked();
-    assert_eq!(stored(&storage, &collection, &id).uri, "http://second.test");
+    let flushed = stored(&storage, &collection, &id);
+    assert_eq!(
+        (flushed.uri.as_str(), flushed.body.as_str()),
+        ("http://second.test", "unsaved-draft")
+    );
     std::thread::sleep(Duration::from_millis(210));
     api.update(cx, |api, cx| api.send_or_cancel(Answers::default(), cx));
     cx.run_until_parked();
@@ -217,6 +236,7 @@ async fn choosing_a_response_puts_its_request_back(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let api = editor(&state, cx);
     api.update(cx, |api, cx| api.choose_response(&first, cx));
+    api.update(cx, |api, cx| api.restore_shown_request(cx));
     api.update(cx, |api, cx| api.set_method(HttpMethod::Put, cx));
     cx.run_until_parked();
     let saved = stored(&storage, &collection, &id);
@@ -227,7 +247,92 @@ async fn choosing_a_response_puts_its_request_back(cx: &mut TestAppContext) {
 
     api.update(cx, |api, cx| api.clear_history(cx));
     cx.run_until_parked();
-    assert!(api.read_with(cx, |api, _| api.shown_response().is_none()));
+    assert!(api.read_with(cx, |api, _| {
+        api.shown_response().is_none() && !api.can_restore_shown_request()
+    }));
+}
+
+/// Selecting a partial historical response loads its full body without
+/// overwriting the active draft in the editor.
+#[gpui_kit::test]
+async fn choosing_a_partial_response_loads_body_without_overwriting_draft(cx: &mut TestAppContext) {
+    let storage = MemoryStore::new().storage();
+    let collection = project(&storage).await;
+    let api_item = storage
+        .tree()
+        .create_api(collection.id.clone(), None, "a".into())
+        .await
+        .expect("create")
+        .item;
+    let old = storage
+        .history()
+        .add(
+            HttpResponse {
+                collection: collection.id.clone(),
+                api: api_item.id.clone(),
+                request: HttpRequest {
+                    uri: "http://old.test".into(),
+                    ..Default::default()
+                },
+                status: Some(200),
+                body: b"old-body".to_vec(),
+                ..Default::default()
+            },
+            10,
+        )
+        .await
+        .expect("add old");
+    let _new = storage
+        .history()
+        .add(
+            HttpResponse {
+                collection: collection.id.clone(),
+                api: api_item.id.clone(),
+                request: HttpRequest {
+                    uri: "http://new.test".into(),
+                    ..Default::default()
+                },
+                status: Some(200),
+                body: b"new-body".to_vec(),
+                ..Default::default()
+            },
+            10,
+        )
+        .await
+        .expect("add new");
+    storage
+        .tree()
+        .save_request(
+            collection.id.clone(),
+            api_item.id.clone(),
+            HttpRequest {
+                uri: "http://active-draft.test".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("save active");
+
+    let state = open(&storage, collection, cx);
+    state.update(cx, |state, cx| state.select(&api_item.id, cx));
+    cx.run_until_parked();
+    let api = editor(&state, cx);
+    api.update(cx, |api, cx| api.choose_response(&old.id, cx));
+    cx.run_until_parked();
+
+    api.read_with(cx, |api, _| {
+        let shown = api.shown_response().expect("shown");
+        assert_eq!(shown.id, old.id);
+        assert_eq!(shown.body, b"old-body");
+        assert_eq!(api.request().uri, "http://active-draft.test");
+        assert!(api.can_restore_shown_request());
+    });
+
+    api.update(cx, |api, cx| api.restore_shown_request(cx));
+    api.read_with(cx, |api, _| {
+        assert_eq!(api.request().uri, "http://old.test");
+        assert!(!api.can_restore_shown_request());
+    });
 }
 
 /// F2: an API asked for while the project loads is selected once it
@@ -561,7 +666,7 @@ async fn the_recent_list_opens_a_response_where_it_was(cx: &mut TestAppContext) 
         Some("a".into())
     );
 
-    // `b` is open; the oldest of `a` is picked.
+    // `b` is open; the oldest of `a` is picked without overwriting `a`'s active request.
     state.update(cx, |state, cx| state.open_response(&a, &kept[0].id, cx));
     cx.run_until_parked();
     let api = editor(&state, cx);
@@ -571,6 +676,12 @@ async fn the_recent_list_opens_a_response_where_it_was(cx: &mut TestAppContext) 
             api.shown_response().map(|shown| shown.id.clone()),
             Some(kept[0].id.clone())
         );
+        assert_eq!(api.request().uri, "");
+        assert!(api.can_restore_shown_request());
+    });
+    api.update(cx, |api, cx| api.restore_shown_request(cx));
+    api.read_with(cx, |api, _| {
         assert_eq!(api.request().uri, "http://a.test/1");
+        assert!(!api.can_restore_shown_request());
     });
 }

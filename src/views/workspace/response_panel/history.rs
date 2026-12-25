@@ -125,9 +125,10 @@ pub(super) fn build_history_menu(
     entries: &[HistoryRow],
     shown_id: Option<&str>,
     editable: bool,
+    can_restore: bool,
     menu: PopupMenu,
 ) -> PopupMenu {
-    // F7.10: picking one also puts its request back (#68).
+    // Selecting one only views its response; restoring the request is explicit.
     let menu = menu.label(t!("response.history_restores").to_string());
     let menu = entries.iter().fold(menu, |menu, row| {
         let (this, id) = (this.clone(), row.id.clone());
@@ -144,10 +145,21 @@ pub(super) fn build_history_menu(
                 }),
         )
     });
-    let (clear, compare, recent) = (this.clone(), this.clone(), this.clone());
+    let (restore, clear, compare, recent) = (this.clone(), this.clone(), this.clone(), this.clone());
     let example = this.clone();
     let comparable = entries.len() >= 2;
     menu.separator()
+        .when(can_restore, |menu| {
+            menu.item(
+                PopupMenuItem::new(t!("response.restore_request").to_string())
+                    .icon(gpui_kit::assets::IconName::Undo2)
+                    .on_click(move |_, _, cx| {
+                        let _ = restore.update(cx, |this, cx| {
+                            this.api.update(cx, |api, cx| api.restore_shown_request(cx));
+                        });
+                    }),
+            )
+        })
         // F3: the response shown, kept with the API.
         .when(editable && shown_id.is_some(), |menu| {
             menu.item(

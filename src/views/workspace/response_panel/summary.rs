@@ -34,19 +34,27 @@ impl super::ResponsePanel {
         let col_rems = self.column_slot.width_rems(window, cx);
         let compact_assertions = col_rems < 26.0;
         let tight_bar = col_rems < 21.5;
+        let compact_restore = col_rems < 28.0;
         let status = self.render_summary_status(response, compact_assertions, tight_bar, cx);
-        let actions = self.render_summary_actions(response, cx);
+        let actions = self.render_summary_actions(response, compact_restore, cx);
 
         h_flex()
             .gap_1()
             .when(tight_bar, |bar| bar.px_2())
             .when(!tight_bar, |bar| bar.px_3())
-            .h(px(44.))
+            .min_h(px(44.))
             .items_center()
             .overflow_hidden()
             .border_b_1()
             .border_color(crate::views::design::subtle_hairline(cx))
-            .child(div().flex_1().w(px(0.)).min_w_0().overflow_hidden().child(status))
+            .child(
+                div()
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(status),
+            )
             .child(actions)
             .into_any_element()
     }
@@ -210,10 +218,16 @@ impl super::ResponsePanel {
             .child(assertion_pill(passed, total, label, compact, color))
     }
 
-    fn render_summary_actions(&self, response: Option<&HttpResponse>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_summary_actions(
+        &self,
+        response: Option<&HttpResponse>,
+        compact_restore: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let api = self.api.read(cx);
         let sending = api.sending_since().is_some();
         let editable = api.editable();
+        let can_restore = !sending && api.can_restore_shown_request();
         let filterable = !sending
             && response.is_some_and(|response| !shows_events(response))
             && self.shown_json(cx)
@@ -227,6 +241,22 @@ impl super::ResponsePanel {
             .flex_none()
             .gap_0p5()
             .items_center()
+            .when(can_restore, |this| {
+                let button = Button::new("response-restore")
+                    .secondary()
+                    .xsmall()
+                    .compact()
+                    .icon(gpui_kit::assets::IconName::Undo2)
+                    .tooltip(t!("response.restore_request_tooltip").to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.api.update(cx, |api, cx| api.restore_shown_request(cx));
+                    }));
+                this.child(if compact_restore {
+                    button
+                } else {
+                    button.label(t!("response.restore_request").to_string())
+                })
+            })
             .when(searchable, |this| {
                 this.child(
                     Button::new("response-search")
@@ -270,7 +300,7 @@ impl super::ResponsePanel {
             )
             .child(self.render_code_copy_button(cx))
             .children(self.render_ai_button(sending, editable, cx))
-            .child(self.render_history_button(response, editable, cx))
+            .child(self.render_history_button(response, editable, can_restore, cx))
             .into_any_element()
     }
 
@@ -301,6 +331,7 @@ impl super::ResponsePanel {
         &self,
         response: Option<&HttpResponse>,
         editable: bool,
+        can_restore: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let api = self.api.read(cx);
@@ -314,7 +345,7 @@ impl super::ResponsePanel {
         let shown_id = response.map(|r| r.id.clone());
         let this = cx.entity().downgrade();
         let history_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-            build_history_menu(this.clone(), &entries, shown_id.as_deref(), editable, menu)
+            build_history_menu(this.clone(), &entries, shown_id.as_deref(), editable, can_restore, menu)
         };
         Button::new("response-history")
             .ghost()

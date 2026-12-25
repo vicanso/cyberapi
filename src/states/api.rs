@@ -133,7 +133,7 @@ pub enum ApiEvent {
     /// Nothing was sent: a GraphQL body's variables are not a JSON object
     /// once their templates ran. Why, for the view to say.
     GraphQlVariables(String),
-    /// The request was replaced from the history (F7.10): the editor's
+    /// The request was replaced from the history or a cURL paste: the editor's
     /// fields read it again.
     RequestReplaced,
     /// The code asked for (F7.8, #69), for the clipboard: what it is
@@ -2195,8 +2195,8 @@ impl ApiState {
         });
     }
 
-    /// F7.10: shows a response of the history and puts its request back in
-    /// the editor, saved with the next change.
+    /// F7.10: views a response of the history without overwriting the
+    /// active request in the editor.
     pub fn choose_response(&mut self, id: &str, cx: &mut Context<Self>) {
         // PERF-9: what is shown is held whole.
         if self.partial.contains(id) {
@@ -2208,17 +2208,34 @@ impl ApiState {
         self.pre_script_failure = None;
         self.hidden_logs_for = None;
         self.shown = Some(response.id.clone());
-        if self.request != response.request {
-            let restored = response.request.clone();
-            // An edit still waiting is kept first.
-            self.save_now(cx);
-            self.request = restored;
-            // F7.10: the restored request is saved by the next edit, and not
-            // before — leaving the API or sending it writes nothing.
-            self.saved = Some(self.request.clone());
-            cx.emit(ApiEvent::RequestReplaced);
-        }
         self.prewarm_shown_json(cx);
+        cx.notify();
+    }
+
+    /// Whether the currently shown historical response carries a request
+    /// different from the active request in the editor.
+    pub fn can_restore_shown_request(&self) -> bool {
+        self.shown_response().is_some_and(|shown| shown.request != self.request)
+    }
+
+    /// F7.10: explicitly puts the shown response's request back into the
+    /// editor, flushing any pending edit first and saving the restored request
+    /// only on the next edit.
+    pub fn restore_shown_request(&mut self, cx: &mut Context<Self>) {
+        let Some(restored) = self
+            .shown_response()
+            .filter(|shown| shown.request != self.request)
+            .map(|shown| shown.request.clone())
+        else {
+            return;
+        };
+        // An edit still waiting is kept first.
+        self.save_now(cx);
+        self.request = restored;
+        // F7.10: the restored request is saved by the next edit, and not
+        // before — leaving the API or sending it writes nothing.
+        self.saved = Some(self.request.clone());
+        cx.emit(ApiEvent::RequestReplaced);
         cx.notify();
     }
 
