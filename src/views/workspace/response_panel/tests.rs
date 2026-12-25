@@ -1,9 +1,11 @@
 use super::ResponsePanel;
 use super::body::{editor_text, effective_response_language};
+use super::summary::{SummaryLayout, status_badge_content};
 use crate::Extras;
 use crate::json_view_local::JsonView;
 use crate::states::{AppStore, WorkspaceState};
-use cyberapi_core::model::HttpRequest;
+use cyberapi_core::assertions::{Assertion, Op, Subject};
+use cyberapi_core::model::{HttpMethod, HttpRequest};
 use cyberapi_core::prefs::{AppPrefs, SendPrefs, Timeouts};
 use cyberapi_core::response::{HttpResponse, TREE_LIMIT, WRAP_LINE_LIMIT, unwrappable_line};
 use cyberapi_core::template::NoFiles;
@@ -11,6 +13,8 @@ use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
 use cyberapi_service::Sender;
 use cyberapi_store::{MemoryStore, NewCollection};
 use gpui_kit::component::Root;
+use gpui_kit::component::Size;
+use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px, size};
 use std::sync::Arc;
@@ -230,4 +234,143 @@ async fn response_panel_renders_restore_action_for_diverged_history_across_width
         assert_eq!(api.request().uri, "https://old.test/v1");
         assert!(!api.can_restore_shown_request());
     });
+}
+
+#[gpui_kit::test]
+async fn response_panel_renders_compact_summary_at_240px_and_18px_font(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let narrow = SummaryLayout::for_rems(240.0 / 18.0);
+    assert!(narrow.tight_bar);
+    assert!(narrow.ultra_tight);
+    assert!(narrow.compact_assertions);
+    assert!(narrow.compact_restore);
+    assert_eq!(narrow.action_size(), Size::XSmall);
+
+    let wide = SummaryLayout::for_rems(32.0);
+    assert!(!wide.tight_bar);
+    assert!(!wide.ultra_tight);
+    assert_eq!(wide.action_size(), Size::Small);
+
+    cx.update(|cx| {
+        let ok_200 = HttpResponse {
+            status: Some(200),
+            ..Default::default()
+        };
+        assert_eq!(status_badge_content(&ok_200, true, cx).0, "200");
+        assert_eq!(status_badge_content(&ok_200, true, cx).1.as_deref(), Some("200 OK"));
+        assert_eq!(status_badge_content(&ok_200, false, cx).0, "200 OK");
+        assert_eq!(status_badge_content(&ok_200, false, cx).1, None);
+
+        let grpc_ok = HttpResponse {
+            request: HttpRequest {
+                method: HttpMethod::Grpc,
+                ..Default::default()
+            },
+            headers: vec![("grpc-status".into(), "0".into())],
+            status: Some(200),
+            ..Default::default()
+        };
+        assert_eq!(status_badge_content(&grpc_ok, true, cx).0, "0");
+        assert_eq!(status_badge_content(&grpc_ok, true, cx).1.as_deref(), Some("0 OK"));
+    });
+
+    let store = MemoryStore::new();
+    let storage = store.storage();
+    cx.update(|cx| {
+        AppStore::init(
+            storage.clone(),
+            Arc::new(NoEngine),
+            AppPrefs::default(),
+            Extras::default(),
+            cx,
+        );
+    });
+    let collection = pollster::block_on(storage.collections().create(NewCollection {
+        name: "p".into(),
+        ..Default::default()
+    }))
+    .expect("create collection");
+    let inserted =
+        pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "users".into())).expect("create api");
+    let api_id = inserted.item.id;
+    let first = pollster::block_on(storage.history().add(
+        HttpResponse {
+            collection: collection.id.clone(),
+            api: api_id.clone(),
+            request: HttpRequest {
+                uri: "https://old.test/v1".into(),
+                ..Default::default()
+            },
+            status: Some(200),
+            body: br#"{"ok":true}"#.to_vec(),
+            ..Default::default()
+        },
+        10,
+    ))
+    .expect("add first");
+    pollster::block_on(storage.tree().save_request(
+        collection.id.clone(),
+        api_id.clone(),
+        HttpRequest {
+            uri: "https://draft.test/v2".into(),
+            assertions: vec![Assertion {
+                subject: Subject::Status,
+                op: Op::Equals,
+                expected: "200".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ))
+    .expect("save active draft");
+
+    let sender = Sender {
+        storage,
+        engine: Arc::new(NoEngine),
+        files: Arc::new(NoFiles("no files in tests")),
+        env: Arc::new(cyberapi_core::template::NoEnv("no environment in tests")),
+        op: Arc::new(cyberapi_core::template::NoOp("no 1Password in tests")),
+        user_agent: "CyberAPI/test".into(),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs::default(),
+        inherited: Default::default(),
+        environment: None,
+        tokens: Default::default(),
+        secrets: Default::default(),
+        runtime: Vec::new(),
+        cookie_scope: Default::default(),
+        scripts: Default::default(),
+    };
+    let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.select(&api_id, cx));
+    cx.run_until_parked();
+    let api = workspace.read_with(cx, |ws, _| ws.api().expect("selected api").clone());
+    api.update(cx, |api, cx| api.choose_response(&first.id, cx));
+    cx.run_until_parked();
+
+    let mut built: Option<Entity<ResponsePanel>> = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(720.), px(600.)), |window, cx| {
+            window.set_rem_size(px(18.));
+            let columns = cx.new(|_| ResizableState::default());
+            let panel = cx.new(|cx| {
+                let mut panel = ResponsePanel::new(workspace.clone(), api.clone(), window, cx);
+                panel.set_column_slot(super::super::column_slot::ColumnSlot::workspace(columns, 1), cx);
+                panel
+            });
+            built = Some(panel.clone());
+            Root::new(panel, window, cx)
+        })
+        .into();
+    let panel = built.expect("panel");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.set_rem_size(px(18.));
+        let col_rems = panel.read(cx).column_slot.width_rems(window, cx);
+        assert!(col_rems < 16.0, "expected ultra-tight ~13.33 rem, got {col_rems}");
+        window.render_frame(cx);
+        assert!(panel.read(cx).shown_body(cx).contains("\"ok\": true"));
+    })
+    .expect("render 240px column at 18px rem");
 }
