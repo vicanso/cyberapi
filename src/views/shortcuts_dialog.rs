@@ -5,8 +5,9 @@
 use super::dashboard::{FocusSearch, KEY_CONTEXT as DASHBOARD};
 use super::workspace::{
     CloseTab, FindApi, FocusUrl, KEY_CONTEXT as WORKSPACE, NewApi, NewFolder, NextTab, OpenPalette, PasteCurl, Pin1,
-    Pin9, PreviousTab, ROOT_CONTEXT, Send as SendAction, TREE_CONTEXT as TREE, ToggleComment, TreeClose, TreeDuplicate,
-    TreeNext, TreeOpen, TreePrevious, TreeRemove, TreeRename, TreeToggle,
+    Pin9, PreviousTab, ROOT_CONTEXT, Send as SendAction, TREE_CONTEXT as TREE, ToggleComment, ToggleSidebar,
+    ToggleSplitDirection, TreeClose, TreeDuplicate, TreeNext, TreeOpen, TreePrevious, TreeRemove, TreeRename,
+    TreeToggle,
 };
 use crate::this_build;
 use crate::views::open_side_drawer;
@@ -63,7 +64,15 @@ fn shortcuts(cx: &mut App) -> impl IntoElement {
     let browser_keys = this_build::takes_browser_keys();
     if browser_keys {
         workspace.push((t!("shortcuts.focus_url").to_string(), keys(&FocusUrl, WORKSPACE, cx)));
+        workspace.push((
+            t!("shortcuts.toggle_sidebar").to_string(),
+            keys(&ToggleSidebar, WORKSPACE, cx),
+        ));
     }
+    workspace.push((
+        t!("shortcuts.toggle_split").to_string(),
+        keys(&ToggleSplitDirection, WORKSPACE, cx),
+    ));
     // F1: a browser keeps these for its own tabs.
     if browser_keys {
         workspace.push((t!("shortcuts.close_tab").to_string(), keys(&CloseTab, WORKSPACE, cx)));
@@ -155,6 +164,8 @@ mod tests {
                 "the nested binding is shown"
             );
             assert!(!keys(&FindApi, WORKSPACE, cx).is_empty());
+            assert!(!keys(&ToggleSidebar, WORKSPACE, cx).is_empty());
+            assert!(!keys(&ToggleSplitDirection, WORKSPACE, cx).is_empty());
         });
     }
 }

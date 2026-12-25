@@ -166,6 +166,10 @@ start_title = "Start with an API"
 start_hint = "Create one, import a collection or paste a cURL command; its request and responses show here."
 copy_config = "Copy config"
 config_copied = "The API's config is on the clipboard; Import reads it back."
+hide_sidebar = "Hide sidebar"
+show_sidebar = "Show sidebar"
+vertical_split = "Vertical split (top / bottom)"
+horizontal_split = "Horizontal split (left / right)"
 
 [editor]
 scripts = "Scripts"
@@ -1021,6 +1025,8 @@ find_api = "Search the APIs (Enter opens the first found)"
 focus_url = "Go to the address"
 close_tab = "Close the open tab"
 switch_tab = "Next / previous tab"
+toggle_sidebar = "Show / hide sidebar"
+toggle_split = "Toggle split direction"
 
 [sync]
 upload = "Upload to the server…"
@@ -1549,6 +1555,8 @@ command = "Command"
 project = "Project"
 keys = "↑ ↓ to move, Enter to pick, Esc to close"
 reading = "Reading the other projects…"
+toggle_sidebar = "Toggle sidebar"
+toggle_split = "Toggle split direction"
 
 [docs]
 description = "Description"

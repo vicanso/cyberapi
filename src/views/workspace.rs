@@ -21,6 +21,7 @@ mod find_replace_dialog;
 mod import_dialog;
 mod import_dir_preview;
 mod import_report_dialog;
+mod layout;
 mod load_charts;
 mod load_dialog;
 mod merge_conflict_dialog;
@@ -68,7 +69,6 @@ use crate::states::{ApiState, AppStore, ServerCopy, WorkspaceEvent, WorkspaceSta
 use crate::views::name_dialog::open_name_dialog;
 use cyberapi_core::import::{ImportBundle, ImportItem};
 use cyberapi_core::model::{Collection, HttpMethod};
-use cyberapi_core::prefs::ColumnWidths;
 use cyberapi_core::send::unsent_body;
 use cyberapi_core::tree::ItemKind;
 use cyberapi_core::{CollectionId, ItemId};
@@ -79,12 +79,13 @@ use gpui_kit::component::empty::{
 use gpui_kit::component::input::Search;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable, Hsla, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable, Hsla,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription,
+    WeakEntity, Window, div, px,
 };
 
 /// F6: how long a delete can be undone from its notice.
@@ -111,7 +112,17 @@ pub(crate) use tree_panel::{
 
 gpui_kit::actions!(
     workspace,
-    [NewApi, NewFolder, Send, PasteCurl, FindApi, FocusUrl, ToggleComment]
+    [
+        NewApi,
+        NewFolder,
+        Send,
+        PasteCurl,
+        FindApi,
+        FocusUrl,
+        ToggleComment,
+        ToggleSidebar,
+        ToggleSplitDirection
+    ]
 );
 
 // F1: the open tabs from the keyboard.
@@ -166,6 +177,7 @@ pub fn bind_keys(cx: &mut App) {
         // F1: as a browser's. On a Mac the menu's Close Window takes Cmd-W
         // first, and the workspace answers its action instead.
         super::secondary_binding(cx, "secondary-w", CloseTab, Some(KEY_CONTEXT)),
+        super::secondary_binding(cx, "secondary-\\", ToggleSplitDirection, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
         super::secondary_binding(cx, "secondary-1", Pin1, Some(KEY_CONTEXT)),
@@ -178,6 +190,14 @@ pub fn bind_keys(cx: &mut App) {
         super::secondary_binding(cx, "secondary-8", Pin8, Some(KEY_CONTEXT)),
         super::secondary_binding(cx, "secondary-9", Pin9, Some(KEY_CONTEXT)),
     ]);
+    if crate::this_build::takes_browser_keys() {
+        cx.bind_keys([super::secondary_binding(
+            cx,
+            "secondary-b",
+            ToggleSidebar,
+            Some(KEY_CONTEXT),
+        )]);
+    }
     tree_panel::bind_keys(cx);
 }
 
@@ -222,6 +242,7 @@ pub fn bind_mac_page_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", PasteCurl, Some(KEY_CONTEXT)),
         KeyBinding::new("cmd-f", Search, INPUT),
         KeyBinding::new("cmd-f", FindApi, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-\\", ToggleSplitDirection, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -580,8 +601,14 @@ pub struct WorkspaceView {
     selected: Option<Selected>,
     /// The tree, and everything to its right.
     columns: Entity<ResizableState>,
-    /// The request and the response, under the open-API bar.
+    /// The request and the response, under the open-API bar (horizontal split).
     editor_columns: Entity<ResizableState>,
+    /// The request and the response, stacked top / bottom (vertical split).
+    v_editor_columns: Entity<ResizableState>,
+    /// Last applied `ColumnWidths.tree_collapsed`.
+    last_tree_collapsed: bool,
+    /// Last applied `ColumnWidths.vertical_split`.
+    last_vertical_split: bool,
     focus: FocusHandle,
     /// The window title last set.
     title: String,
@@ -863,6 +890,8 @@ impl WorkspaceView {
         focus.focus(window, cx);
         let columns = cx.new(|_| ResizableState::default());
         let editor_columns = cx.new(|_| ResizableState::default());
+        let v_editor_columns = cx.new(|_| ResizableState::default());
+        let initial_columns = AppStore::global(cx).state().read(cx).prefs().columns;
         let mut view = Self {
             id,
             state,
@@ -873,6 +902,9 @@ impl WorkspaceView {
             selected: None,
             columns,
             editor_columns,
+            v_editor_columns,
+            last_tree_collapsed: initial_columns.tree_collapsed,
+            last_vertical_split: initial_columns.vertical_split,
             focus,
             title: String::new(),
             url_was_ready: false,
@@ -992,13 +1024,6 @@ impl WorkspaceView {
                     self.focus.focus(window, cx);
                 }
                 let response = cx.new(|cx| ResponsePanel::new(state.clone(), api.clone(), window, cx));
-                let editor_columns = self.editor_columns.clone();
-                editor.update(cx, |editor, cx| {
-                    editor.set_column_slot(column_slot::ColumnSlot::workspace(editor_columns.clone(), 0), cx);
-                });
-                response.update(cx, |response, cx| {
-                    response.set_column_slot(column_slot::ColumnSlot::workspace(editor_columns, 1), cx);
-                });
                 let editor_events = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
                     RequestEditorEvent::EditorShare(share) => this.set_editor_share(*share, window, cx),
                 });
@@ -1010,71 +1035,17 @@ impl WorkspaceView {
                     response_focus: cx.focus_handle(),
                     _editor_events: editor_events,
                 });
+                let columns = AppStore::global(cx).state().read(cx).prefs().columns;
+                self.sync_selected_column_slots(columns, cx);
             }
             Some(_) => {}
             None => self.selected = None,
         }
     }
 
-    /// F14.5: the tree's width, in pixels. Its edge does not change how the
-    /// request and the response share what is left.
-    fn columns_resized(&mut self, columns: &Entity<ResizableState>, window: &mut Window, cx: &mut Context<Self>) {
-        let sizes = columns.read(cx).sizes().clone();
-        let [tree, rest] = sizes[..] else {
-            return;
-        };
-        let tree = f32::from(tree);
-        let rest = f32::from(rest);
-        let app = AppStore::global(cx).state().clone();
-        let kept = app.read(cx).prefs().columns;
-        if (tree - kept.tree).abs() <= 0.5 {
-            return;
-        }
-        app.update(cx, |app, cx| app.set_columns(ColumnWidths { tree, ..kept }, cx));
-        if rest > 0. {
-            let editor = rest * kept.editor_ratio.clamp(0.2, 0.8);
-            self.editor_columns.update(cx, |columns, cx| {
-                columns.resize_panel(0, px(editor), window, cx);
-            });
-        }
-    }
-
-    /// The request's share of what the tree leaves (F14.5).
-    fn editor_resized(&mut self, columns: &Entity<ResizableState>, _: &mut Window, cx: &mut Context<Self>) {
-        let sizes = columns.read(cx).sizes().clone();
-        let [editor, response] = sizes[..] else {
-            return;
-        };
-        let rest = f32::from(editor) + f32::from(response);
-        if rest <= 0. {
-            return;
-        }
-        let editor_ratio = (f32::from(editor) / rest).clamp(0.2, 0.8);
-        let app = AppStore::global(cx).state().clone();
-        let kept = app.read(cx).prefs().columns;
-        if (editor_ratio - kept.editor_ratio).abs() < 0.000_1 {
-            return;
-        }
-        app.update(cx, |app, cx| {
-            app.set_columns(ColumnWidths { editor_ratio, ..kept }, cx);
-        });
-    }
-
-    /// F4.14: the editor column at `share` of what the tree leaves, kept
-    /// as a drag would keep it.
-    fn set_editor_share(&mut self, share: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let sizes = self.editor_columns.read(cx).sizes().clone();
-        let [editor, response] = sizes[..] else {
-            return;
-        };
-        let width = (f32::from(editor) + f32::from(response)) * share;
-        let columns = self.editor_columns.clone();
-        columns.update(cx, |columns, cx| columns.resize_panel(0, px(width), window, cx));
-        self.editor_resized(&columns, window, cx);
-    }
-
     /// ⌘/Ctrl-F: the tree's search, its text selected to type over.
     fn find_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        layout::set_tree_collapsed(false, window, cx);
         self.tree.update(cx, |tree, cx| tree.focus_search(window, cx));
     }
 
@@ -1122,7 +1093,7 @@ impl WorkspaceView {
     }
 
     /// F7: where the opened tab went, and the way back.
-    fn render_apart(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_apart(&self, show_expand: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = self.apart_opened(cx).unwrap_or_default();
         let (show_id, back_id) = (id.clone(), id);
         let state = self.state.clone();
@@ -1157,18 +1128,17 @@ impl WorkspaceView {
                             .small()
                             .label(t!("apart.back").to_string())
                             .on_click(move |_, _, cx| crate::this_build::close_apart(&back_id, cx)),
-                    ),
+                    )
+                    .when(show_expand, |row| row.child(layout::expand_sidebar_button())),
             )
+            .into_any_element()
     }
 
-    fn render_nothing_selected(&self, window: &Window, cx: &App) -> impl IntoElement {
-        // F3.12's shortcuts, as this platform writes them, for a reader who
-        // may change the tree.
+    pub(super) fn render_nothing_selected(&self, tree_collapsed: bool, window: &Window, cx: &App) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let shortcuts: Vec<_> = [
             (&NewApi as &dyn gpui_kit::Action, t!("workspace.new_api"), true),
             (&NewFolder, t!("workspace.new_folder"), true),
-            // Paste reaches every page.
             (&PasteCurl, t!("import.paste_curl"), false),
         ]
         .into_iter()
@@ -1188,7 +1158,6 @@ impl WorkspaceView {
             )
         })
         .collect();
-        // An empty project has nothing to select yet: what to start with.
         let state = self.state.read(cx);
         let (title, hint) = if state.tree().is_empty() && state.editable() {
             (t!("workspace.start_title"), t!("workspace.start_hint"))
@@ -1213,11 +1182,22 @@ impl WorkspaceView {
                                 .title(EmptyTitle::new().child(title.to_string()))
                                 .description(EmptyDescription::new().child(hint.to_string())),
                         )
-                        .when(!shortcuts.is_empty(), |empty| {
-                            empty.content(EmptyContent::new().child(v_flex().gap_2().children(shortcuts)))
+                        .when(tree_collapsed || !shortcuts.is_empty(), |empty| {
+                            empty.content(
+                                EmptyContent::new().child(
+                                    v_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .when(tree_collapsed, |col| col.child(layout::expand_sidebar_button()))
+                                        .when(!shortcuts.is_empty(), |col| {
+                                            col.child(v_flex().gap_2().children(shortcuts))
+                                        }),
+                                ),
+                            )
                         }),
                 ),
             )
+            .into_any_element()
     }
 }
 
@@ -1229,79 +1209,20 @@ impl Focusable for WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A closed dialog leaves nothing focused; the workspace takes it
-        // back, so its keys (F3.12) keep working.
-        if window.focused(cx).is_none() {
-            self.focus.focus(window, cx);
-        }
         // Copy both out while the read guard lives: `prefs()` borrows it.
         let (columns, show_tabs) = {
             let prefs = AppStore::global(cx).state().read(cx).prefs();
             (prefs.columns, prefs.text.show_tabs)
         };
+        self.sync_layout_state(columns, window, cx);
+        // A closed dialog (or collapsed sidebar) leaves nothing focused; the
+        // workspace takes it back, so its keys (F3.12) keep working.
+        if window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
         let state = self.state.downgrade();
         let folder_state = state.clone();
         let paste_state = state.clone();
-        // The editor's first width: its share of what the tree leaves.
-        let rest = (f32::from(window.viewport_size().width) - columns.tree).max(400.);
-        let editor_width = rest * columns.editor_ratio.clamp(0.2, 0.8);
-        let group = h_resizable("workspace-columns").with_state(&self.columns).child(
-            resizable_panel()
-                .size(px(columns.tree))
-                .size_range(px(180.)..px(640.))
-                .child(self.tree.clone()),
-        );
-        let group = match &self.selected {
-            // The open APIs span the request and the response, so their
-            // bottom edge is one line. Inside the editor column it stopped
-            // at the split, and the response's own line started lower.
-            Some(selected) => {
-                let split = h_resizable("workspace-editor")
-                    .with_state(&self.editor_columns)
-                    .child(
-                        resizable_panel()
-                            .size(px(editor_width))
-                            .size_range(px(280.)..px(4000.))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .track_focus(&selected.editor_focus)
-                                    .child(selected.editor.clone()),
-                            ),
-                    )
-                    .child(
-                        resizable_panel().size_range(px(240.)..px(4000.)).child(
-                            div()
-                                .size_full()
-                                .track_focus(&selected.response_focus)
-                                .child(selected.response.clone()),
-                        ),
-                    )
-                    .on_resize(cx.listener(|this, columns: &Entity<ResizableState>, window, cx| {
-                        this.editor_resized(columns, window, cx)
-                    }));
-                group.child(
-                    resizable_panel().child(
-                        v_flex()
-                            .size_full()
-                            .bg(cx.theme().background)
-                            .when(show_tabs, |column| column.child(self.tabs.clone()))
-                            .child(div().w_full().flex_1().min_h_0().child(split)),
-                    ),
-                )
-            }
-            // F7: the open tab is in a window of its own.
-            None if self.apart_opened(cx).is_some() => group.child(
-                resizable_panel().child(
-                    v_flex()
-                        .size_full()
-                        .bg(cx.theme().background)
-                        .when(show_tabs, |column| column.child(self.tabs.clone()))
-                        .child(self.render_apart(cx)),
-                ),
-            ),
-            None => group.child(resizable_panel().child(self.render_nothing_selected(window, cx))),
-        };
         let editor = self.selected.as_ref().map(|selected| selected.editor.downgrade());
         let url_editor = editor.clone();
         h_flex()
@@ -1338,16 +1259,16 @@ impl Render for WorkspaceView {
             )
             .on_action(cx.listener(|this, _: &FindApi, window, cx| this.find_api(window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find_api(window, cx)))
+            .on_action(cx.listener(|_, _: &ToggleSidebar, window, cx| layout::toggle_sidebar(window, cx)))
+            .on_action(
+                cx.listener(|_, _: &ToggleSplitDirection, window, cx| layout::toggle_split_direction(window, cx)),
+            )
             .on_action(move |_: &FocusUrl, window, cx| {
                 if let Some(editor) = &url_editor {
                     let _ = editor.update(cx, |editor, cx| editor.focus_uri_now(window, cx));
                 }
             })
-            .child(
-                group.on_resize(cx.listener(|this, columns: &Entity<ResizableState>, window, cx| {
-                    this.columns_resized(columns, window, cx)
-                })),
-            )
+            .child(self.render_workspace_columns(columns, show_tabs, window, cx))
     }
 }
 
@@ -2285,5 +2206,122 @@ mod tests {
                 .shown_body(cx)
         });
         assert_eq!(uncommented, "{\n  \"a\": 1,\n  \"b\": 2\n}");
+    }
+
+    #[gpui_kit::test]
+    async fn collapsible_sidebar_and_vertical_split_preserve_focus_at_720px(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let collection = pollster::block_on(store.storage().collections().create(NewCollection {
+            name: "p".into(),
+            ..Default::default()
+        }))
+        .expect("create");
+        let sign_out: SignOut = Arc::new(|| Box::pin(async {}));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            AppStore::init(
+                store.storage(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                Extras {
+                    sign_out: Some(sign_out),
+                    ..Extras::default()
+                },
+                cx,
+            );
+        });
+        let mut view = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(720.), px(600.)), |window, cx| {
+                let state = cx.new(|cx| {
+                    let sender = AppStore::global(cx).sender(cx);
+                    WorkspaceState::new(sender, collection, cx)
+                });
+                let workspace = cx.new(|cx| WorkspaceView::with_state(state, window, cx));
+                view = Some(workspace.clone());
+                Root::new(workspace, window, cx)
+            })
+            .into();
+        let view = view.expect("built");
+        cx.run_until_parked();
+
+        // Empty-selection view: collapsing the sidebar hides TreePanel and
+        // surfaces the recovery button so users are never stranded.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("tree-new").is_some());
+            assert!(window.try_find("workspace-expand-sidebar").is_none());
+            window.press("secondary-b", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("tree-new").is_none());
+            assert!(window.try_find("workspace-expand-sidebar").is_some());
+            window.press("secondary-b", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("tree-new").is_some());
+        })
+        .expect("empty selection sidebar toggle");
+
+        // Create an API and check horizontal -> vertical split and sidebar toggle.
+        let state = cx.read(|cx| view.read(cx).state.clone());
+        state.update(cx, |state, cx| state.create_api(None, "ping".into(), cx));
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("workspace-toggle-sidebar").is_some());
+            assert!(window.try_find("workspace-toggle-split").is_some());
+            let req = window.find("request-method").bounds();
+            let resp = window.find("response-history").bounds();
+            assert!(
+                req.right() <= resp.left() + px(4.),
+                "horizontal split places request left of response ({req:?} vs {resp:?})"
+            );
+
+            // Switch to vertical split (`secondary-\`) and verify v_resizable
+            // stacks RequestEditor above ResponsePanel and preserves focus tracking.
+            window.press("secondary-\\", cx);
+            window.render_frame(cx);
+            assert!(AppStore::global(cx).state().read(cx).prefs().columns.vertical_split);
+            let req = window.find("request-method").bounds();
+            let resp = window.find("response-history").bounds();
+            assert!(
+                req.bottom() <= resp.top() + px(4.),
+                "vertical split places request above response ({req:?} vs {resp:?})"
+            );
+
+            let selected = view.read(cx).selected.as_ref().expect("selected");
+            let editor = selected.editor.clone();
+            let editor_focus = selected.editor_focus.clone();
+            editor.update(cx, |editor, cx| editor.focus_uri_now(window, cx));
+            window.render_frame(cx);
+            assert!(
+                editor_focus.contains_focused(window, cx),
+                "v_resizable keeps editor focus tracking intact"
+            );
+
+            // Resize vertical split via preset share and verify persistence.
+            view.update(cx, |view, cx| view.set_editor_share(0.3, window, cx));
+            window.render_frame(cx);
+            let ratio = AppStore::global(cx).state().read(cx).prefs().columns.editor_ratio;
+            assert!((ratio - 0.3).abs() < 0.05, "expected ~0.3 vertical ratio, got {ratio}");
+
+            // Collapse sidebar with editor open: Request + Response span full width,
+            // and clicking the header split toggle returns to horizontal split.
+            window.click("workspace-toggle-sidebar", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("tree-new").is_none());
+            assert!(AppStore::global(cx).state().read(cx).prefs().columns.tree_collapsed);
+            window.click("workspace-toggle-split", cx);
+            window.render_frame(cx);
+            assert!(!AppStore::global(cx).state().read(cx).prefs().columns.vertical_split);
+            let req = window.find("request-method").bounds();
+            let resp = window.find("response-history").bounds();
+            assert!(
+                req.right() <= resp.left() + px(4.),
+                "toggling back places request left of response ({req:?} vs {resp:?})"
+            );
+        })
+        .expect("workspace split and collapse assertions");
     }
 }

@@ -68,6 +68,8 @@ enum Command {
     Recent,
     GlobalHistory,
     Variables,
+    ToggleSidebar,
+    ToggleSplitDirection,
     Projects,
     Settings,
     Cookies,
@@ -93,6 +95,8 @@ impl Command {
             Self::Recent => t!("recent.open"),
             Self::GlobalHistory => t!("global_history.open"),
             Self::Variables => t!("palette.variables"),
+            Self::ToggleSidebar => t!("palette.toggle_sidebar"),
+            Self::ToggleSplitDirection => t!("palette.toggle_split"),
             Self::Projects => t!("palette.projects"),
             Self::Settings => t!("palette.settings"),
             Self::Cookies => t!("palette.cookies"),
@@ -118,6 +122,8 @@ impl Command {
             Self::Recent => Icons::Clock,
             Self::GlobalHistory => Icons::Clock,
             Self::Variables => Icons::Globe,
+            Self::ToggleSidebar => Icons::PanelLeft,
+            Self::ToggleSplitDirection => Icons::Columns2,
             Self::Projects => Icons::FolderOpen,
             Self::Settings => Icons::Settings,
             Self::Cookies => Icons::Cookie,
@@ -240,7 +246,13 @@ impl PaletteView {
             if workspace.read(cx).keeps_monitors(cx) {
                 commands.extend([Command::Monitors, Command::NotificationChannels]);
             }
-            commands.extend([Command::Recent, Command::Variables, Command::Projects]);
+            commands.extend([
+                Command::Recent,
+                Command::Variables,
+                Command::ToggleSidebar,
+                Command::ToggleSplitDirection,
+                Command::Projects,
+            ]);
         }
         commands.extend([
             Command::GlobalHistory,
@@ -403,6 +415,8 @@ impl PaletteView {
                 (Command::Variables, _, Some(state)) => {
                     open_variables_dialog(&state, VariableCategory::Environment, window, cx)
                 }
+                (Command::ToggleSidebar, _, Some(_)) => super::layout::toggle_sidebar(window, cx),
+                (Command::ToggleSplitDirection, _, Some(_)) => super::layout::toggle_split_direction(window, cx),
                 (Command::Projects, ..) => app.update(cx, |app, cx| app.go_home(cx)),
                 (Command::Settings, ..) => open_settings(window, cx),
                 (Command::Cookies, _, workspace) => open_cookies_dialog(workspace, window, cx),

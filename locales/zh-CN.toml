@@ -166,6 +166,10 @@ start_title = "从一个接口开始"
 start_hint = "新建接口、导入集合或粘贴 cURL 命令，请求和响应会显示在这里。"
 copy_config = "复制配置"
 config_copied = "接口配置已复制到剪贴板，可以通过“导入”粘贴回来。"
+hide_sidebar = "隐藏侧边栏"
+show_sidebar = "显示侧边栏"
+vertical_split = "上下分栏"
+horizontal_split = "左右分栏"
 
 [editor]
 scripts = "脚本"
@@ -1021,6 +1025,8 @@ find_api = "搜索接口（回车打开第一个结果）"
 focus_url = "跳到地址栏"
 close_tab = "关闭当前标签页"
 switch_tab = "下一个 / 上一个标签页"
+toggle_sidebar = "显示 / 隐藏侧边栏"
+toggle_split = "切换分栏方向"
 
 [sync]
 upload = "上传到服务器…"
@@ -1549,6 +1555,8 @@ command = "命令"
 project = "项目"
 keys = "↑ ↓ 移动，回车选中，Esc 关闭"
 reading = "正在读取其他项目…"
+toggle_sidebar = "切换侧边栏"
+toggle_split = "切换分栏方向"
 
 [docs]
 description = "说明"

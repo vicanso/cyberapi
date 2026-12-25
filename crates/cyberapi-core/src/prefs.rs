@@ -359,12 +359,18 @@ pub enum HttpVersion {
 }
 
 /// The workspace's columns (F14.5): the tree in pixels, then the request
-/// editor's share of what is left; the response takes the rest.
+/// editor's share of what is left; the response takes the rest. Also tracks
+/// whether the tree sidebar is collapsed and whether the editor/response
+/// split is vertical (top / bottom).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ColumnWidths {
     pub tree: f32,
     pub editor_ratio: f32,
+    #[serde(default)]
+    pub tree_collapsed: bool,
+    #[serde(default)]
+    pub vertical_split: bool,
 }
 
 impl Default for ColumnWidths {
@@ -372,6 +378,8 @@ impl Default for ColumnWidths {
         Self {
             tree: 240.,
             editor_ratio: 0.5,
+            tree_collapsed: false,
+            vertical_split: false,
         }
     }
 }
@@ -382,7 +390,7 @@ impl Default for ColumnWidths {
 pub struct WindowPrefs {
     pub maximized: bool,
     /// The size when not maximized; `0` lets the app choose. Never below
-    /// 900 × 600 (F14.2).
+    /// 720 × 600 (F14.2).
     pub width: u32,
     pub height: u32,
 }
@@ -392,7 +400,7 @@ impl WindowPrefs {
     pub const DEFAULT_WIDTH: u32 = 1280;
     pub const DEFAULT_HEIGHT: u32 = 800;
     /// The smallest the window is made (F14.2).
-    pub const MIN_WIDTH: u32 = 900;
+    pub const MIN_WIDTH: u32 = 720;
     pub const MIN_HEIGHT: u32 = 600;
 }
 
@@ -1051,9 +1059,13 @@ mod tests {
             .expect("a windowed sample");
         assert_eq!(sampled.monitors.get("a"), Some(&next), "a window is not zoomed");
         assert_eq!(
-            remember_monitor(&monitors, "a", "a", frame(40, 24, 800, 700), false),
+            remember_monitor(&monitors, "a", "a", frame(40, 24, 700, 700), false),
             None,
             "below the minimum is not a size"
+        );
+        assert!(
+            remember_monitor(&monitors, "a", "a", frame(40, 24, 720, 600), false).is_some(),
+            "720 x 600 meets the minimum window size"
         );
         assert_eq!(remember_monitor(&monitors, "a", "", next, false), None);
         assert_eq!(placement_for(&monitors, "missing"), None);
@@ -1147,7 +1159,7 @@ mod tests {
 
         let larger = frame(0, 0, 2400, 1400);
         assert_eq!(larger.fitted(area), area, "shrunk to the visible part");
-        let tiny = frame(100, 100, 800, 500);
+        let tiny = frame(100, 100, 640, 500);
         assert_eq!(
             placed.fitted(tiny),
             frame(100, 100, WindowPrefs::MIN_WIDTH, WindowPrefs::MIN_HEIGHT),
@@ -1300,5 +1312,27 @@ mod tests {
         let roundtrip: AppPrefs = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(roundtrip.motion, MotionPreference::Reduce);
         assert!(!roundtrip.translucent_materials);
+    }
+
+    #[test]
+    fn column_widths_layout_flags_default_false_and_round_trip() {
+        assert_eq!(WindowPrefs::MIN_WIDTH, 720);
+        let legacy: ColumnWidths = serde_json::from_str(r#"{"tree":260,"editorRatio":0.6}"#).expect("legacy");
+        assert_eq!(legacy.tree, 260.);
+        assert_eq!(legacy.editor_ratio, 0.6);
+        assert!(!legacy.tree_collapsed);
+        assert!(!legacy.vertical_split);
+
+        let custom = ColumnWidths {
+            tree: 280.,
+            editor_ratio: 0.45,
+            tree_collapsed: true,
+            vertical_split: true,
+        };
+        let json = serde_json::to_string(&custom).expect("serialize");
+        assert!(json.contains(r#""treeCollapsed":true"#), "{json}");
+        assert!(json.contains(r#""verticalSplit":true"#), "{json}");
+        let back: ColumnWidths = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, custom);
     }
 }
