@@ -520,7 +520,7 @@ async fn page(bridge: Bridge, request: Request, www: Option<Arc<PathBuf>>) -> Re
             Redirect::temporary(&format!("{base}/{query}")).into_response()
         }
         Mounted::File(below) => match www {
-            None => static_files::serve(request.headers(), below),
+            None => static_files::serve_with_query(request.headers(), below, request.uri().query()),
             Some(dir) => from_dir(&dir, request, below).await,
         },
     }
@@ -985,7 +985,9 @@ mod tests {
                     move || async move { ndjson(Body::from(line.clone())) }
                 }),
             )
-            .fallback(|request: Request| async move { static_files::serve(request.headers(), request.uri().path()) })
+            .fallback(|request: Request| async move {
+                static_files::serve_with_query(request.headers(), request.uri().path(), request.uri().query())
+            })
             .layer(compression_layer());
 
         // When both gzip and zstd are accepted, zstd is preferred for API and static responses.
@@ -1082,5 +1084,48 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = response.into_body().collect().await.expect("body").to_bytes();
         assert_eq!(&bytes[..], json);
+    }
+
+    #[tokio::test]
+    async fn static_route_forwards_version_query_for_immutable_caching() {
+        let hash = static_files::embedded_asset_map()
+            .get("fonts/IBMPlexSans.ttf")
+            .expect("font hash")
+            .clone();
+        let router = Router::new()
+            .fallback(|request: Request| async move {
+                static_files::serve_with_query(request.headers(), request.uri().path(), request.uri().query())
+            })
+            .layer(compression_layer());
+
+        let matched = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/fonts/IBMPlexSans.ttf?v={hash}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(matched.status(), StatusCode::OK);
+        assert_eq!(
+            matched.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+
+        let unversioned_index = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/?v={hash}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(unversioned_index.status(), StatusCode::OK);
+        assert_eq!(unversioned_index.headers()[header::CACHE_CONTROL], "no-cache");
     }
 }

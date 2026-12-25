@@ -11,12 +11,14 @@
     color-scheme: light dark;
     --bg: #ffffff; --surface: #fafafa; --fg: #0a0a0a; --muted: #71717a; --line: #e4e4e7;
     --field: #ffffff; --accent: #18181b; --accent-fg: #fafafa; --bad: #dc2626;
+    --track: #f4f4f5;
     --card-shadow: 0 1px 3px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .04);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0a0a0a; --surface: #141416; --fg: #fafafa; --muted: #a1a1aa; --line: #27272a;
       --field: #18181b; --accent: #fafafa; --accent-fg: #18181b; --bad: #f87171;
+      --track: #27272a;
       --card-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 8px 28px rgba(0, 0, 0, .42);
     }
   }
@@ -29,19 +31,61 @@
   canvas { display: block; }
   [hidden] { display: none !important; }
   .center { display: flex; height: 100%; align-items: center; justify-content: center; padding: 0 16px; box-sizing: border-box; }
-  #loading { gap: 10px; opacity: .78; }
-  #loading::before {
-    content: "";
-    width: 14px;
-    height: 14px;
-    border: 2px solid var(--line);
-    border-top-color: var(--fg);
-    border-radius: 50%;
-    animation: cyberapi-spin .8s linear infinite;
+  .boot {
+    width: 100%;
+    max-width: 22rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 22px 24px;
+    box-shadow: var(--card-shadow);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
-  #loading.bad { color: var(--bad); opacity: 1; white-space: pre-wrap; }
-  #loading.bad::before { display: none; }
-  @keyframes cyberapi-spin { to { transform: rotate(360deg); } }
+  .boot .brand { margin-bottom: 0; }
+  .boot-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 1.25rem; }
+  .boot-stage { font-size: .875rem; font-weight: 500; color: var(--fg); }
+  .boot-meta { font-size: .75rem; color: var(--muted); white-space: nowrap; }
+  .boot-track {
+    position: relative;
+    height: 6px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+    border: 1px solid var(--line);
+    box-sizing: border-box;
+  }
+  .boot-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width .16s cubic-bezier(.22, 1, .36, 1);
+  }
+  .boot-track.indeterminate .boot-fill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 38%;
+    transition: none;
+    animation: cyberapi-indeterminate 1.25s cubic-bezier(.4, 0, .2, 1) infinite;
+  }
+  .boot-error {
+    max-width: 26rem;
+    color: var(--bad);
+    white-space: pre-wrap;
+    text-align: center;
+    line-height: 1.5;
+  }
+  #loading.bad .boot { display: none; }
+  #loading.bad .boot-error { display: block; }
+  @keyframes cyberapi-indeterminate {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(280%); }
+  }
   .card {
     width: 100%;
     max-width: 24rem;
@@ -99,13 +143,14 @@
   .check input { width: auto; margin: 0; }
   .check span { display: inline; margin: 0; font-weight: 400; }
   @media (prefers-reduced-motion: reduce) {
-    #loading::before { animation: none; border-top-color: var(--muted); }
+    .boot-fill { transition: none; }
+    .boot-track.indeterminate .boot-fill { animation: none; width: 100%; opacity: .35; transform: none; }
     button, input { transition: none; }
     button:active:not(:disabled) { transform: none; }
   }
   @media (prefers-contrast: more) {
     :root { --line: #71717a; }
-    .card, input, button.ghost { border-width: 1.5px; }
+    .card, .boot, .boot-track, input, button.ghost { border-width: 1.5px; }
   }
   @media (prefers-reduced-transparency: reduce) {
     .card { backdrop-filter: none; -webkit-backdrop-filter: none; }
@@ -113,7 +158,19 @@
 </style>
 </head>
 <body>
-<div id="loading" class="center"></div>
+<div id="loading" class="center">
+  <div class="boot">
+    <div class="brand"><img src="./icon.png" alt="" width="24" height="24" /><span>Cyber API</span></div>
+    <div class="boot-head">
+      <span id="boot-stage" class="boot-stage"></span>
+      <span id="boot-meta" class="boot-meta"></span>
+    </div>
+    <div id="boot-track" class="boot-track indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="boot-stage">
+      <div id="boot-fill" class="boot-fill"></div>
+    </div>
+  </div>
+  <div id="boot-error" class="boot-error" role="alert" hidden></div>
+</div>
 
 <div id="login" class="center" hidden>
   <div class="card">
@@ -249,6 +306,9 @@
   const STRINGS = {
     en: {
       loading: "Loading…",
+      stage_downloading: "Downloading WebAssembly bundle…",
+      stage_compiling: "Compiling WebAssembly…",
+      stage_opening: "Opening workspace…",
       login_title: "Sign in to Cyber API",
       setup_title: "Create the administrator",
       setup_hint: "This bridge has no account yet. The setup token is in the bridge's log.",
@@ -278,6 +338,9 @@
     },
     zh: {
       loading: "正在加载…",
+      stage_downloading: "正在下载 WebAssembly 模块…",
+      stage_compiling: "正在编译 WebAssembly…",
+      stage_opening: "正在打开工作区…",
       login_title: "登录 Cyber API",
       setup_title: "创建管理员",
       setup_hint: "这个 bridge 还没有任何账号。初始化 token 在 bridge 的日志里。",
@@ -306,12 +369,43 @@
       oidc_failed: "单点登录没有完成。请再试一次。",
     },
   };
-  const lang = (navigator.languages || [navigator.language]).some((l) => /^zh/i.test(l)) ? "zh" : "en";
+  const lang = (navigator.languages?.length ? navigator.languages : [navigator.language]).some((l) => /^zh/i.test(l))
+    ? "zh"
+    : "en";
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   const t = (key, values = {}) =>
     (STRINGS[lang][key] || STRINGS.en[key]).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? "");
   for (const element of document.querySelectorAll("[data-t]")) element.textContent = t(element.dataset.t);
-  $("loading").textContent = t("loading");
+
+  const formatMb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+  const setBootProgress = (stageKey, received = 0, total = 0) => {
+    const stageEl = $("boot-stage");
+    const metaEl = $("boot-meta");
+    const trackEl = $("boot-track");
+    const fillEl = $("boot-fill");
+    if (!stageEl || !metaEl || !trackEl || !fillEl) return;
+    stageEl.textContent = t(stageKey);
+    if (total > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round((received / total) * 100)));
+      trackEl.classList.remove("indeterminate");
+      trackEl.setAttribute("aria-valuenow", String(pct));
+      fillEl.style.width = `${pct}%`;
+      metaEl.textContent = stageKey === "stage_downloading" ? `${pct}% · ${formatMb(received)} / ${formatMb(total)}` : `${pct}%`;
+    } else {
+      trackEl.classList.add("indeterminate");
+      trackEl.removeAttribute("aria-valuenow");
+      fillEl.style.width = "";
+      metaEl.textContent = stageKey === "stage_downloading" && received > 0 ? formatMb(received) : "";
+    }
+  };
+  const yieldPaint = () =>
+    document.hidden
+      ? Promise.resolve()
+      : Promise.race([
+          new Promise((resolve) => requestAnimationFrame(resolve)),
+          new Promise((resolve) => setTimeout(resolve, 32)),
+        ]);
+  setBootProgress("loading");
 
   const show = (id) => {
     for (const name of ["loading", "login", "setup", "invite"]) {
@@ -517,24 +611,61 @@
       // Signed in: the forms go, and the passwords typed into them.
       for (const id of ["login", "setup", "invite"]) $(id).remove();
       show("loading");
+      setBootProgress("stage_downloading");
       // The UI font rides in with the call: the web text system has no fonts
       // of its own, and the first frame measures text.
-      // The wasm bytes start now, in parallel with the js glue and the font,
-      // and are compiled from that response instead of a second round trip.
-      const wasmPromise = fetch(url("/wasm/cyberapi_web_bg.wasm")).then((response) => {
+      // Stream the wasm bytes to drive download progress in parallel with
+      // the js glue, UI font, and initial prefs.
+      const fetchWasmBytes = async () => {
+        const response = await fetch(url("/wasm/cyberapi_web_bg.wasm"), { credentials: "same-origin" });
         if (!response.ok) throw new Error(`wasm: HTTP ${response.status}`);
-        return response;
-      });
-      const [mod, font, prefs] = await Promise.all([
+        const encoding = (response.headers.get("content-encoding") || "").trim().toLowerCase();
+        const hasEncoding = Boolean(encoding && encoding !== "identity");
+        const rawLength = Number(response.headers.get("content-length"));
+        const knownTotal = !hasEncoding && Number.isFinite(rawLength) && rawLength > 0 ? rawLength : 0;
+        if (!response.body || typeof response.body.getReader !== "function") {
+          const buf = await response.arrayBuffer();
+          setBootProgress("stage_downloading", buf.byteLength, buf.byteLength);
+          return new Uint8Array(buf);
+        }
+        const reader = response.body.getReader();
+        const chunks = [];
+        let received = 0;
+        setBootProgress("stage_downloading", 0, knownTotal);
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            chunks.push(value);
+            received += value.byteLength;
+            const total = knownTotal > 0 && received <= knownTotal ? knownTotal : 0;
+            setBootProgress("stage_downloading", received, total);
+          }
+        }
+        const bytes = new Uint8Array(received);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        setBootProgress("stage_downloading", received, received);
+        return bytes;
+      };
+      const [mod, font, prefs, wasmBytes] = await Promise.all([
         import(url("/wasm/cyberapi_web.js")),
         fetch(url("/fonts/IBMPlexSans.ttf")).then((r) => {
           if (!r.ok) throw new Error(`font: HTTP ${r.status}`);
           return r.arrayBuffer();
         }),
         appPrefs(),
-        wasmPromise,
+        fetchWasmBytes(),
       ]);
-      await mod.default({ module_or_path: wasmPromise });
+      setBootProgress("stage_compiling");
+      await yieldPaint();
+      const wasmModule = await WebAssembly.compile(wasmBytes);
+      setBootProgress("stage_opening", 1, 1);
+      await yieldPaint();
+      await mod.default({ module_or_path: wasmModule });
       $("loading").remove();
       mod.run(root, new Uint8Array(font), JSON.stringify(prefs));
       // The editors' monospace font comes after the first frame; text drawn
@@ -582,8 +713,9 @@
     }
   } catch (error) {
     show("loading");
-    $("loading").textContent = t("failed", { error });
     $("loading").className = "center bad";
+    $("boot-error").textContent = t("failed", { error });
+    $("boot-error").hidden = false;
   }
 </script>
 </body>

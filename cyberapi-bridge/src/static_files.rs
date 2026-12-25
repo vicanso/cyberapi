@@ -8,11 +8,14 @@
 //! so `make web-bundle` refreshes the page with no rebuild. `--www <dir>`
 //! serves a directory instead, in either.
 //!
-//! Every answer carries its content hash as an ETag. The page and the wasm
-//! ask to be revalidated, because the module keeps its name from build to
-//! build. Fonts and icons stay for a day and still revalidate when the
-//! hash changes. A gzip a release bundle stores beside a file is sent
-//! instead of it to a browser that accepts gzip.
+//! Every answer carries its content hash as an ETag. The page and unversioned
+//! or hash-mismatched wasm files ask to be revalidated (`no-cache`). Versioned
+//! `wasm/*` and `fonts/*` requests whose `?v=` query parameter matches their
+//! hash in [`embedded_asset_map`] are served with `Cache-Control: public,
+//! max-age=31536000, immutable`. Fonts without a matching `?v=` and icons stay
+//! for a day and still revalidate when the hash changes. A gzip or zstd file a
+//! release bundle stores beside a file is sent instead of it to a browser that
+//! accepts it.
 //!
 //! Under `--base-path` the page lives at `/prefix/` and nowhere else
 //! ([`mounted`]): the page addresses everything relative to where it was
@@ -77,18 +80,47 @@ pub fn mounted<'a>(base: &str, path: &'a str) -> Mounted<'a> {
     }
 }
 
-/// How long a browser may keep `key` without asking again. The page and
-/// the wasm change under a stable name, so they are revalidated. Fonts
-/// and icons are named for what they are and change rarely; the ETag
-/// still catches a replacement.
-fn cache_control(key: &str) -> &'static str {
-    if key == "index.html" || key.starts_with("wasm/") {
+fn default_cache_control(key: &str) -> &'static str {
+    if key == PAGE || key.starts_with("wasm/") {
         "no-cache"
     } else if key.starts_with("fonts/") || key.starts_with("assets/icons/") {
         "public, max-age=86400"
     } else {
         "no-cache"
     }
+}
+
+fn query_version(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    url::form_urlencoded::parse(query.as_bytes()).find_map(|(k, v)| (k == "v" && !v.is_empty()).then(|| v.into_owned()))
+}
+
+fn cache_control_with_hash(key: &str, version: Option<&str>, expected_hash: Option<&str>) -> &'static str {
+    if (key.starts_with("wasm/") || key.starts_with("fonts/"))
+        && let (Some(ver), Some(expected)) = (version, expected_hash)
+        && ver == expected
+    {
+        return "public, max-age=31536000, immutable";
+    }
+    default_cache_control(key)
+}
+
+#[cfg(test)]
+fn cache_control_from_map(key: &str, query: Option<&str>, asset_map: &BTreeMap<String, String>) -> &'static str {
+    let version = query_version(query);
+    let expected = asset_map.get(key).map(String::as_str);
+    cache_control_with_hash(key, version.as_deref(), expected)
+}
+
+fn embedded_asset_hash(key: &str) -> Option<String> {
+    if !versioned(key) {
+        return None;
+    }
+    if let Some(file) = WebBuild::get(key) {
+        let hash = file.metadata.sha256_hash();
+        return Some(hash[..6].iter().map(|b| format!("{b:02x}")).collect());
+    }
+    embedded_asset_map().remove(key)
 }
 
 /// The stored file a request path names: `index.html` for the root, and
@@ -207,8 +239,63 @@ fn matches_etag(headers: &HeaderMap, etag: &str) -> bool {
         })
 }
 
-/// A GET of the page's files: `path` below the mount.
-pub fn serve(headers: &HeaderMap, path: &str) -> Response {
+/// A GET of the page's files: `path_and_query` below the mount.
+pub fn serve(headers: &HeaderMap, path_and_query: &str) -> Response {
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    serve_with_query(headers, path, query)
+}
+
+fn build_cached_response(
+    headers: &HeaderMap,
+    etag: &str,
+    cache_ctrl: &'static str,
+    content_type: &str,
+    encoding: Option<&str>,
+    body: Vec<u8>,
+) -> Response {
+    let fresh = matches_etag(headers, etag);
+    let mut response = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Response::new(Body::from(body))
+    };
+    let response_headers = response.headers_mut();
+    let mut set = |name, value: &str| {
+        if let Ok(value) = HeaderValue::from_str(value) {
+            response_headers.insert(name, value);
+        }
+    };
+    set(header::ETAG, etag);
+    set(header::CACHE_CONTROL, cache_ctrl);
+    set(header::VARY, "Accept-Encoding");
+    if !fresh {
+        set(header::CONTENT_TYPE, content_type);
+        if let Some(encoding) = encoding {
+            set(header::CONTENT_ENCODING, encoding);
+        }
+    }
+    response
+}
+
+fn select_embedded_asset(headers: &HeaderMap, key: &str) -> Option<(rust_embed::EmbeddedFile, Option<&'static str>)> {
+    if prefers_zstd(headers)
+        && let Some(file) = WebBuild::get(&format!("{key}.zst"))
+    {
+        return Some((file, Some("zstd")));
+    }
+    if accepts_gzip(headers)
+        && let Some(file) = WebBuild::get(&format!("{key}.gz"))
+    {
+        return Some((file, Some("gzip")));
+    }
+    WebBuild::get(key).map(|file| (file, None))
+}
+
+/// A GET of the page's files with separate path and query string below the mount.
+pub fn serve_with_query(headers: &HeaderMap, path: &str, query: Option<&str>) -> Response {
     let Some(key) = key_for(path) else {
         return not_found();
     };
@@ -219,74 +306,28 @@ pub fn serve(headers: &HeaderMap, path: &str) -> Response {
         let body = with_asset_map(&file.data, &embedded_asset_map());
         let hash: [u8; 32] = Sha256::digest(&body).into();
         let etag = format!("\"{}\"", hex::encode(hash));
-        let fresh = matches_etag(headers, &etag);
-        let mut response = if fresh {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            Response::new(Body::from(body))
-        };
-        let response_headers = response.headers_mut();
-        let mut set = |name, value: &str| {
-            if let Ok(value) = HeaderValue::from_str(value) {
-                response_headers.insert(name, value);
-            }
-        };
-        set(header::ETAG, &etag);
-        set(header::CACHE_CONTROL, cache_control(&key));
-        set(header::VARY, "Accept-Encoding");
-        if !fresh {
-            set(header::CONTENT_TYPE, "text/html");
-        }
-        return response;
+        return build_cached_response(headers, &etag, default_cache_control(&key), "text/html", None, body);
     }
-    let zstd = format!("{key}.zst");
-    let gzip = format!("{key}.gz");
-    let (file, encoding) = if prefers_zstd(headers) {
-        match WebBuild::get(&zstd) {
-            Some(file) => (file, Some("zstd")),
-            None => match WebBuild::get(&key) {
-                Some(file) => (file, None),
-                None => return not_found(),
-            },
-        }
-    } else if accepts_gzip(headers) {
-        match WebBuild::get(&gzip) {
-            Some(file) => (file, Some("gzip")),
-            None => match WebBuild::get(&key) {
-                Some(file) => (file, None),
-                None => return not_found(),
-            },
-        }
-    } else {
-        match WebBuild::get(&key) {
-            Some(file) => (file, None),
-            None => return not_found(),
-        }
+    let Some((file, encoding)) = select_embedded_asset(headers, &key) else {
+        return not_found();
     };
     let etag = format!("\"{}\"", hex::encode(file.metadata.sha256_hash()));
-    let fresh = matches_etag(headers, &etag);
     let content_type = mime_guess::from_path(&key).first_or_octet_stream().to_string();
-    let mut response = if fresh {
-        StatusCode::NOT_MODIFIED.into_response()
+    let version = query_version(query);
+    let expected = if version.is_some() && (key.starts_with("wasm/") || key.starts_with("fonts/")) {
+        embedded_asset_hash(&key)
     } else {
-        Response::new(Body::from(file.data.into_owned()))
+        None
     };
-    let response_headers = response.headers_mut();
-    let mut set = |name, value: &str| {
-        if let Ok(value) = HeaderValue::from_str(value) {
-            response_headers.insert(name, value);
-        }
-    };
-    set(header::ETAG, &etag);
-    set(header::CACHE_CONTROL, cache_control(&key));
-    set(header::VARY, "Accept-Encoding");
-    if !fresh {
-        set(header::CONTENT_TYPE, &content_type);
-        if let Some(encoding) = encoding {
-            set(header::CONTENT_ENCODING, encoding);
-        }
-    }
-    response
+    let cache_ctrl = cache_control_with_hash(&key, version.as_deref(), expected.as_deref());
+    build_cached_response(
+        headers,
+        &etag,
+        cache_ctrl,
+        &content_type,
+        encoding,
+        file.data.into_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -304,10 +345,84 @@ mod tests {
 
     #[test]
     fn fonts_and_icons_are_kept_and_the_page_is_revalidated() {
-        assert_eq!(cache_control("index.html"), "no-cache");
-        assert_eq!(cache_control("wasm/cyberapi_web_bg.wasm"), "no-cache");
-        assert_eq!(cache_control("fonts/IBMPlexSans.ttf"), "public, max-age=86400");
-        assert_eq!(cache_control("assets/icons/globe.svg"), "public, max-age=86400");
+        assert_eq!(default_cache_control("index.html"), "no-cache");
+        assert_eq!(default_cache_control("wasm/cyberapi_web_bg.wasm"), "no-cache");
+        assert_eq!(default_cache_control("fonts/IBMPlexSans.ttf"), "public, max-age=86400");
+        assert_eq!(default_cache_control("assets/icons/globe.svg"), "public, max-age=86400");
+    }
+
+    #[test]
+    fn fingerprinted_wasm_and_fonts_get_immutable_caching_while_others_revalidate() {
+        let map = BTreeMap::from([
+            ("wasm/cyberapi_web_bg.wasm".to_string(), "a1b2c3d4e5f6".to_string()),
+            ("wasm/cyberapi_web.js".to_string(), "001122334455".to_string()),
+            ("fonts/IBMPlexSans.ttf".to_string(), "ffeeddccbbaa".to_string()),
+        ]);
+
+        // Matching `?v=` on wasm/* and fonts/* returns immutable cache policy.
+        assert_eq!(
+            cache_control_from_map("wasm/cyberapi_web_bg.wasm", Some("v=a1b2c3d4e5f6"), &map),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_from_map("wasm/cyberapi_web.js", Some("foo=1&v=001122334455"), &map),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_from_map("fonts/IBMPlexSans.ttf", Some("v=ffeeddccbbaa"), &map),
+            "public, max-age=31536000, immutable"
+        );
+
+        // Mismatched `?v=` on wasm/* stays `no-cache`; mismatched `?v=` on fonts/* keeps 1-day fallback.
+        assert_eq!(
+            cache_control_from_map("wasm/cyberapi_web_bg.wasm", Some("v=wronghash"), &map),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control_from_map("fonts/IBMPlexSans.ttf", Some("v=wronghash"), &map),
+            "public, max-age=86400"
+        );
+
+        // Unversioned wasm/* stays `no-cache`.
+        assert_eq!(
+            cache_control_from_map("wasm/cyberapi_web_bg.wasm", None, &map),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control_from_map("wasm/cyberapi_web_bg.wasm", Some("v="), &map),
+            "no-cache"
+        );
+
+        // `index.html` always stays `no-cache`, even if a query parameter is present.
+        assert_eq!(cache_control_from_map("index.html", None, &map), "no-cache");
+        assert_eq!(
+            cache_control_from_map("index.html", Some("v=a1b2c3d4e5f6"), &map),
+            "no-cache"
+        );
+
+        // Real embedded asset serving path verifies `?v=` round-trips through `serve`.
+        let real_map = embedded_asset_map();
+        let font_hash = real_map
+            .get("fonts/IBMPlexSans.ttf")
+            .expect("IBMPlexSans.ttf hash in embedded_asset_map");
+        let matched = serve(&HeaderMap::new(), &format!("/fonts/IBMPlexSans.ttf?v={font_hash}"));
+        assert_eq!(matched.status(), StatusCode::OK);
+        assert_eq!(
+            matched.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+
+        let mismatched = serve(&HeaderMap::new(), "/fonts/IBMPlexSans.ttf?v=deadbeef0000");
+        assert_eq!(mismatched.status(), StatusCode::OK);
+        assert_eq!(mismatched.headers()[header::CACHE_CONTROL], "public, max-age=86400");
+
+        let unversioned = serve(&HeaderMap::new(), "/fonts/IBMPlexSans.ttf");
+        assert_eq!(unversioned.status(), StatusCode::OK);
+        assert_eq!(unversioned.headers()[header::CACHE_CONTROL], "public, max-age=86400");
+
+        let html = serve(&HeaderMap::new(), "/index.html?v=deadbeef0000");
+        assert_eq!(html.status(), StatusCode::OK);
+        assert_eq!(html.headers()[header::CACHE_CONTROL], "no-cache");
     }
 
     #[test]

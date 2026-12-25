@@ -8,9 +8,10 @@
 #                                    wasm-opt
 #   scripts/web-bundle.sh --release  the shipped form: `--profile web-release`
 #                                    (fat LTO, one codegen unit, stripped),
-#                                    then `wasm-opt -Oz`, and both modules also
-#                                    gzipped and zstd-compressed, which the
-#                                    bridge sends to browsers that accept them
+#                                    then `wasm-opt -Oz`, and both modules plus
+#                                    `www/fonts/*.ttf` also gzipped and
+#                                    zstd-compressed, which the bridge sends to
+#                                    browsers that accept them
 #
 # Both `cyberapi-web` and `cyberapi-script-worker` build under
 # `cyberapi-web/rust-toolchain.toml` so they share the pinned nightly toolchain.
@@ -240,9 +241,19 @@ if [ "$mode" = release ]; then
     zstd -19 -k -f -q "$worker_wasm"
     echo "zstd (worker): $(kib "$(size "$worker_wasm.zst")")"
   fi
+
+  for font in cyberapi-web/www/fonts/*.ttf; do
+    [ -f "$font" ] || continue
+    gzip -9 -k -f "$font"
+    if command -v zstd >/dev/null 2>&1; then
+      zstd -19 -k -f -q "$font"
+    fi
+  done
+  echo "fonts compressed: $(ls cyberapi-web/www/fonts/*.ttf.gz 2>/dev/null | wc -l | tr -d ' ') files"
 else
-  # A pre-compressed module left by a release build would be sent in place of this module.
-  rm -f "$wasm.gz" "$wasm.zst" "$worker_wasm.gz" "$worker_wasm.zst" "$worker_js.gz" "$worker_js.zst"
+  # A pre-compressed asset left by a release build would be sent in place of this build's output.
+  rm -f "$wasm.gz" "$wasm.zst" "$worker_wasm.gz" "$worker_wasm.zst" "$worker_js.gz" "$worker_js.zst" \
+    cyberapi-web/www/fonts/*.ttf.gz cyberapi-web/www/fonts/*.ttf.zst
 fi
 
 echo "wasm ($mode): $(mib "$(size "$wasm")")"
