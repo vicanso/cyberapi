@@ -53,8 +53,16 @@ impl RequestEditor {
 
     pub(super) fn render_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let col_rems = self.column_slot.width_rems(window, cx);
+        let ultra_narrow = col_rems < 18.0;
         let compact_bar = col_rems < 25.0;
         let compact_send = col_rems < 22.0;
+        let env_max_w = if ultra_narrow {
+            rems(2.0)
+        } else if compact_bar {
+            rems(4.5)
+        } else {
+            rems(8.)
+        };
         // What the bar shows of the request, not its body (PERF-10).
         let (uri, method, content_type, client_streams) = {
             let api = self.api.read(cx);
@@ -222,6 +230,7 @@ impl RequestEditor {
         // address, the way a browser's bar does.
         let address = h_flex()
             .flex_1()
+            .flex_basis(px(0.))
             .min_w_0()
             .overflow_hidden()
             .min_h(px(30.))
@@ -236,6 +245,7 @@ impl RequestEditor {
                     .ghost()
                     .small()
                     .compact()
+                    .flex_none()
                     .child(
                         h_flex()
                             .gap_1()
@@ -260,6 +270,7 @@ impl RequestEditor {
                 Button::new("request-env")
                     .ghost()
                     .xsmall()
+                    .flex_none()
                     .ml_1()
                     .child(match &env {
                         // The whole name; a long one is cut, and the
@@ -275,12 +286,7 @@ impl RequestEditor {
                             .text_color(env_color)
                             .text_xs()
                             .font_medium()
-                            .child(
-                                div()
-                                    .max_w(if compact_bar { rems(4.5) } else { rems(8.) })
-                                    .truncate()
-                                    .child(name.clone()),
-                            )
+                            .child(div().max_w(env_max_w).truncate().child(name.clone()))
                             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(env_color)),
                         None => h_flex()
                             .gap_1()
@@ -289,7 +295,7 @@ impl RequestEditor {
                             .text_color(muted)
                             .child(
                                 div()
-                                    .when(compact_bar, |el| el.max_w(rems(4.5)).truncate())
+                                    .when(compact_bar, |el| el.max_w(env_max_w).truncate())
                                     .child(t!("editor.base_url").to_string()),
                             )
                             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
@@ -301,8 +307,15 @@ impl RequestEditor {
                 div()
                     .id("request-uri")
                     .flex_1()
-                    .when(compact_bar, |el| el.min_w(rems(3.5)))
-                    .when(!compact_bar, |el| el.min_w_0())
+                    .flex_basis(px(0.))
+                    .min_w(if ultra_narrow {
+                        rems(1.0)
+                    } else if compact_bar {
+                        rems(3.5)
+                    } else {
+                        rems(0.)
+                    })
+                    .overflow_hidden()
                     .when_some(uri_tooltip, |el, tip| {
                         el.tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -356,6 +369,7 @@ impl RequestEditor {
                     Some(started) => Button::new("request-send")
                         .danger()
                         .small()
+                        .flex_none()
                         .label(format!(
                             "{} {}",
                             if streaming {
@@ -369,11 +383,13 @@ impl RequestEditor {
                     None => Button::new("request-send")
                         .primary()
                         .small()
+                        .flex_none()
                         .icon(gpui_kit::assets::IconName::Send)
                         .when(!compact_send, |btn| btn.label(t!("editor.send").to_string()))
                         .tooltip_with_action(t!("editor.send").to_string(), &SendAction, Some(KEY_CONTEXT))
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 }
+                .flex_none()
                 .mr_1(),
             );
         let can_load = this_build::load_tests()
@@ -601,5 +617,127 @@ impl RequestEditor {
                     let _ = workspace.update(cx, |workspace, cx| workspace.set_tab(&api, *tab, cx));
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Extras;
+    use crate::states::WorkspaceState;
+    use cyberapi_core::model::HttpRequest;
+    use cyberapi_core::prefs::{AppPrefs, SendPrefs, Timeouts};
+    use cyberapi_core::template::NoFiles;
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
+    use cyberapi_service::Sender;
+    use cyberapi_store::{MemoryStore, NewCollection};
+    use gpui_kit::component::Root;
+    use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Render, TestAppContext, size};
+    use std::sync::Arc;
+
+    struct NoEngine;
+
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    struct SplitHost {
+        cols: Entity<ResizableState>,
+        editor: Entity<RequestEditor>,
+    }
+
+    impl Render for SplitHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            h_resizable("test-split")
+                .with_state(&self.cols)
+                .child(resizable_panel().size(px(240.)).child(self.editor.clone()))
+                .child(resizable_panel().child(div()))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn ultra_narrow_240px_18px_keeps_send_button_inside_address_bar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        cx.update(|cx| {
+            AppStore::init(
+                storage.clone(),
+                Arc::new(NoEngine),
+                AppPrefs::default(),
+                Extras::default(),
+                cx,
+            );
+        });
+        let collection = pollster::block_on(storage.collections().create(NewCollection {
+            name: "p".into(),
+            ..Default::default()
+        }))
+        .expect("create");
+        let inserted =
+            pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "orders".into())).expect("api");
+        let api_id = inserted.item.id;
+        pollster::block_on(storage.tree().save_request(
+            collection.id.clone(),
+            api_id.clone(),
+            HttpRequest {
+                method: HttpMethod::Get,
+                uri: "{{api_host}}/orders".into(),
+                ..Default::default()
+            },
+        ))
+        .expect("save");
+        let sender = Sender {
+            storage,
+            engine: Arc::new(NoEngine),
+            files: Arc::new(NoFiles("none")),
+            env: Arc::new(cyberapi_core::template::NoEnv("none")),
+            op: Arc::new(cyberapi_core::template::NoOp("none")),
+            user_agent: "CyberAPI/test".into(),
+            timeouts: Timeouts::default(),
+            sending: SendPrefs::default(),
+            inherited: Default::default(),
+            environment: None,
+            tokens: Default::default(),
+            secrets: Default::default(),
+            runtime: Vec::new(),
+            cookie_scope: Default::default(),
+            scripts: Default::default(),
+        };
+        let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
+        cx.run_until_parked();
+        workspace.update(cx, |ws, cx| ws.select(&api_id, cx));
+        cx.run_until_parked();
+        let api = workspace.read_with(cx, |ws, _| ws.api().expect("api").clone());
+
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(480.), px(400.)), |window, cx| {
+                window.set_rem_size(px(18.));
+                let cols = cx.new(|_| ResizableState::default());
+                let editor = cx.new(|cx| {
+                    let mut ed = RequestEditor::new(workspace.clone(), api.clone(), window, cx);
+                    ed.set_column_slot(
+                        crate::views::workspace::column_slot::ColumnSlot::workspace(cols.clone(), 0),
+                        cx,
+                    );
+                    ed
+                });
+                Root::new(cx.new(|_| SplitHost { cols, editor }), window, cx)
+            })
+            .into();
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let send = window.find("request-send").bounds();
+            assert!(send.size.width > px(0.), "send button hidden: {send:?}");
+            assert!(send.right() <= px(240.), "send button clipped right of 240px: {send:?}");
+        })
+        .expect("window");
     }
 }

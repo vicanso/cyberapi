@@ -686,6 +686,7 @@ impl RequestEditor {
         Button::new("request-send")
             .primary()
             .small()
+            .flex_none()
             .icon(gpui_kit::assets::IconName::Plug)
             .when(!compact, |btn| btn.label(t!("editor.graphql_subscribe").to_string()))
             .disabled(!this_build::opens_sockets())
@@ -709,6 +710,7 @@ impl RequestEditor {
             Some(started) => Button::new("request-send")
                 .danger()
                 .small()
+                .flex_none()
                 .label(format!(
                     "{} {}",
                     if open {
@@ -725,6 +727,7 @@ impl RequestEditor {
             None => Button::new("request-send")
                 .primary()
                 .small()
+                .flex_none()
                 .icon(gpui_kit::assets::IconName::Plug)
                 .when(!compact, |btn| btn.label(t!("editor.ws_connect").to_string()))
                 .disabled(!this_build::streams_bodies())
@@ -748,6 +751,7 @@ impl RequestEditor {
             Some(started) => Button::new("request-send")
                 .danger()
                 .small()
+                .flex_none()
                 .label(format!(
                     "{} {}",
                     if open {
@@ -764,6 +768,7 @@ impl RequestEditor {
             None => Button::new("request-send")
                 .primary()
                 .small()
+                .flex_none()
                 .icon(gpui_kit::assets::IconName::Plug)
                 .when(!compact, |btn| btn.label(t!("editor.ws_connect").to_string()))
                 // A page's bridge relays no WebSocket.

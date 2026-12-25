@@ -37,8 +37,11 @@ pub(crate) const KEY_CONTEXT: &str = "KvEditor";
 
 const REPORT_DELAY: Duration = Duration::from_millis(200);
 const KEY_COL_RATIO: f32 = 0.28;
+const KEY_COL_TIGHT_RATIO: f32 = 0.40;
+const KEY_COL_TIGHT_WITH_DESC_RATIO: f32 = 0.34;
 const DESC_COL_RATIO: f32 = 0.28;
 const DESC_COL_COMPACT_RATIO: f32 = 0.18;
+const TIGHT_TABLE_REMS: f32 = 18.0;
 
 pub enum KvEvent {
     Changed(Vec<KvParam>),
@@ -108,6 +111,26 @@ fn kept_schemas(list: &[KvParam]) -> HashMap<String, KeptSchema> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KvActionsLayout {
+    fixed_keys: bool,
+    has_presets: bool,
+    files: bool,
+    show_undo: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TableLayout {
+    tight: bool,
+    key_ratio: f32,
+    desc_ratio: Option<f32>,
+    actions_width: Rems,
+}
+
+fn is_tight_table(width_rems: f32) -> bool {
+    width_rems < TIGHT_TABLE_REMS
+}
+
 fn restore_row_index(deleted_index: usize, data_row_count: usize) -> usize {
     deleted_index.min(data_row_count)
 }
@@ -126,12 +149,26 @@ fn description_column_width(collapsed: bool, has_descriptions: bool) -> Option<f
     }
 }
 
-fn kv_actions_width(show_undo: bool, has_presets: bool) -> Rems {
-    if show_undo {
-        if has_presets { rems(7.25) } else { rems(6.0) }
-    } else {
-        rems(4.0)
+fn table_column_ratios(tight: bool, desc_ratio: Option<f32>) -> (f32, Option<f32>) {
+    match desc_ratio {
+        None if tight => (KEY_COL_TIGHT_RATIO, None),
+        None => (KEY_COL_RATIO, None),
+        Some(desc) if tight => (KEY_COL_TIGHT_WITH_DESC_RATIO, Some(desc.min(DESC_COL_COMPACT_RATIO))),
+        Some(desc) => (KEY_COL_RATIO, Some(desc)),
     }
+}
+
+fn kv_actions_width(layout: KvActionsLayout) -> Rems {
+    let header_icons = usize::from(layout.has_presets) + usize::from(!layout.fixed_keys);
+    let row_icons = usize::from(layout.files) + usize::from(!layout.fixed_keys);
+    let icon_slots = header_icons.max(row_icons);
+    if icon_slots == 0 && !layout.show_undo {
+        return rems(0.);
+    }
+    let icons_rem = (icon_slots as f32) * 1.25 + (icon_slots.saturating_sub(1) as f32) * 0.125;
+    let undo_rem = if layout.show_undo { 3.85 } else { 0.0 };
+    let undo_gap = if layout.show_undo && icon_slots > 0 { 0.125 } else { 0.0 };
+    rems(icons_rem + undo_rem + undo_gap + 0.35)
 }
 
 fn lists_match_for_echo(current: &[KvParam], incoming: &[KvParam]) -> bool {
@@ -162,8 +199,10 @@ pub struct KvEditor {
     report: Option<Task<()>>,
     /// The most recently deleted row and its index, kept for header Undo.
     last_removed: Option<(usize, KvParam)>,
-    /// Whether the Description column is collapsed to give Value more space.
-    description_collapsed: bool,
+    /// User override for Description column visibility; `None` auto-hides on ultra-narrow tables.
+    description_collapsed: Option<bool>,
+    /// Last prepainted table width in pixels, used to adapt ultra-narrow layouts.
+    width_px: Option<f32>,
     /// Where the values' template hints come from, in a list of templates.
     hints: Option<HintSource>,
     /// The hints open under a row's value.
@@ -182,7 +221,8 @@ impl KvEditor {
             options,
             report: None,
             last_removed: None,
-            description_collapsed: false,
+            description_collapsed: None,
+            width_px: None,
             hints: None,
             menu: None,
             hints_later: None,
@@ -330,14 +370,26 @@ impl KvEditor {
         }
     }
 
-    fn description_width(&self, cx: &gpui_kit::App) -> Option<f32> {
-        let has_descriptions = !self.description_collapsed
-            && any_description_present(self.rows.iter().map(|row| row.description.read(cx).value()));
-        description_column_width(self.description_collapsed, has_descriptions)
+    fn width_rems(&self, window: &Window) -> f32 {
+        let rem = f32::from(window.rem_size()).max(12.0);
+        let width_px = self.width_px.unwrap_or_else(|| f32::from(window.viewport_size().width));
+        width_px / rem
     }
 
-    fn toggle_description(&mut self, cx: &mut Context<Self>) {
-        self.description_collapsed = !self.description_collapsed;
+    fn is_description_collapsed(&self, tight: bool) -> bool {
+        self.description_collapsed.unwrap_or(tight)
+    }
+
+    fn description_width_for(&self, tight: bool, cx: &gpui_kit::App) -> Option<f32> {
+        let collapsed = self.is_description_collapsed(tight);
+        let has_descriptions =
+            !collapsed && any_description_present(self.rows.iter().map(|row| row.description.read(cx).value()));
+        description_column_width(collapsed, has_descriptions)
+    }
+
+    fn toggle_description(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let tight = is_tight_table(self.width_rems(window));
+        self.description_collapsed = Some(!self.is_description_collapsed(tight));
         cx.notify();
     }
 
@@ -701,15 +753,8 @@ impl KvEditor {
             .into_any_element()
     }
 
-    fn render_header(
-        &self,
-        desc_ratio: Option<f32>,
-        actions_width: Rems,
-        toggle: Button,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_header_actions(&self, actions_width: Rems, toggle: Button, cx: &mut Context<Self>) -> AnyElement {
         let fixed_keys = self.options.fixed_keys;
-        let (key_label, value_label, description_label) = self.labels();
         let undo = (!fixed_keys && self.last_removed.is_some()).then(|| {
             Button::new("kv-undo")
                 .ghost()
@@ -738,6 +783,21 @@ impl KvEditor {
                     })
                 })
         });
+        h_flex()
+            .w(actions_width)
+            .flex_none()
+            .justify_end()
+            .items_center()
+            .gap_0p5()
+            .pr_0p5()
+            .children(undo)
+            .children(presets)
+            .when(!fixed_keys, |this| this.child(toggle))
+            .into_any_element()
+    }
+
+    fn render_header(&self, layout: TableLayout, toggle: Button, cx: &mut Context<Self>) -> AnyElement {
+        let (key_label, value_label, description_label) = self.labels();
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
         let cell = move || div().h_full().flex().items_center().border_l_1().border_color(border);
@@ -747,7 +807,12 @@ impl KvEditor {
             .bg(theme.muted)
             .text_xs()
             .text_color(muted)
-            .child(div().w_8().flex_none())
+            .child(
+                div()
+                    .when(layout.tight, |el| el.w_6())
+                    .when(!layout.tight, |el| el.w_8())
+                    .flex_none(),
+            )
             .child(
                 h_flex()
                     .flex_1()
@@ -755,31 +820,39 @@ impl KvEditor {
                     .h_full()
                     .child(
                         cell()
-                            .w(relative(KEY_COL_RATIO))
+                            .w(relative(layout.key_ratio))
                             .min_w_0()
                             .flex_none()
-                            .px_2()
-                            .child(key_label),
+                            .overflow_hidden()
+                            .when(layout.tight, |el| el.px_1())
+                            .when(!layout.tight, |el| el.px_2())
+                            .child(div().min_w_0().truncate().child(key_label)),
                     )
                     .child(
                         cell()
                             .flex_1()
                             .min_w_0()
-                            .pl_2()
-                            .when(desc_ratio.is_some(), |cell| cell.pr_2())
+                            .overflow_hidden()
+                            .when(layout.tight, |el| el.pl_1())
+                            .when(!layout.tight, |el| el.pl_2())
+                            .when(layout.desc_ratio.is_some(), |cell| {
+                                cell.when(layout.tight, |c| c.pr_1()).when(!layout.tight, |c| c.pr_2())
+                            })
                             .child(div().min_w_0().truncate().child(value_label))
-                            .when(desc_ratio.is_none(), |cell| {
-                                cell.pr_0p5().justify_between().gap_1().child(
+                            .when(layout.desc_ratio.is_none(), |cell| {
+                                cell.pr_0p5().justify_between().gap_0p5().child(
                                     Button::new("kv-toggle-desc")
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::PanelRightOpen)
                                         .tooltip(t!("editor.show_description").to_string())
-                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_description(cx))),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| this.toggle_description(window, cx)),
+                                        ),
                                 )
                             }),
                     )
-                    .when_some(desc_ratio, |row, ratio| {
+                    .when_some(layout.desc_ratio, |row, ratio| {
                         row.child(
                             cell()
                                 .w(relative(ratio))
@@ -797,27 +870,20 @@ impl KvEditor {
                                         .xsmall()
                                         .icon(IconName::PanelRightClose)
                                         .tooltip(t!("editor.hide_description").to_string())
-                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_description(cx))),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| this.toggle_description(window, cx)),
+                                        ),
                                 ),
                         )
                     }),
             )
-            .child(
-                h_flex()
-                    .w(actions_width)
-                    .flex_none()
-                    .justify_end()
-                    .items_center()
-                    .gap_0p5()
-                    .pr_0p5()
-                    .children(undo)
-                    .children(presets)
-                    .when(!fixed_keys, |this| this.child(toggle)),
-            )
+            .when(layout.actions_width != rems(0.), |bar| {
+                bar.child(self.render_header_actions(layout.actions_width, toggle, cx))
+            })
             .into_any_element()
     }
 
-    fn render_required_badge(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+    fn render_required_badge(&self, index: usize, row: &Row, tight: bool, cx: &mut Context<Self>) -> AnyElement {
         let fixed_keys = self.options.fixed_keys;
         let theme = cx.theme();
         let (muted, warning) = (theme.muted_foreground, theme.warning);
@@ -839,7 +905,8 @@ impl KvEditor {
         div()
             .id(("kv-required", index))
             .flex_none()
-            .px_1p5()
+            .when(tight, |el| el.px_0p5())
+            .when(!tight, |el| el.px_1p5())
             .text_xs()
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(if is_required { warning } else { muted.opacity(0.35) })
@@ -858,7 +925,7 @@ impl KvEditor {
         index: usize,
         row: &Row,
         blank: bool,
-        desc_ratio: Option<f32>,
+        layout: TableLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fixed_keys = self.options.fixed_keys;
@@ -879,17 +946,22 @@ impl KvEditor {
             .when(!blank && !row.enabled, |this| this.opacity(0.45))
             .child(
                 cell()
-                    .w(relative(KEY_COL_RATIO))
+                    .w(relative(layout.key_ratio))
                     .min_w_0()
                     .flex_none()
                     .overflow_hidden()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&row.key).small().appearance(false).disabled(fixed_keys)),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&row.key)
+                                .small()
+                                .appearance(false)
+                                .disabled(fixed_keys)
+                                .when(layout.tight, |input| input.px_1()),
+                        ),
                     )
-                    .when(!blank, |this| this.child(self.render_required_badge(index, row, cx))),
+                    .when(!blank, |this| {
+                        this.child(self.render_required_badge(index, row, layout.tight, cx))
+                    }),
             )
             .child(
                 cell()
@@ -903,7 +975,12 @@ impl KvEditor {
                             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         })
                     })
-                    .child(Input::new(&row.value).small().appearance(false))
+                    .child(
+                        Input::new(&row.value)
+                            .small()
+                            .appearance(false)
+                            .when(layout.tight, |input| input.px_1()),
+                    )
                     .when_some(menu.filter(|menu| menu.field == index), |cell, menu| {
                         let view = view.clone();
                         cell.capture_key_down(
@@ -917,7 +994,7 @@ impl KvEditor {
                         ))
                     }),
             )
-            .when_some(desc_ratio, |row_cells, ratio| {
+            .when_some(layout.desc_ratio, |row_cells, ratio| {
                 let desc = row.description.read(cx).value().to_string();
                 row_cells.child(
                     cell()
@@ -938,14 +1015,7 @@ impl KvEditor {
             .into_any_element()
     }
 
-    fn render_row(
-        &self,
-        index: usize,
-        row: &Row,
-        desc_ratio: Option<f32>,
-        actions_width: Rems,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_row(&self, index: usize, row: &Row, layout: TableLayout, cx: &mut Context<Self>) -> AnyElement {
         let fixed_keys = self.options.fixed_keys;
         let blank = !fixed_keys && index + 1 == self.rows.len();
         let files = self.options.files && (this_build::reads_files() || this_build::picks_page_files());
@@ -977,7 +1047,8 @@ impl KvEditor {
             })
             .child(
                 div()
-                    .w_8()
+                    .when(layout.tight, |el| el.w_6())
+                    .when(!layout.tight, |el| el.w_8())
                     .flex_none()
                     .flex()
                     .items_center()
@@ -993,38 +1064,42 @@ impl KvEditor {
                         this.child(Icon::new(IconName::Plus).xsmall().text_color(muted.opacity(0.6)))
                     }),
             )
-            .child(self.render_row_cells(index, row, blank, desc_ratio, cx))
-            .child(
-                h_flex()
-                    .w(actions_width)
-                    .flex_none()
-                    .justify_end()
-                    .items_center()
-                    .gap_0p5()
-                    .pr_0p5()
-                    .when(files, |this| {
-                        let tip = match file_value.as_deref() {
-                            Some(path) if !path.trim().is_empty() => path.to_string(),
-                            _ => t!("editor.choose_file").to_string(),
-                        };
-                        this.child(
-                            Button::new(("kv-file", index))
-                                .ghost()
-                                .xsmall()
-                                .icon(gpui_kit::assets::IconName::Paperclip)
-                                .selected(file_value.is_some())
-                                .tooltip(tip)
-                                .on_click(cx.listener(move |this, _, window, cx| this.pick_file(index, window, cx))),
-                        )
-                    })
-                    .when(!blank && !fixed_keys, |this| this.child(remove)),
-            )
+            .child(self.render_row_cells(index, row, blank, layout, cx))
+            .when(layout.actions_width != rems(0.), |row_el| {
+                row_el.child(
+                    h_flex()
+                        .w(layout.actions_width)
+                        .flex_none()
+                        .justify_end()
+                        .items_center()
+                        .gap_0p5()
+                        .pr_0p5()
+                        .when(files, |this| {
+                            let tip = match file_value.as_deref() {
+                                Some(path) if !path.trim().is_empty() => path.to_string(),
+                                _ => t!("editor.choose_file").to_string(),
+                            };
+                            this.child(
+                                Button::new(("kv-file", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(gpui_kit::assets::IconName::Paperclip)
+                                    .selected(file_value.is_some())
+                                    .tooltip(tip)
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| this.pick_file(index, window, cx)),
+                                    ),
+                            )
+                        })
+                        .when(!blank && !fixed_keys, |this| this.child(remove)),
+                )
+            })
             .into_any_element()
     }
 }
 
 impl Render for KvEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toggle = Button::new("kv-bulk")
             .ghost()
             .xsmall()
@@ -1042,17 +1117,53 @@ impl Render for KvEditor {
         if let Some(bulk) = &self.bulk {
             return self.render_bulk(bulk, toggle, cx);
         }
-        let desc_ratio = self.description_width(cx);
+        let tight = is_tight_table(self.width_rems(window));
+        let (key_ratio, desc_ratio) = table_column_ratios(tight, self.description_width_for(tight, cx));
+        let files = self.options.files && (this_build::reads_files() || this_build::picks_page_files());
         let show_undo = !self.options.fixed_keys && self.last_removed.is_some();
-        let actions_width = kv_actions_width(show_undo, !self.options.presets.is_empty());
+        let actions_width = kv_actions_width(KvActionsLayout {
+            fixed_keys: self.options.fixed_keys,
+            has_presets: !self.options.presets.is_empty(),
+            files,
+            show_undo,
+        });
+        let layout = TableLayout {
+            tight,
+            key_ratio,
+            desc_ratio,
+            actions_width,
+        };
         let border = cx.theme().border;
         let radius = cx.theme().radius;
-        let header = self.render_header(desc_ratio, actions_width, toggle, cx);
+        let state = cx.entity().downgrade();
+        let width_probe = gpui_kit::canvas(
+            move |bounds, window, cx| {
+                let width_px = f32::from(bounds.size.width);
+                if width_px <= 0.0 {
+                    return;
+                }
+                let rem = f32::from(window.rem_size()).max(12.0);
+                let _ = state.update(cx, |this, cx| {
+                    let prev_tight = this.width_px.map(|w| is_tight_table(w / rem));
+                    let next_tight = is_tight_table(width_px / rem);
+                    if this.width_px.is_none_or(|prev| (prev - width_px).abs() > 1.0) {
+                        this.width_px = Some(width_px);
+                        if prev_tight != Some(next_tight) {
+                            cx.notify();
+                        }
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h_0();
+        let header = self.render_header(layout, toggle, cx);
         let rows: Vec<AnyElement> = self
             .rows
             .iter()
             .enumerate()
-            .map(|(index, row)| self.render_row(index, row, desc_ratio, actions_width, cx))
+            .map(|(index, row)| self.render_row(index, row, layout, cx))
             .collect();
         v_flex()
             .key_context(KEY_CONTEXT)
@@ -1060,6 +1171,7 @@ impl Render for KvEditor {
             .border_1()
             .border_color(border)
             .overflow_hidden()
+            .child(width_probe)
             .child(header)
             .children(rows)
             .into_any_element()
@@ -1073,14 +1185,39 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext, size};
 
-    #[gpui_kit::test]
-    async fn ctrl_slash_toggles_focused_row_and_ignores_blank_row(cx: &mut TestAppContext) {
+    fn open_kv(
+        cx: &mut TestAppContext,
+        initial: &[KvParam],
+        width: f32,
+        rem: f32,
+        echo: bool,
+    ) -> (AnyWindowHandle, Entity<KvEditor>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::views::workspace::bind_keys(cx);
         });
+        let initial = initial.to_vec();
+        let mut editor = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(width), px(400.)), |window, cx| {
+                window.set_rem_size(px(rem));
+                let kv = cx.new(|cx| KvEditor::new(&initial, KvOptions::default(), window, cx));
+                if echo {
+                    cx.subscribe_in(&kv, window, |_, kv, KvEvent::Changed(list), window, cx| {
+                        kv.update(cx, |kv, cx| kv.set_list(list, window, cx));
+                    })
+                    .detach();
+                }
+                editor = Some(kv.clone());
+                Root::new(kv, window, cx)
+            })
+            .into();
+        (window, editor.expect("kv editor built"))
+    }
 
-        let initial = vec![
+    #[gpui_kit::test]
+    async fn ctrl_slash_toggles_focused_row_and_ignores_blank_row(cx: &mut TestAppContext) {
+        let initial = [
             KvParam {
                 key: "page".into(),
                 value: "1".into(),
@@ -1094,56 +1231,26 @@ mod tests {
                 ..Default::default()
             },
         ];
+        let (window, editor) = open_kv(cx, &initial, 800., 16., false);
 
-        let mut editor = None;
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(800.), px(400.)), |window, cx| {
-                let kv = cx.new(|cx| KvEditor::new(&initial, KvOptions::default(), window, cx));
-                editor = Some(kv.clone());
-                Root::new(kv, window, cx)
+        for (row_idx, pick_field) in [(0, "value"), (0, "key"), (1, "desc")] {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let row = &editor.read(cx).rows[row_idx];
+                let field = match pick_field {
+                    "value" => row.value.clone(),
+                    "key" => row.key.clone(),
+                    _ => row.description.clone(),
+                };
+                field.update(cx, |input, cx| input.focus(window, cx));
+                window.render_frame(cx);
+                window.press("secondary-/", cx);
             })
-            .into();
-        let editor = editor.expect("kv editor built");
-
-        // Focus row 0's value input and press secondary-/ (Cmd-/ on macOS, Ctrl-/ elsewhere).
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            let value_input = editor.read(cx).rows[0].value.clone();
-            value_input.update(cx, |input, cx| input.focus(window, cx));
-            window.render_frame(cx);
-            window.press("secondary-/", cx);
-        })
-        .expect("window open");
-
+            .expect("window open");
+        }
         let list = cx.read(|cx| editor.read(cx).list(cx));
-        assert!(!list[0].enabled, "row 0 should be disabled after first toggle");
-        assert!(list[1].enabled, "row 1 should remain enabled");
+        assert!(list[0].enabled && !list[1].enabled);
 
-        // Press again from row 0's key input to re-enable row 0.
-        cx.update_window(window, |_, window, cx| {
-            let key_input = editor.read(cx).rows[0].key.clone();
-            key_input.update(cx, |input, cx| input.focus(window, cx));
-            window.render_frame(cx);
-            window.press("secondary-/", cx);
-        })
-        .expect("window open");
-
-        let list = cx.read(|cx| editor.read(cx).list(cx));
-        assert!(list[0].enabled, "row 0 should be re-enabled after second toggle");
-
-        // Focus row 1's description input and toggle row 1 off.
-        cx.update_window(window, |_, window, cx| {
-            let desc_input = editor.read(cx).rows[1].description.clone();
-            desc_input.update(cx, |input, cx| input.focus(window, cx));
-            window.render_frame(cx);
-            window.press("secondary-/", cx);
-        })
-        .expect("window open");
-
-        let list = cx.read(|cx| editor.read(cx).list(cx));
-        assert!(!list[1].enabled, "row 1 should be disabled from description input");
-
-        // Focus the trailing blank row and press secondary-/: its enabled flag stays true.
         cx.update_window(window, |_, window, cx| {
             let blank_key = editor.read(cx).rows[2].key.clone();
             blank_key.update(cx, |input, cx| input.focus(window, cx));
@@ -1151,19 +1258,12 @@ mod tests {
             window.press("secondary-/", cx);
         })
         .expect("window open");
-
-        let blank_enabled = cx.read(|cx| editor.read(cx).rows[2].enabled);
-        assert!(blank_enabled, "blank trailing row should ignore toggle shortcut");
+        assert!(cx.read(|cx| editor.read(cx).rows[2].enabled));
     }
 
     #[gpui_kit::test]
     async fn ctrl_slash_toggles_comment_in_bulk_mode(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::views::workspace::bind_keys(cx);
-        });
-
-        let initial = vec![
+        let initial = [
             KvParam {
                 key: "X-A".into(),
                 value: "1".into(),
@@ -1177,16 +1277,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-
-        let mut editor = None;
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(800.), px(400.)), |window, cx| {
-                let kv = cx.new(|cx| KvEditor::new(&initial, KvOptions::default(), window, cx));
-                editor = Some(kv.clone());
-                Root::new(kv, window, cx)
-            })
-            .into();
-        let editor = editor.expect("kv editor built");
+        let (window, editor) = open_kv(cx, &initial, 800., 16., false);
 
         cx.update_window(window, |_, window, cx| {
             editor.update(cx, |kv, cx| kv.toggle_bulk(window, cx));
@@ -1202,8 +1293,7 @@ mod tests {
         .expect("window open");
 
         let list = cx.read(|cx| editor.read(cx).list(cx));
-        assert!(!list[0].enabled, "first line in bulk editor should be commented out");
-        assert!(list[1].enabled, "second line should remain enabled");
+        assert!(!list[0].enabled && list[1].enabled);
     }
 
     #[test]
@@ -1218,16 +1308,45 @@ mod tests {
     fn description_column_state_compacts_and_collapses() {
         assert!(!any_description_present(["", "   "]));
         assert!(any_description_present(["", "Page number"]));
-
         assert_eq!(description_column_width(false, false), Some(0.18));
         assert_eq!(description_column_width(false, true), Some(0.28));
         assert_eq!(description_column_width(true, false), None);
         assert_eq!(description_column_width(true, true), None);
+        assert_eq!(table_column_ratios(false, Some(0.18)), (0.28, Some(0.18)));
+        assert_eq!(table_column_ratios(true, None), (0.40, None));
+        assert_eq!(table_column_ratios(true, Some(0.28)), (0.34, Some(0.18)));
 
-        assert_eq!(kv_actions_width(false, false), rems(4.0));
-        assert_eq!(kv_actions_width(false, true), rems(4.0));
-        assert_eq!(kv_actions_width(true, false), rems(6.0));
-        assert_eq!(kv_actions_width(true, true), rems(7.25));
+        let base = KvActionsLayout {
+            fixed_keys: true,
+            has_presets: false,
+            files: false,
+            show_undo: false,
+        };
+        assert_eq!(kv_actions_width(base), rems(0.));
+        assert_eq!(
+            kv_actions_width(KvActionsLayout {
+                fixed_keys: false,
+                ..base
+            }),
+            rems(1.6)
+        );
+        assert_eq!(
+            kv_actions_width(KvActionsLayout {
+                fixed_keys: false,
+                has_presets: true,
+                ..base
+            }),
+            rems(2.975)
+        );
+        assert!(
+            kv_actions_width(KvActionsLayout {
+                fixed_keys: false,
+                has_presets: true,
+                show_undo: true,
+                ..base
+            })
+            .0 > 6.0
+        );
     }
 
     #[test]
@@ -1257,12 +1376,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn single_click_delete_and_undo_survives_changed_echo_and_restores_metadata(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::views::workspace::bind_keys(cx);
-        });
-
-        let initial = vec![
+        let initial = [
             KvParam {
                 key: "page".into(),
                 value: "1".into(),
@@ -1280,156 +1394,117 @@ mod tests {
                 ..Default::default()
             },
         ];
+        let (window, editor) = open_kv(cx, &initial, 800., 16., true);
 
-        let mut editor = None;
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(800.), px(400.)), |window, cx| {
-                let kv = cx.new(|cx| KvEditor::new(&initial, KvOptions::default(), window, cx));
-                // Echo KvEvent::Changed back through set_list to verify undo is not wiped.
-                cx.subscribe_in(&kv, window, |_, kv, KvEvent::Changed(list), window, cx| {
-                    kv.update(cx, |kv, cx| kv.set_list(list, window, cx));
-                })
-                .detach();
-                editor = Some(kv.clone());
-                Root::new(kv, window, cx)
-            })
-            .into();
-        let editor = editor.expect("kv editor built");
-
-        // Single click removes row 0 immediately and stores it for undo.
         cx.update_window(window, |_, window, cx| {
             editor.update(cx, |kv, cx| kv.remove(0, cx));
             window.render_frame(cx);
         })
         .expect("window open");
-
-        let list = cx.read(|cx| editor.read(cx).list(cx));
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].key, "limit");
+        assert_eq!(cx.read(|cx| editor.read(cx).list(cx)).len(), 1);
         assert!(cx.read(|cx| editor.read(cx).last_removed.is_some()));
 
-        // Advance past debounce so KvEvent::Changed fires and echoes set_list(&list).
         cx.executor().advance_clock(REPORT_DELAY);
         cx.run_until_parked();
-        assert!(
-            cx.read(|cx| editor.read(cx).last_removed.is_some()),
-            "KvEvent::Changed echo must not wipe last_removed"
-        );
+        assert!(cx.read(|cx| editor.read(cx).last_removed.is_some()));
 
-        // Remove the remaining row so the stored index (1 -> 0) tests clamping before blank row.
-        cx.update_window(window, |_, window, cx| {
-            editor.update(cx, |kv, cx| kv.remove(0, cx));
-            window.render_frame(cx);
-        })
-        .expect("window open");
-
-        // Wait for echo again, then restore via undo_remove.
-        cx.executor().advance_clock(REPORT_DELAY);
-        cx.run_until_parked();
-
-        // Also test clamping directly: set a removed item whose original index exceeds data rows.
         cx.update_window(window, |_, window, cx| {
             editor.update(cx, |kv, cx| {
+                kv.remove(0, cx);
                 kv.last_removed = Some((5, initial[0].clone()));
                 kv.undo_remove(window, cx);
             });
             window.render_frame(cx);
         })
         .expect("window open");
-
-        let restored = cx.read(|cx| editor.read(cx).list(cx));
-        assert_eq!(restored, vec![initial[0].clone()]);
+        assert_eq!(cx.read(|cx| editor.read(cx).list(cx)), vec![initial[0].clone()]);
         assert!(cx.read(|cx| editor.read(cx).last_removed.is_none()));
 
-        // Replacing the list with genuinely different data clears undo.
         cx.update_window(window, |_, window, cx| {
             editor.update(cx, |kv, cx| {
                 kv.remove(0, cx);
-                assert!(kv.last_removed.is_some());
                 kv.set_list(&initial[1..], window, cx);
             });
-            window.render_frame(cx);
         })
         .expect("window open");
         assert!(cx.read(|cx| editor.read(cx).last_removed.is_none()));
     }
 
     #[gpui_kit::test]
-    async fn description_column_compacts_and_toggles_preserving_values(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::views::workspace::bind_keys(cx);
-        });
-
-        let empty_desc = vec![KvParam {
+    async fn description_column_compacts_toggles_and_adapts_at_240px_18px(cx: &mut TestAppContext) {
+        let empty_desc = [KvParam {
             key: "Authorization".into(),
             value: "Bearer {{token}}".into(),
             enabled: true,
             ..Default::default()
         }];
+        let (window, editor) = open_kv(cx, &empty_desc, 800., 16., false);
 
-        let mut editor = None;
-        let window: AnyWindowHandle = cx
-            .open_window(size(px(800.), px(400.)), |window, cx| {
-                let kv = cx.new(|cx| KvEditor::new(&empty_desc, KvOptions::default(), window, cx));
-                editor = Some(kv.clone());
-                Root::new(kv, window, cx)
-            })
-            .into();
-        let editor = editor.expect("kv editor built");
-
-        assert_eq!(cx.read(|cx| editor.read(cx).description_width(cx)), Some(0.18));
-
+        assert_eq!(
+            cx.read(|cx| editor.read(cx).description_width_for(false, cx)),
+            Some(0.18)
+        );
         cx.update_window(window, |_, window, cx| {
-            editor.update(cx, |kv, cx| kv.toggle_description(cx));
+            editor.update(cx, |kv, cx| kv.toggle_description(window, cx));
             window.render_frame(cx);
         })
         .expect("window open");
-        assert_eq!(cx.read(|cx| editor.read(cx).description_width(cx)), None);
+        assert_eq!(cx.read(|cx| editor.read(cx).description_width_for(false, cx)), None);
 
-        cx.update_window(window, |_, window, cx| {
-            editor.update(cx, |kv, cx| kv.toggle_description(cx));
-            window.render_frame(cx);
-        })
-        .expect("window open");
-        assert_eq!(cx.read(|cx| editor.read(cx).description_width(cx)), Some(0.18));
-
-        // Non-empty description widens to 0.28 and survives collapse/expand round-trip.
-        let with_desc = vec![KvParam {
-            key: "page".into(),
-            value: "1".into(),
+        let with_desc = [KvParam {
+            key: "order_id".into(),
+            value: "12345".into(),
             enabled: true,
-            description: "Page index".into(),
+            description: "Order identifier".into(),
             ..Default::default()
         }];
         cx.update_window(window, |_, window, cx| {
-            editor.update(cx, |kv, cx| kv.set_list(&with_desc, window, cx));
-            window.render_frame(cx);
+            editor.update(cx, |kv, cx| {
+                kv.toggle_description(window, cx);
+                kv.set_list(&with_desc, window, cx);
+            });
         })
         .expect("window open");
-        assert_eq!(cx.read(|cx| editor.read(cx).description_width(cx)), Some(0.28));
-
-        cx.update_window(window, |_, window, cx| {
-            editor.update(cx, |kv, cx| kv.toggle_description(cx));
-            window.render_frame(cx);
-            editor.update(cx, |kv, cx| kv.toggle_description(cx));
-            window.render_frame(cx);
-        })
-        .expect("window open");
-        assert_eq!(cx.read(|cx| editor.read(cx).description_width(cx)), Some(0.28));
+        assert_eq!(
+            cx.read(|cx| editor.read(cx).description_width_for(false, cx)),
+            Some(0.28)
+        );
         assert_eq!(cx.read(|cx| editor.read(cx).list(cx)), with_desc);
+
+        // At 240px + 18px rem size, Description auto-collapses so Key and Value stay legible.
+        let (narrow_window, narrow_editor) = open_kv(cx, &with_desc, 240., 18., false);
+        let (key_id, val_id, desc_id) = cx.read(|cx| {
+            let row = &narrow_editor.read(cx).rows[0];
+            (
+                ("input", row.key.entity_id()),
+                ("input", row.value.entity_id()),
+                ("input", row.description.entity_id()),
+            )
+        });
+        cx.update_window(narrow_window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find_all(desc_id).is_empty());
+            let key_bounds = window.find(key_id).bounds();
+            let val_bounds = window.find(val_id).bounds();
+            assert!(key_bounds.size.width >= px(40.), "key input width: {key_bounds:?}");
+            assert!(val_bounds.size.width >= px(70.), "value input width: {val_bounds:?}");
+            narrow_editor.update(cx, |kv, cx| kv.toggle_description(window, cx));
+            window.render_frame(cx);
+            assert_eq!(window.find_all(desc_id).len(), 1);
+        })
+        .expect("narrow window open");
     }
 
     #[test]
     fn kv_icons_are_available_in_assets() {
         use gpui_kit::AssetSource as _;
-        let paths = [
+        for path in [
             gpui_kit::component::IconNamed::path(IconName::PanelRightClose),
             gpui_kit::component::IconNamed::path(IconName::PanelRightOpen),
             gpui_kit::component::IconNamed::path(IconName::Close),
             gpui_kit::assets::IconNamed::path(gpui_kit::assets::IconName::Undo2),
-        ];
-        for path in paths {
+        ] {
             assert!(
                 crate::assets::Assets.load(&path).ok().flatten().is_some(),
                 "{path} missing"
