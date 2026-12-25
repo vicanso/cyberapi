@@ -13,6 +13,23 @@ use rquickjs::function::{Opt, Rest, This};
 use rquickjs::object::{Accessor, Property};
 use rquickjs::{Ctx, Error, FromJs as _, Function, Object, Result, String as JsString, Value};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Clone, Default)]
+pub(crate) struct ExpectProtos<'js> {
+    pub base: Option<Object<'js>>,
+    pub response: Option<Object<'js>>,
+}
+
+pub(crate) type ExpectProtosRef<'js> = Rc<RefCell<ExpectProtos<'js>>>;
+
+impl<'js> ExpectProtos<'js> {
+    pub(crate) fn clear(&mut self) {
+        self.base = None;
+        self.response = None;
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct ExpectMeta {
@@ -150,6 +167,7 @@ pub(crate) fn extract_js_error_message<'js>(ctx: &Ctx<'js>, exc: &Value<'js>) ->
 pub(crate) fn js_pm_expect<'js>(
     ctx: &Ctx<'js>,
     shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
     actual: Opt<Value<'js>>,
     msg: Opt<Value<'js>>,
 ) -> Result<Value<'js>> {
@@ -171,13 +189,14 @@ pub(crate) fn js_pm_expect<'js>(
         include_mode: false,
         is_response_chain: false,
     };
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
 pub(crate) fn build_response_to<'js>(
     ctx: &Ctx<'js>,
     response_obj: Value<'js>,
     shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
 ) -> Result<Object<'js>> {
     let state = ExpectState {
         actual: response_obj,
@@ -191,24 +210,63 @@ pub(crate) fn build_response_to<'js>(
         include_mode: false,
         is_response_chain: true,
     };
-    build_expect_with_include_and_length(ctx, shared, state)
+    build_expect_with_include_and_length(ctx, shared, protos, state)
 }
 
-fn attach_expect_chains<'js>(ctx: &Ctx<'js>, shared: &SharedState, obj: &Object<'js>, is_response: bool) -> Result<()> {
+fn ensure_expect_proto<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    is_response: bool,
+) -> Result<Object<'js>> {
+    if !is_response && let Some(base) = protos.borrow().base.as_ref() {
+        return Ok(base.clone());
+    }
+    if is_response && let Some(resp) = protos.borrow().response.as_ref() {
+        return Ok(resp.clone());
+    }
+
+    let base = if let Some(existing) = protos.borrow().base.as_ref() {
+        existing.clone()
+    } else {
+        let proto = Object::new(ctx.clone())?;
+        attach_expect_chains(ctx, shared, protos, &proto)?;
+        protos.borrow_mut().base = Some(proto.clone());
+        proto
+    };
+
+    if !is_response {
+        return Ok(base);
+    }
+
+    let resp_proto = Object::new_proto(ctx.clone(), Some(&base))?;
+    attach_response_assertions(ctx, &resp_proto, shared)?;
+    protos.borrow_mut().response = Some(resp_proto.clone());
+    Ok(resp_proto)
+}
+
+fn attach_expect_chains<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    obj: &Object<'js>,
+) -> Result<()> {
     for prop in [
         "to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does",
         "still", "also",
     ] {
         let sh = shared.clone();
+        let pr = protos.clone();
         obj.prop(
             prop,
-            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_chain_same(&c, &sh, this)).configurable(),
+            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_chain_same(&c, &sh, &pr, this))
+                .configurable(),
         )?;
     }
 
-    type ModifierGetter = for<'a> fn(&Ctx<'a>, &SharedState, This<Value<'a>>) -> Result<Value<'a>>;
+    type ModifierGetter =
+        for<'a> fn(&Ctx<'a>, &SharedState, &ExpectProtosRef<'a>, This<Value<'a>>) -> Result<Value<'a>>;
     type PropAssertGetter<'a> = fn(Ctx<'a>, This<Value<'a>>) -> Result<Value<'a>>;
-    type ExpectMethodFn<'a> = fn(Ctx<'a>, This<Value<'a>>, Rest<Value<'a>>) -> Result<Value<'a>>;
 
     let modifiers: [(&str, ModifierGetter); 6] = [
         ("not", get_mod_not),
@@ -220,9 +278,10 @@ fn attach_expect_chains<'js>(ctx: &Ctx<'js>, shared: &SharedState, obj: &Object<
     ];
     for (name, getter) in modifiers {
         let sh = shared.clone();
+        let pr = protos.clone();
         obj.prop(
             name,
-            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| getter(&c, &sh, this)).configurable(),
+            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| getter(&c, &sh, &pr, this)).configurable(),
         )?;
     }
 
@@ -239,6 +298,17 @@ fn attach_expect_chains<'js>(ctx: &Ctx<'js>, shared: &SharedState, obj: &Object<
     for (name, getter) in prop_asserts {
         obj.prop(name, Accessor::from(getter).configurable())?;
     }
+
+    attach_expect_methods(ctx, shared, protos, obj)
+}
+
+fn attach_expect_methods<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    obj: &Object<'js>,
+) -> Result<()> {
+    type ExpectMethodFn<'a> = fn(Ctx<'a>, This<Value<'a>>, Rest<Value<'a>>) -> Result<Value<'a>>;
 
     let methods: [(&str, ExpectMethodFn<'js>, usize); 33] = [
         ("equal", method_equal, 1),
@@ -280,20 +350,35 @@ fn attach_expect_chains<'js>(ctx: &Ctx<'js>, shared: &SharedState, obj: &Object<
     }
 
     let sh_prop = shared.clone();
+    let pr_prop = protos.clone();
     obj.set(
         "property",
         Function::new(
             ctx.clone(),
             move |c: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'js>>| {
-                method_property(&c, &sh_prop, this, &args.0)
+                method_property(&c, &sh_prop, &pr_prop, this, &args.0)
             },
         )?
         .with_length(2)?,
     )?;
 
-    if is_response {
-        attach_response_assertions(ctx, obj, shared)?;
+    let sh_len = shared.clone();
+    let pr_len = protos.clone();
+    obj.prop(
+        "lengthOf",
+        Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_length_of(&c, &sh_len, &pr_len, this))
+            .configurable(),
+    )?;
+    for name in ["include", "includes", "contain", "contains"] {
+        let sh_inc = shared.clone();
+        let pr_inc = protos.clone();
+        obj.prop(
+            name,
+            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_include_fn(&c, &sh_inc, &pr_inc, this))
+                .configurable(),
+        )?;
     }
+
     Ok(())
 }
 
@@ -319,73 +404,99 @@ pub(crate) fn expect_state<'js>(ctx: &Ctx<'js>, this: &Value<'js>) -> Result<Exp
 pub(crate) fn build_expect_with_include_and_length<'js>(
     ctx: &Ctx<'js>,
     shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
     state: ExpectState<'js>,
 ) -> Result<Object<'js>> {
     let meta_json = state.meta_json();
-    let is_resp = state.is_response_chain;
-    let obj = Object::new(ctx.clone())?;
+    let proto = ensure_expect_proto(ctx, shared, protos, state.is_response_chain)?;
+    let obj = Object::new_proto(ctx.clone(), Some(&proto))?;
     obj.prop("__expectMeta", Property::from(meta_json))?;
     obj.prop("__actual", Property::from(state.actual))?;
-    attach_expect_chains(ctx, shared, &obj, is_resp)?;
-
-    let sh_len = shared.clone();
-    obj.prop(
-        "lengthOf",
-        Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_length_of(&c, &sh_len, this)).configurable(),
-    )?;
-    for name in ["include", "includes", "contain", "contains"] {
-        let sh_inc = shared.clone();
-        obj.prop(
-            name,
-            Accessor::from(move |c: Ctx<'js>, this: This<Value<'js>>| get_include_fn(&c, &sh_inc, this)).configurable(),
-        )?;
-    }
-
     Ok(obj)
 }
 
-fn get_chain_same<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_chain_same<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let state = expect_state(ctx, &this.0)?;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_mod_not<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_mod_not<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let mut state = expect_state(ctx, &this.0)?;
     state.negated = !state.negated;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_mod_deep<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_mod_deep<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let mut state = expect_state(ctx, &this.0)?;
     state.deep = true;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_mod_nested<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_mod_nested<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let mut state = expect_state(ctx, &this.0)?;
     state.nested = true;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_mod_own<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_mod_own<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let mut state = expect_state(ctx, &this.0)?;
     state.own = true;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_mod_any<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_mod_any<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let mut state = expect_state(ctx, &this.0)?;
     state.any = true;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_mod_all<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_mod_all<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let mut state = expect_state(ctx, &this.0)?;
     state.all = true;
-    build_expect_with_include_and_length(ctx, shared, state).map(Object::into_value)
+    build_expect_with_include_and_length(ctx, shared, protos, state).map(Object::into_value)
 }
 
-fn get_length_of<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_length_of<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let state = expect_state(ctx, &this.0)?;
     let len = length_of(ctx, &state.actual)?;
     let len_state = ExpectState {
@@ -400,7 +511,7 @@ fn get_length_of<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js
         include_mode: false,
         is_response_chain: false,
     };
-    let chain_obj = build_expect_with_include_and_length(ctx, shared, len_state)?;
+    let chain_obj = build_expect_with_include_and_length(ctx, shared, protos, len_state)?;
     let fn_obj = Function::new(ctx.clone(), call_length_of)?.with_length(1)?;
     fn_obj.prop("__expectState", Property::from(chain_obj.clone()))?;
     for prop in [
@@ -450,11 +561,16 @@ fn call_length_of<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Rest<Value<'
     Ok(this.0)
 }
 
-fn get_include_fn<'js>(ctx: &Ctx<'js>, shared: &SharedState, this: This<Value<'js>>) -> Result<Value<'js>> {
+fn get_include_fn<'js>(
+    ctx: &Ctx<'js>,
+    shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
+    this: This<Value<'js>>,
+) -> Result<Value<'js>> {
     let state = expect_state(ctx, &this.0)?;
     let mut keys_state = state;
     keys_state.include_mode = true;
-    let chain_obj = build_expect_with_include_and_length(ctx, shared, keys_state)?;
+    let chain_obj = build_expect_with_include_and_length(ctx, shared, protos, keys_state)?;
     let fn_obj = Function::new(ctx.clone(), method_include)?.with_length(1)?;
     fn_obj.prop("__expectState", Property::from(chain_obj.clone()))?;
     for prop in ["keys", "key", "not", "deep", "any", "all"] {

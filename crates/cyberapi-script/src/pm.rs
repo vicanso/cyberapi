@@ -2,8 +2,8 @@
 //! `pm.collectionVariables`, `pm.globals`, `pm.request`, `pm.cookies`,
 //! `pm.response`, `pm.info`, `pm.test`, `pm.expect`) and disabled call traps.
 
-use crate::expect::{build_response_to, js_pm_expect, js_pm_test};
-use crate::lazy::define_lazy_property;
+use crate::expect::{ExpectProtosRef, build_response_to, js_pm_expect, js_pm_test};
+use crate::lazy::{define_lazy_global, define_lazy_property};
 use crate::pm_request::build_request;
 use crate::shared::{SharedExportsRef, replace_in_with_shared};
 use crate::state::{
@@ -15,15 +15,91 @@ use rquickjs::function::Opt;
 use rquickjs::object::{Accessor, Property};
 use rquickjs::{Ctx, Function, Object, Result, Value};
 use serde_json::Value as JsonValue;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-pub(crate) fn install<'js>(ctx: &Ctx<'js>, state: &SharedState, shared: &SharedExportsRef<'js>) -> Result<()> {
+pub(crate) type PmCacheRef<'js> = Rc<RefCell<Option<Object<'js>>>>;
+
+pub(crate) fn install<'js>(
+    ctx: &Ctx<'js>,
+    state: &SharedState,
+    shared: &SharedExportsRef<'js>,
+    pm_cache: &PmCacheRef<'js>,
+    expect_protos: &ExpectProtosRef<'js>,
+) -> Result<()> {
+    let st_pm = state.clone();
+    let sh_pm = shared.clone();
+    let cache_pm = pm_cache.clone();
+    let protos_pm = expect_protos.clone();
+    define_lazy_global(ctx, "pm", move |c| {
+        get_or_build_pm(c, &st_pm, &sh_pm, &cache_pm, &protos_pm).map(Object::into_value)
+    })?;
+
+    let st_ins = state.clone();
+    let sh_ins = shared.clone();
+    let cache_ins = pm_cache.clone();
+    let protos_ins = expect_protos.clone();
+    define_lazy_global(ctx, "insomnia", move |c| {
+        get_or_build_pm(c, &st_ins, &sh_ins, &cache_ins, &protos_ins).map(Object::into_value)
+    })?;
+
+    let st_gtest = state.clone();
+    define_lazy_global(ctx, "test", move |c| {
+        let st = st_gtest.clone();
+        Function::new(
+            c.clone(),
+            move |ctx_in: Ctx<'js>, name: Opt<Value<'js>>, cb: Opt<Value<'js>>| js_pm_test(&ctx_in, &st, name, cb),
+        )?
+        .with_length(2)
+        .map(Function::into_value)
+    })?;
+
+    let st_gexpect = state.clone();
+    let protos_gexpect = expect_protos.clone();
+    define_lazy_global(ctx, "expect", move |c| {
+        let st = st_gexpect.clone();
+        let pr = protos_gexpect.clone();
+        Function::new(
+            c.clone(),
+            move |ctx_in: Ctx<'js>, actual: Opt<Value<'js>>, msg: Opt<Value<'js>>| {
+                js_pm_expect(&ctx_in, &st, &pr, actual, msg)
+            },
+        )?
+        .with_length(2)
+        .map(Function::into_value)
+    })?;
+    Ok(())
+}
+
+fn get_or_build_pm<'js>(
+    ctx: &Ctx<'js>,
+    state: &SharedState,
+    shared: &SharedExportsRef<'js>,
+    pm_cache: &PmCacheRef<'js>,
+    expect_protos: &ExpectProtosRef<'js>,
+) -> Result<Object<'js>> {
+    if let Some(existing) = pm_cache.borrow().as_ref() {
+        return Ok(existing.clone());
+    }
+    let pm = build_pm_object(ctx, state, shared, expect_protos)?;
+    *pm_cache.borrow_mut() = Some(pm.clone());
+    Ok(pm)
+}
+
+fn build_pm_object<'js>(
+    ctx: &Ctx<'js>,
+    state: &SharedState,
+    shared: &SharedExportsRef<'js>,
+    expect_protos: &ExpectProtosRef<'js>,
+) -> Result<Object<'js>> {
     let pm = Object::new(ctx.clone())?;
 
     let st_resp = state.clone();
+    let pr_resp = expect_protos.clone();
     pm.prop(
         "response",
-        Accessor::from(move |c: Ctx<'js>| pm_response_getter(&c, &st_resp))
+        Accessor::from(move |c: Ctx<'js>| pm_response_getter(&c, &st_resp, &pr_resp))
             .enumerable()
             .configurable(),
     )?;
@@ -39,11 +115,14 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, state: &SharedState, shared: &SharedE
     )?;
 
     let st_expect = state.clone();
+    let pr_expect = expect_protos.clone();
     pm.set(
         "expect",
         Function::new(
             ctx.clone(),
-            move |c: Ctx<'js>, actual: Opt<Value<'js>>, msg: Opt<Value<'js>>| js_pm_expect(&c, &st_expect, actual, msg),
+            move |c: Ctx<'js>, actual: Opt<Value<'js>>, msg: Opt<Value<'js>>| {
+                js_pm_expect(&c, &st_expect, &pr_expect, actual, msg)
+            },
         )?
         .with_length(2)?,
     )?;
@@ -79,32 +158,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, state: &SharedState, shared: &SharedE
     define_lazy_property(&pm, "info", move |c| build_info(c, &st_info).map(Object::into_value))?;
 
     define_lazy_property(&pm, "execution", build_execution)?;
-
-    let globals = ctx.globals();
-    globals.prop("pm", Property::from(pm.clone()).writable().enumerable().configurable())?;
-    globals.prop("insomnia", Property::from(pm).writable().enumerable().configurable())?;
-
-    let st_gtest = state.clone();
-    globals.set(
-        "test",
-        Function::new(
-            ctx.clone(),
-            move |c: Ctx<'js>, name: Opt<Value<'js>>, cb: Opt<Value<'js>>| js_pm_test(&c, &st_gtest, name, cb),
-        )?
-        .with_length(2)?,
-    )?;
-    let st_gexpect = state.clone();
-    globals.set(
-        "expect",
-        Function::new(
-            ctx.clone(),
-            move |c: Ctx<'js>, actual: Opt<Value<'js>>, msg: Opt<Value<'js>>| {
-                js_pm_expect(&c, &st_gexpect, actual, msg)
-            },
-        )?
-        .with_length(2)?,
-    )?;
-    Ok(())
+    Ok(pm)
 }
 
 fn build_execution<'js>(ctx: &Ctx<'js>) -> Result<Value<'js>> {
@@ -295,7 +349,11 @@ fn build_info<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Object<'js>> {
     Ok(obj)
 }
 
-fn pm_response_getter<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<'js>> {
+fn pm_response_getter<'js>(
+    ctx: &Ctx<'js>,
+    state: &SharedState,
+    expect_protos: &ExpectProtosRef<'js>,
+) -> Result<Value<'js>> {
     let resp = require_post_phase(ctx, state)?;
 
     let headers_obj = Object::new(ctx.clone())?;
@@ -413,7 +471,7 @@ fn pm_response_getter<'js>(ctx: &Ctx<'js>, state: &SharedState) -> Result<Value<
         .with_length(0)?,
     )?;
 
-    let to_chain = build_response_to(ctx, obj.clone().into_value(), state)?;
+    let to_chain = build_response_to(ctx, obj.clone().into_value(), state, expect_protos)?;
     obj.set("to", to_chain)?;
     Ok(obj.into_value())
 }

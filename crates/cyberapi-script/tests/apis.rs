@@ -297,13 +297,25 @@ fn pre_phase_blocks_response_access_and_reports_forbidden_api() {
 fn lazy_globals_and_properties_keep_identity_and_allow_overwrite() {
     let script = r#"
         if (!('CryptoJS' in globalThis)) throw new Error('missing CryptoJS property');
+        if (!('pm' in globalThis)) throw new Error('missing pm property');
+        if (!('insomnia' in globalThis)) throw new Error('missing insomnia property');
+        if (!('expect' in globalThis)) throw new Error('missing expect property');
+        if (!('test' in globalThis)) throw new Error('missing test property');
+        if (typeof expect !== 'function') throw new Error('expect must be callable');
+        if (typeof test !== 'function') throw new Error('test must be callable');
+        if (pm !== insomnia) throw new Error('pm/insomnia root identity mismatch');
         if (pm.request !== pm.request) throw new Error('pm.request identity mismatch');
         if (pm.variables !== insomnia.variables) throw new Error('pm/insomnia identity mismatch');
         if (CryptoJS.SHA256('abc').toString().length !== 64) throw new Error('bad sha256');
+        expect(1 + 1).to.equal(2);
         CryptoJS = 7;
         if (CryptoJS !== 7) throw new Error('overwrite failed');
-        pm.environment = { custom: 42 };
-        if (pm.environment.custom !== 42) throw new Error('pm property overwrite failed');
+        expect = 9;
+        if (expect !== 9) throw new Error('expect overwrite failed');
+        pm = 11;
+        if (pm !== 11 || typeof insomnia !== 'object') throw new Error('pm overwrite broke insomnia');
+        insomnia.environment = { custom: 42 };
+        if (insomnia.environment.custom !== 42) throw new Error('pm property overwrite failed');
     "#;
     let out = run_phase_in_process(base_input(ScriptPhase::PreRequest, script));
     assert_eq!(out.error, None);

@@ -1,11 +1,13 @@
 //! QuickJS VM setup, runtime limits (64 MiB memory, stack, 8 MiB ArrayBuffer,
 //! 1,000 ms wall-clock + op-budget interrupt handler), and sequential layer execution.
 
+use crate::expect::{ExpectProtos, ExpectProtosRef};
+use crate::pm::PmCacheRef;
 use crate::shared::{NoExternalModuleLoader, SharedExports, SharedExportsRef};
 use crate::state::{FORBIDDEN_PREFIX, LayerState, SharedState, format_js_value};
 use cyberapi_core::script::{
     MAX_SCRIPT_SOURCE_BYTES, ScriptError, ScriptErrorKind, ScriptLayer, ScriptPhase, ScriptPhaseInput,
-    ScriptPhaseOutput, ScriptScope, ScriptTestResult,
+    ScriptPhaseOutput, ScriptScope, ScriptTestResult, SharedTemplateOutcome,
 };
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
@@ -13,16 +15,15 @@ use rquickjs::function::{Opt, This};
 use rquickjs::{Context, Ctx, Error, FromJs, Function, Runtime, String as JsString, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
 use web_time::Instant;
 
 const MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_STACK_BYTES: usize = 256 * 1024;
 // 800 ms keeps QuickJS inside the 1,000 ms host runner / worker watchdog so
 // hung regex loops abort cleanly inside the VM instead of abandoning threads.
-const SCRIPT_TIMEOUT: Duration = Duration::from_millis(800);
+const SCRIPT_TIMEOUT_NS: u64 = 800_000_000;
 // QuickJS polls `interrupt_handler` every 10,000 bytecode jumps (`JS_INTERRUPT_COUNTER_INIT`).
 // 200 bytecode polls (~2M jumps, 20x the old 100k Boa loop budget) plus 1 poll per 50
 // `RegExp.prototype.exec` calls (~10k regex invocations) terminates spin loops in ~1-15 ms
@@ -36,20 +37,84 @@ const OOM_PROBE: &str = match std::str::from_utf8(&[b' '; 64 * 1024]) {
     Err(_) => "",
 };
 
+static TIME_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn now_ns() -> u64 {
+    let elapsed = TIME_EPOCH.get_or_init(Instant::now).elapsed().as_nanos();
+    u64::try_from(elapsed).unwrap_or(u64::MAX)
+}
+
 #[derive(Default)]
 pub(crate) struct InterruptState {
+    pub started_ns: AtomicU64,
     pub bytecode_polls: AtomicU64,
     pub regexp_calls: AtomicU64,
     pub regexp_depth: AtomicU32,
     pub timed_out: AtomicBool,
     pub op_budget_exceeded: AtomicBool,
+    pub limit_error: AtomicBool,
 }
 
-struct ClearSharedOnDrop<'a, 'js>(&'a SharedExportsRef<'js>);
+impl InterruptState {
+    pub(crate) fn new() -> Self {
+        let state = Self::default();
+        state.reset();
+        state
+    }
 
-impl Drop for ClearSharedOnDrop<'_, '_> {
+    pub(crate) fn reset(&self) {
+        self.started_ns.store(now_ns(), Ordering::Relaxed);
+        self.bytecode_polls.store(0, Ordering::Relaxed);
+        self.regexp_calls.store(0, Ordering::Relaxed);
+        self.regexp_depth.store(0, Ordering::Relaxed);
+        self.timed_out.store(false, Ordering::Relaxed);
+        self.op_budget_exceeded.store(false, Ordering::Relaxed);
+        self.limit_error.store(false, Ordering::Relaxed);
+    }
+
+    fn elapsed_ns(&self) -> u64 {
+        now_ns().saturating_sub(self.started_ns.load(Ordering::Relaxed))
+    }
+
+    fn should_discard_runtime(&self) -> bool {
+        self.timed_out.load(Ordering::Relaxed)
+            || self.op_budget_exceeded.load(Ordering::Relaxed)
+            || self.limit_error.load(Ordering::Relaxed)
+    }
+}
+
+struct WarmRuntime {
+    rt: Runtime,
+    interrupt: Arc<InterruptState>,
+}
+
+thread_local! {
+    static WARM_RUNTIME: RefCell<Option<WarmRuntime>> = const { RefCell::new(None) };
+}
+
+struct SandboxCaches<'js> {
+    shared: SharedExportsRef<'js>,
+    pm: PmCacheRef<'js>,
+    expect_protos: ExpectProtosRef<'js>,
+}
+
+impl<'js> SandboxCaches<'js> {
+    fn new() -> Self {
+        Self {
+            shared: Rc::new(RefCell::new(SharedExports::default())),
+            pm: Rc::new(RefCell::new(None)),
+            expect_protos: Rc::new(RefCell::new(ExpectProtos::default())),
+        }
+    }
+}
+
+struct ClearCachesOnDrop<'a, 'js>(&'a SandboxCaches<'js>);
+
+impl Drop for ClearCachesOnDrop<'_, '_> {
     fn drop(&mut self) {
-        self.0.borrow_mut().clear();
+        self.0.shared.borrow_mut().clear();
+        *self.0.pm.borrow_mut() = None;
+        self.0.expect_protos.borrow_mut().clear();
     }
 }
 
@@ -185,9 +250,7 @@ pub(crate) fn run_phase_in_process(input: ScriptPhaseInput) -> ScriptPhaseOutput
     }
 }
 
-fn new_sandbox_runtime(
-    scope: &ScriptScope,
-) -> std::result::Result<(Runtime, Context, Arc<InterruptState>), Box<ScriptError>> {
+fn create_warm_runtime(scope: &ScriptScope) -> std::result::Result<WarmRuntime, Box<ScriptError>> {
     let map_init_err = |err: rquickjs::Error| {
         Box::new(ScriptError {
             kind: ScriptErrorKind::RuntimeLimit,
@@ -204,11 +267,10 @@ fn new_sandbox_runtime(
     rt.set_max_stack_size(MAX_STACK_BYTES);
     rt.set_loader(NoExternalModuleLoader, NoExternalModuleLoader);
 
-    let interrupt = Arc::new(InterruptState::default());
+    let interrupt = Arc::new(InterruptState::new());
     let interrupt_cb = Arc::clone(&interrupt);
-    let started = Instant::now();
     rt.set_interrupt_handler(Some(Box::new(move || {
-        if started.elapsed() >= SCRIPT_TIMEOUT {
+        if interrupt_cb.elapsed_ns() >= SCRIPT_TIMEOUT_NS {
             interrupt_cb.timed_out.store(true, Ordering::Relaxed);
             return true;
         }
@@ -222,8 +284,58 @@ fn new_sandbox_runtime(
         false
     })));
 
-    let ctx = Context::full(&rt).map_err(map_init_err)?;
-    Ok((rt, ctx, interrupt))
+    Ok(WarmRuntime { rt, interrupt })
+}
+
+fn with_warm_context<T, F>(scope: &ScriptScope, f: F) -> std::result::Result<T, Box<ScriptError>>
+where
+    F: for<'js> FnOnce(&Ctx<'js>, &Arc<InterruptState>) -> std::result::Result<T, Box<ScriptError>>,
+{
+    let warm = match WARM_RUNTIME.with(|cell| cell.borrow_mut().take()) {
+        Some(warm) => warm,
+        None => create_warm_runtime(scope)?,
+    };
+
+    warm.interrupt.reset();
+
+    let context = match Context::full(&warm.rt) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            drop(warm);
+            return Err(Box::new(ScriptError {
+                kind: ScriptErrorKind::MemoryLimit,
+                scope: scope.clone(),
+                message: err.to_string(),
+                line: None,
+                column: None,
+                stack: None,
+            }));
+        }
+    };
+
+    let res = context.with(|ctx| f(&ctx, &warm.interrupt));
+    drop(context);
+
+    let discard = warm.interrupt.should_discard_runtime()
+        || matches!(
+            &res,
+            Err(err)
+                if matches!(
+                    err.kind,
+                    ScriptErrorKind::MemoryLimit | ScriptErrorKind::RuntimeLimit | ScriptErrorKind::Timeout
+                )
+        );
+
+    if discard {
+        drop(warm);
+    } else {
+        warm.rt.run_gc();
+        WARM_RUNTIME.with(|cell| {
+            *cell.borrow_mut() = Some(warm);
+        });
+    }
+
+    res
 }
 
 struct RegexpDepthGuard<'a>(&'a AtomicU32);
@@ -275,26 +387,44 @@ fn install_sandbox<'js>(
     scope: &ScriptScope,
     shared_layers: &[ScriptLayer],
     state: &SharedState,
-    shared_ref: &SharedExportsRef<'js>,
+    caches: &SandboxCaches<'js>,
     interrupt: &Arc<InterruptState>,
 ) -> std::result::Result<(), Box<ScriptError>> {
     install_regexp_guard(ctx, interrupt).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
     crate::web_globals::install(ctx, state).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
-    crate::pm::install(ctx, state, shared_ref).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
-    crate::bruno::install(ctx, state, shared_ref).map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
+    crate::pm::install(ctx, state, &caches.shared, &caches.pm, &caches.expect_protos)
+        .map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
+    crate::bruno::install(ctx, state, &caches.shared)
+        .map_err(|e| Box::new(classify_error(ctx, e, scope, interrupt)))?;
 
     let has_shared = shared_layers
         .iter()
         .any(|l| !l.source.trim().is_empty() || l.source.len() > MAX_SCRIPT_SOURCE_BYTES);
     if has_shared {
         let loaded = crate::shared::load_shared_layers(ctx, shared_layers, state, interrupt)?;
-        *shared_ref.borrow_mut() = loaded;
+        *caches.shared.borrow_mut() = loaded;
     }
     state.borrow_mut().scope = scope.clone();
     Ok(())
 }
 
 fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
+    if input
+        .shared_layers
+        .iter()
+        .all(|l| l.source.trim().is_empty() && l.source.len() <= MAX_SCRIPT_SOURCE_BYTES)
+    {
+        return ScriptPhaseOutput {
+            request: input.request,
+            runtime: input.variables.runtime,
+            mutations: Vec::new(),
+            logs: Vec::new(),
+            tests: Vec::new(),
+            template_results: vec![SharedTemplateOutcome::Unknown; input.template_calls.len()],
+            error: None,
+        };
+    }
+
     let started_at = Instant::now();
     let scope = input
         .shared_layers
@@ -328,25 +458,20 @@ fn eval_template_calls(input: ScriptPhaseInput) -> ScriptPhaseOutput {
     let state_rc = Rc::new(RefCell::new(state));
     let mut results = Vec::with_capacity(input.template_calls.len());
 
-    let error = match new_sandbox_runtime(&scope) {
-        Ok((_rt, context, interrupt)) => context.with(|ctx| {
-            let shared_ref: SharedExportsRef<'_> = Rc::new(RefCell::new(SharedExports::default()));
-            let _clear = ClearSharedOnDrop(&shared_ref);
-            match install_sandbox(&ctx, &scope, &input.shared_layers, &state_rc, &shared_ref, &interrupt) {
-                Ok(()) => {
-                    let exports = shared_ref.borrow();
-                    for call in &input.template_calls {
-                        results.push(crate::shared::call_shared_export(
-                            &ctx, &exports, call, &state_rc, &interrupt,
-                        ));
-                    }
-                    None
-                }
-                Err(err) => Some(*err),
-            }
-        }),
-        Err(err) => Some(*err),
-    };
+    let error = with_warm_context(&scope, |ctx, interrupt| {
+        let caches = SandboxCaches::new();
+        let _clear = ClearCachesOnDrop(&caches);
+        install_sandbox(ctx, &scope, &input.shared_layers, &state_rc, &caches, interrupt)?;
+        let exports = caches.shared.borrow();
+        for call in &input.template_calls {
+            results.push(crate::shared::call_shared_export(
+                ctx, &exports, call, &state_rc, interrupt,
+            ));
+        }
+        Ok(())
+    })
+    .err()
+    .map(|err| *err);
 
     let mut finished = state_rc.borrow_mut();
     ScriptPhaseOutput {
@@ -366,19 +491,17 @@ fn run_single_layer(
     state: SharedState,
 ) -> std::result::Result<(), Box<ScriptError>> {
     let scope = layer.scope.clone();
-    let (_rt, context, interrupt) = new_sandbox_runtime(&scope)?;
-
-    context.with(|ctx| {
-        let shared_ref: SharedExportsRef<'_> = Rc::new(RefCell::new(SharedExports::default()));
-        let _clear = ClearSharedOnDrop(&shared_ref);
-        install_sandbox(&ctx, &scope, shared_layers, &state, &shared_ref, &interrupt)?;
+    with_warm_context(&scope, |ctx, interrupt| {
+        let caches = SandboxCaches::new();
+        let _clear = ClearCachesOnDrop(&caches);
+        install_sandbox(ctx, &scope, shared_layers, &state, &caches, interrupt)?;
 
         let mut opts = EvalOptions::default();
         opts.global = true;
         opts.strict = false;
         opts.filename = Some("script.js".to_string());
         ctx.eval_with_options::<(), _>(layer.source.as_bytes(), opts)
-            .map_err(|err| Box::new(classify_error(&ctx, err, &scope, &interrupt)))
+            .map_err(|err| Box::new(classify_error(ctx, err, &scope, interrupt)))
     })
 }
 
@@ -411,6 +534,22 @@ pub(crate) fn is_limit_exception<'js>(ctx: &Ctx<'js>, exc: &Value<'js>) -> bool 
 }
 
 pub(crate) fn classify_error<'js>(
+    ctx: &Ctx<'js>,
+    err: Error,
+    scope: &ScriptScope,
+    interrupt: &InterruptState,
+) -> ScriptError {
+    let error = classify_error_inner(ctx, err, scope, interrupt);
+    if matches!(
+        error.kind,
+        ScriptErrorKind::MemoryLimit | ScriptErrorKind::RuntimeLimit | ScriptErrorKind::Timeout
+    ) {
+        interrupt.limit_error.store(true, Ordering::Relaxed);
+    }
+    error
+}
+
+fn classify_error_inner<'js>(
     ctx: &Ctx<'js>,
     err: Error,
     scope: &ScriptScope,

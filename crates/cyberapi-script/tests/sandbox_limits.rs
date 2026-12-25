@@ -228,3 +228,70 @@ fn gc_cycles_on_globals_and_builtins_free_runtime_cleanly() {
         assert_eq!(out.runtime.get("u"), Some("1"));
     }
 }
+
+#[test]
+fn warm_runtime_skips_empty_layers_resets_budgets_and_discards_after_limits() {
+    // Empty and whitespace-only layers short-circuit without runtime side effects.
+    let blank = run_phase_in_process(layers_input(
+        ScriptPhase::PreRequest,
+        vec![
+            (ScriptScope::Project, ""),
+            (
+                ScriptScope::Api {
+                    id: ItemId::new("a0"),
+                    name: "Blank".into(),
+                },
+                "   \n\t  ",
+            ),
+        ],
+    ));
+    assert_eq!(blank.error, None);
+
+    // Multiple warm runs with loops well below MAX_BYTECODE_POLLS must not accumulate
+    // bytecode poll counts across runs, and global state must remain isolated.
+    for i in 0..10 {
+        let src = format!(
+            "if (typeof leaked !== 'undefined') throw new Error('leaked'); globalThis.leaked = {i}; let sum = 0; for (let j = 0; j < 2000; j++) sum += j; pm.variables.set('sum', String(sum));"
+        );
+        let out = run_phase_in_process(layers_input(
+            ScriptPhase::PreRequest,
+            vec![
+                (ScriptScope::Project, "   "),
+                (
+                    ScriptScope::Api {
+                        id: ItemId::new("a1"),
+                        name: "Loop".into(),
+                    },
+                    &src,
+                ),
+            ],
+        ));
+        assert_eq!(out.error, None, "iteration {i}");
+        assert_eq!(out.runtime.get("sum"), Some("1999000"));
+    }
+
+    // Limit errors (op budget, memory limit, timeout) discard the thread-local Runtime
+    // and subsequent runs on the same thread recreate a healthy Runtime.
+    for (src, expected_kind) in [
+        ("while (true) {}", ScriptErrorKind::RuntimeLimit),
+        ("new ArrayBuffer(16 * 1024 * 1024);", ScriptErrorKind::MemoryLimit),
+        ("/^(a+)+$/.test('a'.repeat(30) + '!');", ScriptErrorKind::Timeout),
+    ] {
+        let err_out = run_phase_in_process(layers_input(ScriptPhase::PreRequest, vec![(ScriptScope::Project, src)]));
+        assert_eq!(err_out.error.as_ref().map(|e| e.kind), Some(expected_kind), "{src}");
+
+        let ok_out = run_phase_in_process(layers_input(
+            ScriptPhase::PreRequest,
+            vec![(
+                ScriptScope::Project,
+                "pm.variables.set('recovered', CryptoJS.SHA256('ok').toString());",
+            )],
+        ));
+        assert_eq!(ok_out.error, None, "recovery after {expected_kind:?}");
+        assert_eq!(
+            ok_out.runtime.get("recovered").map(str::len),
+            Some(64),
+            "expected valid sha256 after recovery"
+        );
+    }
+}

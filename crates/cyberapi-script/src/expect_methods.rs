@@ -1,6 +1,8 @@
 //! Chai BDD assertion method implementations (split out of `expect.rs`).
 
-use crate::expect::{ExpectState, build_expect_with_include_and_length, expect_state, extract_js_error_message};
+use crate::expect::{
+    ExpectProtosRef, ExpectState, build_expect_with_include_and_length, expect_state, extract_js_error_message,
+};
 use crate::expect_chai::{
     check_keys, collect_expected_keys, deep_eq, fmt_val, get_property_path, num_of, regex_test,
     same_json_number_or_val, strict_eq, type_name_of, value_includes,
@@ -281,6 +283,7 @@ pub(crate) fn method_string<'js>(ctx: Ctx<'js>, this: This<Value<'js>>, args: Re
 pub(crate) fn method_property<'js>(
     ctx: &Ctx<'js>,
     shared: &SharedState,
+    protos: &ExpectProtosRef<'js>,
     this: This<Value<'js>>,
     args: &[Value<'js>],
 ) -> Result<Value<'js>> {
@@ -325,6 +328,7 @@ pub(crate) fn method_property<'js>(
     Ok(build_expect_with_include_and_length(
         ctx,
         shared,
+        protos,
         ExpectState {
             actual: found,
             message: state.message,
