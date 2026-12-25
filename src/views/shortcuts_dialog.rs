@@ -2,7 +2,7 @@
 //! shown only beside some of them. The keys are read from the bindings, so
 //! the list says what this platform takes.
 
-use super::dashboard::{FocusSearch, KEY_CONTEXT as DASHBOARD};
+use super::dashboard::{CardDown, CardLeft, CardRight, CardUp, FocusSearch, KEY_CONTEXT as DASHBOARD};
 use super::workspace::{
     CloseTab, FindApi, FocusUrl, KEY_CONTEXT as WORKSPACE, NewApi, NewFolder, NextTab, OpenPalette, PasteCurl, Pin1,
     Pin9, PreviousTab, ROOT_CONTEXT, Send as SendAction, TREE_CONTEXT as TREE, ToggleComment, ToggleSidebar,
@@ -14,9 +14,15 @@ use crate::views::open_side_drawer;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    Action, AnyElement, App, AsKeystroke as _, IntoElement, ParentElement as _, Styled as _, Window, div, px,
+    Action, AnyElement, App, AsKeystroke as _, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, px,
 };
 use rust_i18n::t;
+
+/// Row height scaled from `theme.font_size` (`28px` at `14px`, `36px` at `18px`),
+/// matching `tree_panel.rs`.
+fn row_height_for_font(font_size: Pixels) -> f32 {
+    (f32::from(font_size) * 2.0).round().max(24.)
+}
 
 pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
     open_side_drawer(window, cx, |drawer, _, cx| {
@@ -107,10 +113,19 @@ fn shortcuts(cx: &mut App) -> impl IntoElement {
     if browser_keys {
         tree.push((t!("workspace.duplicate").to_string(), keys(&TreeDuplicate, TREE, cx)));
     }
-    let mut projects = vec![(
-        t!("shortcuts.search_projects").to_string(),
-        keys(&FocusSearch, DASHBOARD, cx),
-    )];
+    let mut projects = vec![
+        (
+            t!("shortcuts.search_projects").to_string(),
+            keys(&FocusSearch, DASHBOARD, cx),
+        ),
+        (t!("shortcuts.navigate_projects").to_string(), {
+            let mut arrows = keys(&CardLeft, DASHBOARD, cx);
+            arrows.extend(keys(&CardRight, DASHBOARD, cx));
+            arrows.extend(keys(&CardUp, DASHBOARD, cx));
+            arrows.extend(keys(&CardDown, DASHBOARD, cx));
+            arrows
+        }),
+    ];
     // F2: a browser on Windows or Linux takes Ctrl-K for its own search.
     if browser_keys {
         projects.insert(
@@ -122,6 +137,7 @@ fn shortcuts(cx: &mut App) -> impl IntoElement {
         );
     }
     let muted = cx.theme().muted_foreground;
+    let row_height = px(row_height_for_font(cx.theme().font_size));
     let section = |title: String, rows: Vec<(String, Vec<AnyElement>)>| {
         v_flex()
             .gap_1()
@@ -131,7 +147,7 @@ fn shortcuts(cx: &mut App) -> impl IntoElement {
                     .filter(|(_, keys)| !keys.is_empty())
                     .map(|(label, keys)| {
                         h_flex()
-                            .h(px(28.))
+                            .min_h(row_height)
                             .items_center()
                             .justify_between()
                             .text_sm()
@@ -167,5 +183,12 @@ mod tests {
             assert!(!keys(&ToggleSidebar, WORKSPACE, cx).is_empty());
             assert!(!keys(&ToggleSplitDirection, WORKSPACE, cx).is_empty());
         });
+    }
+
+    #[test]
+    fn row_height_scales_with_theme_font_size() {
+        assert_eq!(row_height_for_font(px(12.)), 24.);
+        assert_eq!(row_height_for_font(px(14.)), 28.);
+        assert_eq!(row_height_for_font(px(18.)), 36.);
     }
 }

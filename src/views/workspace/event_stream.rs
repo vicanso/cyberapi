@@ -17,14 +17,23 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, px, relative,
     uniform_list,
 };
 use rust_i18n::t;
 use std::sync::Arc;
 
-const ROW_HEIGHT: f32 = 26.;
+/// Row height scaled from `theme.font_size` (`26px` at `14px`, `33px` at `18px`),
+/// matching `tree_panel.rs`'s dynamic scaling pattern.
+fn row_height_for_font(font_size: Pixels) -> f32 {
+    (f32::from(font_size) * 1.86).round().max(24.)
+}
+
+fn row_height(cx: &App) -> Pixels {
+    px(row_height_for_font(cx.theme().font_size))
+}
+
 const ID_WIDTH: f32 = 72.;
 /// The most of an event's data a row shows: a long line is shaped whole,
 /// though only its start fits.
@@ -202,7 +211,7 @@ impl EventStream {
         h_flex()
             .id(("sse-event", index))
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(row_height(cx))
             .px_3()
             .gap_3()
             .items_center()
@@ -360,7 +369,7 @@ impl Render for EventStream {
         .track_scroll(&self.scroll)
         .size_full();
         let header = h_flex()
-            .h(px(ROW_HEIGHT))
+            .h(row_height(cx))
             .px_3()
             .gap_3()
             .items_center()
@@ -432,5 +441,18 @@ impl Render for EventStream {
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_height_for_font;
+    use gpui_kit::px;
+
+    #[test]
+    fn row_height_scales_with_theme_font_size() {
+        assert_eq!(row_height_for_font(px(12.)), 24.);
+        assert_eq!(row_height_for_font(px(14.)), 26.);
+        assert_eq!(row_height_for_font(px(18.)), 33.);
     }
 }

@@ -181,7 +181,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opened = open_desktop_storage();
     // Requests go out on a runtime of their own, alive as long as the app.
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 8))
+                .unwrap_or(4),
+        )
         .thread_name("cyberapi-http")
         .enable_all()
         .build()?;
@@ -359,8 +363,27 @@ pub fn launch(cx: &mut App, storage: Storage, engine: Arc<dyn HttpEngine>, prefs
     views::bind_dashboard_keys(cx);
     views::bind_palette_keys(cx);
     views::register_shell_plugin(cx);
+    watch_mac_menu_language(cx);
     open_main_window(cx, |window, cx| cx.new(|cx| CyberApi::new(window, cx)));
 }
+
+#[cfg(target_os = "macos")]
+fn watch_mac_menu_language(cx: &mut App) {
+    let app_state = AppStore::global(cx).state().clone();
+    let mut last_language = app_state.read(cx).prefs().language.clone();
+    cx.observe(&app_state, move |state, cx| {
+        let language = state.read(cx).prefs().language.clone();
+        if language != last_language {
+            last_language = language.clone();
+            i18n::apply(language.as_deref());
+            install_mac_menus(cx);
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn watch_mac_menu_language(_: &mut App) {}
 
 /// A window that says why the data could not be opened, in place of the app.
 pub fn launch_failed(cx: &mut App, message: String) {
@@ -413,7 +436,7 @@ fn open_main_window<V: Render>(cx: &mut App, build: impl FnOnce(&mut Window, &mu
 }
 
 fn main_window_options(cx: &App) -> WindowOptions {
-    // F1.3: the size the settings name, at least 900 × 600. A connected
+    // F1.3: the size the settings name, at least 720 × 600. A connected
     // monitor with a recorded position uses that instead (see
     // `remembered_bounds`).
     let window = cx
@@ -504,17 +527,61 @@ fn remembered_bounds(chosen: Size<Pixels>, cx: &App) -> Option<(Option<DisplayId
     ))
 }
 
+#[cfg(target_os = "macos")]
+struct MacMenusRegistered;
+
+#[cfg(target_os = "macos")]
+impl gpui_kit::Global for MacMenusRegistered {}
+
+#[cfg(target_os = "macos")]
+fn mac_menus() -> [gpui_kit::Menu; 3] {
+    use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    use gpui_kit::{Menu, MenuItem, OsAction};
+    use rust_i18n::t;
+
+    // The bundle's name (`[package.metadata.bundle]`), which macOS shows as
+    // the application menu's title; its items say the same.
+    const BUNDLE_NAME: &str = "CyberAPI";
+
+    [
+        Menu::new(BUNDLE_NAME).items([
+            MenuItem::action(t!("menu.about", name = BUNDLE_NAME).to_string(), OpenAbout),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.settings_ellipsis").to_string(), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.hide", name = BUNDLE_NAME).to_string(), Hide),
+            MenuItem::action(t!("menu.hide_others").to_string(), HideOthers),
+            MenuItem::action(t!("menu.show_all").to_string(), ShowAll),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.quit", name = BUNDLE_NAME).to_string(), Quit),
+        ]),
+        Menu::new(t!("menu.edit").to_string()).items([
+            MenuItem::os_action(t!("menu.undo").to_string(), Undo, OsAction::Undo),
+            MenuItem::os_action(t!("menu.redo").to_string(), Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action(t!("menu.cut").to_string(), Cut, OsAction::Cut),
+            MenuItem::os_action(t!("menu.copy").to_string(), Copy, OsAction::Copy),
+            MenuItem::os_action(t!("menu.paste").to_string(), Paste, OsAction::Paste),
+            MenuItem::os_action(t!("menu.select_all").to_string(), SelectAll, OsAction::SelectAll),
+        ]),
+        // GPUI's macOS platform layer literally checks `menu_config.name == "Window"`
+        // to register `NSApplication setWindowsMenu:`. Keep the menu title `"Window"`.
+        Menu::new("Window").items([
+            MenuItem::action(t!("menu.minimize").to_string(), Minimize),
+            MenuItem::action(t!("menu.zoom").to_string(), Zoom),
+            MenuItem::action(t!("menu.enter_full_screen").to_string(), ToggleFullScreen),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.close_window").to_string(), CloseWindow),
+        ]),
+    ]
+}
+
 /// The menu bar. Closing the window only hides the app on macOS, so the
 /// application menu is where Quit lives; Edit's items act on the focused
 /// field, Window's on the main window.
 #[cfg(target_os = "macos")]
 fn install_mac_menus(cx: &mut App) {
-    use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
-    use gpui_kit::{KeyBinding, Menu, MenuItem, OsAction};
-
-    // The bundle's name (`[package.metadata.bundle]`), which macOS shows as
-    // the application menu's title; its items say the same.
-    const BUNDLE_NAME: &str = "CyberAPI";
+    use gpui_kit::KeyBinding;
 
     // After the dispatch: a menu's action comes while the window is being
     // updated, when it cannot be updated again (#44: Zoom and Minimize did
@@ -527,56 +594,30 @@ fn install_mac_menus(cx: &mut App) {
         }
     }
 
-    cx.on_action(|_: &OpenAbout, cx| on_window(cx, views::open_about_dialog));
-    cx.on_action(|_: &OpenSettings, cx| on_window(cx, views::open_settings));
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &Hide, cx| cx.hide());
-    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &Minimize, cx| on_window(cx, |window, _| window.minimize_window()));
-    cx.on_action(|_: &Zoom, cx| on_window(cx, |window, _| window.zoom_window()));
-    cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |window, _| window.toggle_fullscreen()));
-    // As the close button does (F1.4).
-    cx.on_action(|_: &CloseWindow, cx| cx.hide());
-    cx.bind_keys([
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
-    ]);
-    cx.set_menus([
-        Menu::new(BUNDLE_NAME).items([
-            MenuItem::action(format!("About {BUNDLE_NAME}"), OpenAbout),
-            MenuItem::separator(),
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::separator(),
-            MenuItem::action(format!("Hide {BUNDLE_NAME}"), Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action(format!("Quit {BUNDLE_NAME}"), Quit),
-        ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", Undo, OsAction::Undo),
-            MenuItem::os_action("Redo", Redo, OsAction::Redo),
-            MenuItem::separator(),
-            MenuItem::os_action("Cut", Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-        ]),
-        // gpui makes the menu named "Window" the system's window menu.
-        Menu::new("Window").items([
-            MenuItem::action("Minimize", Minimize),
-            MenuItem::action("Zoom", Zoom),
-            MenuItem::action("Enter Full Screen", ToggleFullScreen),
-            MenuItem::separator(),
-            MenuItem::action("Close Window", CloseWindow),
-        ]),
-    ]);
+    if !cx.has_global::<MacMenusRegistered>() {
+        cx.set_global(MacMenusRegistered);
+        cx.on_action(|_: &OpenAbout, cx| on_window(cx, views::open_about_dialog));
+        cx.on_action(|_: &OpenSettings, cx| on_window(cx, views::open_settings));
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        cx.on_action(|_: &Minimize, cx| on_window(cx, |window, _| window.minimize_window()));
+        cx.on_action(|_: &Zoom, cx| on_window(cx, |window, _| window.zoom_window()));
+        cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |window, _| window.toggle_fullscreen()));
+        // As the close button does (F1.4).
+        cx.on_action(|_: &CloseWindow, cx| cx.hide());
+        cx.bind_keys([
+            KeyBinding::new("cmd-,", OpenSettings, None),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+        ]);
+    }
+    cx.set_menus(mac_menus());
 }
 
 #[cfg(test)]
@@ -728,5 +769,62 @@ mod tests {
             assert!(window.find("startup-copy").visible());
         })
         .expect("startup error window should remain open");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    async fn mac_menus_localize_on_language_change_and_keep_window_title(cx: &mut TestAppContext) {
+        struct RestoreLocale(&'static str);
+        impl Drop for RestoreLocale {
+            fn drop(&mut self) {
+                rust_i18n::set_locale(self.0);
+            }
+        }
+        let _restore = RestoreLocale("en");
+        reset_local_test_state();
+        let store = MemoryStore::new();
+        let prefs = AppPrefs {
+            language: Some("en".into()),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            launch(cx, store.storage(), Arc::new(NoEngine), prefs, Extras::default());
+        });
+        cx.run_until_parked();
+
+        let menus = cx.update(|cx| cx.get_menus()).expect("menus installed");
+        assert_eq!(menus.len(), 3);
+        assert_eq!(menus[0].name, "CyberAPI");
+        assert_eq!(menus[1].name, "Edit");
+        assert_eq!(menus[2].name, "Window", "GPUI requires literal \"Window\"");
+        let names = |menu: &gpui_kit::OwnedMenu| {
+            menu.items
+                .iter()
+                .filter_map(|item| match item {
+                    gpui_kit::OwnedMenuItem::Action { name, .. } => Some(name.to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(names(&menus[0]).contains(&"Settings…".to_string()));
+        assert!(names(&menus[2]).contains(&"Minimize".to_string()));
+
+        cx.update(|cx| {
+            let app = AppStore::global(cx).state().clone();
+            app.update(cx, |app, cx| app.set_language(Some("zh-CN".into()), cx));
+        });
+        cx.run_until_parked();
+
+        let zh_menus = cx.update(|cx| cx.get_menus()).expect("menus refreshed");
+        assert_eq!(zh_menus[0].name, "CyberAPI");
+        assert_eq!(zh_menus[1].name, "编辑");
+        assert_eq!(
+            zh_menus[2].name, "Window",
+            "GPUI still requires literal \"Window\" after localization"
+        );
+        assert!(names(&zh_menus[0]).contains(&"设置…".to_string()));
+        assert!(names(&zh_menus[1]).contains(&"撤销".to_string()));
+        assert!(names(&zh_menus[2]).contains(&"最小化".to_string()));
     }
 }

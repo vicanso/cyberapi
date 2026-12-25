@@ -2,6 +2,8 @@
 //! projects. The data and the changes belong to `DashboardState`; this draws
 //! them and forwards what the reader asks for.
 
+mod keyboard;
+
 use super::workspace::ProjectImportSource;
 use crate::i18n;
 use crate::states::{AppStore, DashboardEvent, DashboardState, Load, ProjectSourceEdit, ServerStatus};
@@ -30,7 +32,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -39,7 +41,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px, rems,
 };
 use rust_i18n::t;
@@ -47,6 +49,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 gpui_kit::actions!(dashboard, [FocusSearch]);
+
+pub(crate) use keyboard::{CardDown, CardLeft, CardRight, CardUp};
 
 pub(crate) const KEY_CONTEXT: &str = "Dashboard";
 
@@ -58,6 +62,7 @@ pub fn bind_keys(cx: &mut App) {
         FocusSearch,
         Some(KEY_CONTEXT),
     )]);
+    keyboard::bind_keys(cx);
 }
 
 /// The same with Cmd, for a page in a Mac's browser, where `secondary` is
@@ -90,6 +95,9 @@ fn sort_label(order: SortOrder) -> SharedString {
 pub struct DashboardView {
     state: Entity<DashboardState>,
     search: Entity<InputState>,
+    highlighted: Option<CollectionId>,
+    grid_scroll: ScrollHandle,
+    reveal_highlighted: Rc<Cell<bool>>,
     /// The page's keys reach it from wherever focus is on it.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -185,7 +193,10 @@ impl DashboardView {
                 }
             }),
             cx.subscribe(&search, |this, _, event, cx| match event {
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.highlighted = None;
+                    cx.notify();
+                }
                 InputEvent::PressEnter { .. } => this.open_first_found(cx),
                 _ => {}
             }),
@@ -201,6 +212,9 @@ impl DashboardView {
         Self {
             state,
             search,
+            highlighted: None,
+            grid_scroll: ScrollHandle::new(),
+            reveal_highlighted: Rc::new(Cell::new(false)),
             focus,
             _subscriptions: subscriptions,
         }
@@ -529,12 +543,15 @@ impl DashboardView {
                     }),
             )
             .child(
-                Input::new(&self.search)
-                    .w(px(260.))
-                    .small()
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).text_color(muted))
-                    .when_some(shortcut, |input, shortcut| input.suffix(shortcut)),
+                self.wrap_search_input(
+                    Input::new(&self.search)
+                        .w(px(260.))
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).text_color(muted))
+                        .when_some(shortcut, |input, shortcut| input.suffix(shortcut)),
+                    cx,
+                ),
             )
             .child(
                 Button::new("dashboard-sort")
@@ -618,6 +635,8 @@ impl DashboardView {
         let hover_shadow = crate::views::design::card_hover_shadow(cx);
         let active_bg = crate::views::design::active_card_bg(cx);
         let key = collection.id.to_string();
+        let highlighted = self.highlighted.as_ref() == Some(&collection.id);
+        let highlight_view = view.clone();
         let opened = collection.clone();
         let actions = CardActions {
             collection: collection.clone(),
@@ -634,8 +653,9 @@ impl DashboardView {
         let context_actions = actions.clone();
         let place = place_of(collection, self.state.read(cx).from_server(&collection.id), cx);
         // Every card of a row as tall as the row, the time at the bottom.
-        v_flex()
+        let card = v_flex()
             .id(SharedString::from(format!("collection-{key}")))
+            .relative()
             .justify_between()
             .gap_3()
             .p_4()
@@ -645,7 +665,8 @@ impl DashboardView {
             .bg(surface)
             .shadow(shadow)
             .cursor_pointer()
-            .hover(move |style| style.border_color(ring).bg(hover_bg).shadow(hover_shadow))
+            .hover(move |style| style.border_color(ring).bg(hover_bg).shadow(hover_shadow.clone()));
+        self.apply_card_highlight(card, &key, highlighted, &highlight_view, cx)
             .active(move |style| style.bg(active_bg))
             .on_click(move |_, _, cx| {
                 let state = AppStore::global(cx).state().clone();
@@ -833,14 +854,7 @@ impl DashboardView {
             _ => {
                 let now = Timestamp::from_zoned(&jiff::ZonedDateTime::now());
                 // Two columns at the narrowest window, more as it widens.
-                let width = window.viewport_size().width;
-                let columns = if width < px(1200.) {
-                    2
-                } else if width < px(1600.) {
-                    3
-                } else {
-                    4
-                };
+                let columns = keyboard::columns_for_width(window.viewport_size().width) as u16;
                 // No groups yet: the plain grid, without a heading over it.
                 let body = if groups.iter().all(|(name, _, _)| name.is_none()) {
                     let collections: Vec<Collection> = groups.into_iter().flat_map(|(_, list, _)| list).collect();
@@ -855,13 +869,21 @@ impl DashboardView {
                     v_flex().gap_6().children(sections).into_any_element()
                 };
                 div()
-                    .id("dashboard-grid")
+                    .relative()
                     .flex_1()
-                    .overflow_y_scrollbar()
-                    .px_6()
-                    .pt_4()
-                    .pb_6()
-                    .child(body)
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("dashboard-grid")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.grid_scroll)
+                            .px_6()
+                            .pt_4()
+                            .pb_6()
+                            .child(body),
+                    )
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.grid_scroll)))
                     .into_any_element()
             }
         }
@@ -1228,6 +1250,21 @@ impl Render for DashboardView {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.search.focus_handle(cx).focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keyboard::CardLeft, window, cx| {
+                this.move_card_selection(keyboard::Direction::Left, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keyboard::CardRight, window, cx| {
+                this.move_card_selection(keyboard::Direction::Right, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keyboard::CardUp, window, cx| {
+                this.move_card_selection(keyboard::Direction::Up, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keyboard::CardDown, window, cx| {
+                this.move_card_selection(keyboard::Direction::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keyboard::OpenCard, _, cx| {
+                this.open_highlighted_card(cx);
             }))
             .child(self.render_toolbar(sort, total, shown, window, cx))
             .child(
@@ -2023,5 +2060,108 @@ mod tests {
         );
         let prefs = server.prefs().workspace(cols[0].id.clone()).await.unwrap_or_default();
         assert!(prefs.auto_sync_sources.is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn arrow_keys_navigate_project_cards_reset_on_search_and_enter_opens(cx: &mut TestAppContext) {
+        use cyberapi_core::prefs::AppPrefs;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        let alpha = storage
+            .collections()
+            .create(NewCollection {
+                name: "Alpha".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create alpha");
+        let beta = storage
+            .collections()
+            .create(NewCollection {
+                name: "Beta".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create beta");
+        let gamma = storage
+            .collections()
+            .create(NewCollection {
+                name: "Gamma".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create gamma");
+
+        let prefs = AppPrefs {
+            collection_sort: SortOrder::NameAsc,
+            ..Default::default()
+        };
+        let engine: Arc<dyn HttpEngine> = Arc::new(StaticSpecEngine(b"{}"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            AppStore::init(storage.clone(), engine, prefs, crate::Extras::default(), cx);
+        });
+
+        let mut view = None;
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                let dashboard = cx.new(|cx| DashboardView::new(window, cx));
+                view = Some(dashboard.clone());
+                Root::new(dashboard, window, cx)
+            })
+            .into();
+        let view = view.expect("dashboard view");
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            assert!(window.try_find(format!("collection-highlight-{}", alpha.id)).is_some());
+
+            window.press("right", cx);
+            assert!(window.try_find(format!("collection-highlight-{}", beta.id)).is_some());
+
+            // 2 columns at 900px width: Down from Beta (row 0 col 1) lands on Gamma (row 1 col 0).
+            window.press("down", cx);
+            assert!(window.try_find(format!("collection-highlight-{}", gamma.id)).is_some());
+
+            window.press("up", cx);
+            assert!(window.try_find(format!("collection-highlight-{}", alpha.id)).is_some());
+
+            // Typing in search emits InputEvent::Change and resets highlight cleanly.
+            window.press("secondary-f", cx);
+            window.input("Gam", cx);
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).highlighted, None);
+
+            // Escape clears search; pressing Escape again returns focus to grid.
+            window.press("escape", cx);
+            window.press("escape", cx);
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("right", cx);
+            assert_eq!(view.read(cx).highlighted, Some(beta.id.clone()));
+            window.press("enter", cx);
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let route = AppStore::global(cx).state().read(cx).route().clone();
+            assert_eq!(route, crate::states::Route::Workspace(beta));
+        });
     }
 }
