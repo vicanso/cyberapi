@@ -118,8 +118,12 @@ pub fn curl(
         HttpVersion::Http2 if prepared.url.starts_with("https:") => parts.push("--http2".to_string()),
         HttpVersion::Http2 => parts.push("--http2-prior-knowledge".to_string()),
     }
-    let multipart = prepared.method.has_body() && request.content_type == ContentType::Multipart;
-    let binary = prepared.method.has_body() && request.content_type == ContentType::Binary;
+    let multipart = prepared.method.has_body()
+        && request.content_type == ContentType::Multipart
+        && !crate::send::body_is_blank(request);
+    let binary = prepared.method.has_body()
+        && request.content_type == ContentType::Binary
+        && !crate::send::body_is_blank(request);
 
     let host = url::Url::parse(&prepared.url)
         .ok()

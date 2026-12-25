@@ -14,7 +14,7 @@ use crate::auth::{Auth, KeyPlace};
 use crate::aws_sigv4::AwsSigV4;
 use crate::graphql::GraphQlBody;
 use crate::jwt_bearer::{JwtAlgorithm, JwtBearer};
-use crate::model::{ContentType, FolderSettings, HttpMethod, KvParam};
+use crate::model::{ContentType, FolderSettings, KvParam};
 use crate::oauth::{ClientAuth, Grant, OAuth2};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -695,7 +695,7 @@ fn request(value: &Value, prefix: &str, base_url: &str, lost: &mut Vec<Lost>) ->
         }
     }
 
-    if !built.method.has_body() && built.method != HttpMethod::Get {
+    if !built.method.has_body() {
         built.content_type = ContentType::default();
     }
 
@@ -1167,7 +1167,7 @@ fn parse_tests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::HttpRequest;
+    use crate::model::{HttpMethod, HttpRequest};
     use pretty_assertions::assert_eq;
     use serde_json::json;
 

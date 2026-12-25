@@ -13,7 +13,7 @@ use crate::ItemId;
 use crate::auth::{Auth, KeyPlace};
 use crate::graphql::GraphQlBody;
 use crate::inherit;
-use crate::model::{ApiSetting, ContentType, HttpRequest, split_env_prefix};
+use crate::model::{ApiSetting, ContentType, HttpMethod, HttpRequest, split_env_prefix};
 use crate::oauth::Grant;
 use crate::send::form_fields;
 use crate::tree::TreeData;
@@ -415,7 +415,17 @@ fn schema_of(value: &Value) -> Value {
 }
 
 fn request_body(request: &HttpRequest) -> Option<Value> {
-    if !request.has_body_tab() {
+    if !request.has_body_tab() || request.sends_graphql_in_query() {
+        return None;
+    }
+    let has_written_schema = request
+        .request_schema
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    if matches!(request.method, HttpMethod::Get | HttpMethod::Delete)
+        && crate::send::body_is_blank(request)
+        && !has_written_schema
+    {
         return None;
     }
     let written_schema = (request.content_type == ContentType::Json)
@@ -995,5 +1005,80 @@ mod tests {
                 ..Default::default()
             })
         );
+    }
+
+    #[test]
+    fn get_request_body_only_exports_when_present_and_non_graphql() {
+        let mut disabled_form = Vec::new();
+        let mut off = kv("q", "rust");
+        off.enabled = false;
+        disabled_form.push(off);
+        let data = TreeData {
+            folders: Vec::new(),
+            apis: vec![
+                api(
+                    "a1",
+                    "search",
+                    HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "https://es.test/_search".into(),
+                        content_type: ContentType::Json,
+                        body: r#"{"query":{"match_all":{}}}"#.into(),
+                        ..Default::default()
+                    },
+                ),
+                api(
+                    "a2",
+                    "emptyFormGet",
+                    HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "https://es.test/empty-form".into(),
+                        content_type: ContentType::Form,
+                        body: serde_json::to_string(&disabled_form).expect("json"),
+                        ..Default::default()
+                    },
+                ),
+                api(
+                    "a3",
+                    "emptyBinaryGet",
+                    HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "https://es.test/empty-bin".into(),
+                        content_type: ContentType::Binary,
+                        ..Default::default()
+                    },
+                ),
+                api(
+                    "a4",
+                    "graphqlGet",
+                    HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "https://es.test/graphql".into(),
+                        content_type: ContentType::GraphQl,
+                        body: GraphQlBody {
+                            query: "{ ping }".into(),
+                            ..Default::default()
+                        }
+                        .to_body(),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            top_order: vec![
+                ItemId::new("a1"),
+                ItemId::new("a2"),
+                ItemId::new("a3"),
+                ItemId::new("a4"),
+            ],
+            settings: ProjectSettings::default(),
+        };
+        let doc: Value = serde_saphyr::from_str(&openapi(&data, None, "Search", &[])).expect("YAML");
+        assert_eq!(
+            doc["paths"]["/_search"]["get"]["requestBody"]["content"]["application/json"]["example"],
+            json!({"query": {"match_all": {}}})
+        );
+        assert!(doc["paths"]["/empty-form"]["get"].get("requestBody").is_none());
+        assert!(doc["paths"]["/empty-bin"]["get"].get("requestBody").is_none());
+        assert!(doc["paths"]["/graphql"]["get"].get("requestBody").is_none());
     }
 }

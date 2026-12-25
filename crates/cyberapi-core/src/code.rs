@@ -185,23 +185,30 @@ struct Parts<'a> {
 
 impl<'a> Parts<'a> {
     fn of(prepared: &'a PreparedRequest, request: &HttpRequest) -> Self {
-        let multipart = prepared.method.has_body() && request.content_type == ContentType::Multipart;
-        let binary_file = (prepared.method.has_body() && request.content_type == ContentType::Binary)
-            .then(|| crate::send::binary_display_path(&request.body).map(str::to_string))
-            .flatten();
-        let fields = multipart.then(|| {
-            form_fields(&request.body)
-                .into_iter()
-                .filter(|kv| kv.enabled && !kv.key.is_empty())
-                .map(|kv| {
-                    let field = match kv.value.strip_prefix("file://") {
-                        Some(path) => Field::File(path.to_string()),
-                        None => Field::Text(kv.value),
-                    };
-                    (kv.key, field)
-                })
-                .collect()
-        });
+        let has_multipart = prepared.method.has_body()
+            && request.content_type == ContentType::Multipart
+            && !crate::send::body_is_blank(request);
+        let binary_file = (prepared.method.has_body()
+            && request.content_type == ContentType::Binary
+            && !crate::send::body_is_blank(request))
+        .then(|| crate::send::binary_display_path(&request.body).map(str::to_string))
+        .flatten();
+        let fields = has_multipart
+            .then(|| {
+                form_fields(&request.body)
+                    .into_iter()
+                    .filter(|kv| kv.enabled && !kv.key.is_empty())
+                    .map(|kv| {
+                        let field = match kv.value.strip_prefix("file://") {
+                            Some(path) => Field::File(path.to_string()),
+                            None => Field::Text(kv.value),
+                        };
+                        (kv.key, field)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|fields| !fields.is_empty());
+        let multipart = fields.is_some();
         let body = (!multipart
             && binary_file.is_none()
             && request.content_type != ContentType::Binary
@@ -346,6 +353,11 @@ fn fetch(prepared: &PreparedRequest, parts: &Parts<'_>, follow_redirects: bool) 
             });
         }
         lines.push(String::new());
+    }
+    if prepared.method == HttpMethod::Get
+        && (parts.fields.is_some() || parts.binary_file.is_some() || parts.body.is_some())
+    {
+        lines.push("// Standard fetch rejects a GET with a body (TypeError); use node:http or axios instead.".into());
     }
     lines.push(format!("const response = await fetch({}, {{", string(&prepared.url)));
     lines.push(format!("    method: {},", string(prepared.method.as_str())));

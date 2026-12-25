@@ -439,7 +439,7 @@ async fn finish(
 /// built; a GET's is the `query` / `variables` / `operationName` it put on
 /// the address.
 fn graphql_payload(request: &HttpRequest, prepared: &PreparedRequest) -> Result<serde_json::Value, String> {
-    if request.method.has_body() {
+    if !request.sends_graphql_in_query() {
         let text = String::from_utf8_lossy(&prepared.body);
         if text.trim().is_empty() {
             return Ok(serde_json::json!({"query": ""}));

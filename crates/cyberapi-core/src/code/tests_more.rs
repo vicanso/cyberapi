@@ -270,3 +270,67 @@ fn new_targets_handle_binary_digest_and_signing_notes() {
         assert!(out.contains(digest_check), "{target:?}:\n{out}");
     }
 }
+
+#[test]
+fn get_body_and_bodyless_get_code_generation() {
+    let bodyless_prep = PreparedRequest {
+        method: HttpMethod::Get,
+        url: "https://api.test/items".into(),
+        ..Default::default()
+    };
+    let bodyless_req = HttpRequest {
+        method: HttpMethod::Get,
+        uri: "https://api.test/items".into(),
+        ..Default::default()
+    };
+    let bodyless_kt = code(CodeTarget::Kotlin, &bodyless_prep, &bodyless_req, true);
+    assert!(bodyless_kt.contains(".method(\"GET\", null)"));
+    assert!(!bodyless_kt.contains("toRequestBody"));
+    let bodyless_fetch = code(CodeTarget::Fetch, &bodyless_prep, &bodyless_req, true);
+    assert!(!bodyless_fetch.contains("body:"));
+    assert!(!bodyless_fetch.contains("Standard fetch rejects"));
+
+    let json_body = r#"{"query":{"match_all":{}}}"#;
+    let get_body_prep = PreparedRequest {
+        method: HttpMethod::Get,
+        url: "https://es.test/logs/_search".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: json_body.as_bytes().to_vec(),
+        ..Default::default()
+    };
+    let get_body_req = HttpRequest {
+        method: HttpMethod::Get,
+        uri: "https://es.test/logs/_search".into(),
+        content_type: ContentType::Json,
+        body: json_body.into(),
+        ..Default::default()
+    };
+    let of = |target| code(target, &get_body_prep, &get_body_req, true);
+
+    assert!(of(CodeTarget::Curl).contains("--request GET"));
+    assert!(of(CodeTarget::Curl).contains("match_all"));
+    assert!(of(CodeTarget::Httpie).contains("--raw "));
+    assert!(of(CodeTarget::Wget).contains("--method=GET"));
+    assert!(of(CodeTarget::Wget).contains("match_all"));
+
+    let fetch_code = of(CodeTarget::Fetch);
+    assert!(fetch_code.contains("Standard fetch rejects a GET with a body"));
+    assert!(fetch_code.contains("method: \"GET\""));
+    assert!(fetch_code.contains("match_all"));
+
+    assert!(of(CodeTarget::Axios).contains("data: "));
+    assert!(of(CodeTarget::Python).contains("data="));
+    assert!(of(CodeTarget::Php).contains("'body' =>"));
+    assert!(of(CodeTarget::Ruby).contains("request.body ="));
+    assert!(of(CodeTarget::Dart).contains("request.body ="));
+    assert!(of(CodeTarget::PowerShell).contains("-Body "));
+    assert!(of(CodeTarget::Go).contains("strings.NewReader"));
+    assert!(of(CodeTarget::Rust).contains(".body("));
+    assert!(of(CodeTarget::Java).contains("BodyPublishers.ofString("));
+    assert!(of(CodeTarget::CSharp).contains("ByteArrayContent("));
+    assert!(of(CodeTarget::Swift).contains("request.httpBody ="));
+
+    let kt = of(CodeTarget::Kotlin);
+    assert!(kt.contains("rejects a non-null body on GET at runtime"));
+    assert!(kt.contains(".toRequestBody("));
+}

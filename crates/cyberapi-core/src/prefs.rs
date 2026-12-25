@@ -5,7 +5,7 @@
 //! from a document written before it, and one that is gone is ignored.
 
 use crate::collection::SortOrder;
-use crate::model::{HttpMethod, HttpRequest};
+use crate::model::{ContentType, HttpMethod, HttpRequest};
 use crate::{CollectionId, ItemId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -678,12 +678,24 @@ pub enum RequestTab {
 }
 
 impl RequestTab {
-    /// In the editor's order, the first shown first: Body only for a
-    /// request that has one (`HttpRequest::has_body_tab`); a gRPC call has
-    /// its message and metadata, and no query.
+    /// In the editor's order, the first shown first: Body first for body-heavy
+    /// methods and GraphQL, Query before Body on non-GraphQL GET (#110), and
+    /// gRPC with message/metadata and no query.
     pub fn for_request(request: &HttpRequest) -> &'static [Self] {
         if request.method == HttpMethod::Grpc {
             &[
+                Self::Body,
+                Self::Headers,
+                Self::Auth,
+                Self::Scripts,
+                Self::Assertions,
+                Self::Settings,
+                Self::Docs,
+                Self::Comments,
+            ]
+        } else if request.method == HttpMethod::Get && request.content_type != ContentType::GraphQl {
+            &[
+                Self::Query,
                 Self::Body,
                 Self::Headers,
                 Self::Auth,
@@ -962,22 +974,26 @@ mod tests {
             method,
             ..Default::default()
         };
-        let (get, post, grpc) = (
+        let (get, post, head, grpc) = (
             request(HttpMethod::Get),
             request(HttpMethod::Post),
+            request(HttpMethod::Head),
             request(HttpMethod::Grpc),
         );
         let mut prefs = WorkspacePrefs::default();
         assert_eq!(prefs.tab(&api, &get), RequestTab::Query);
         assert_eq!(prefs.tab(&api, &post), RequestTab::Body);
+        assert_eq!(prefs.tab(&api, &head), RequestTab::Query);
         prefs.set_tab(&api, &post, RequestTab::Headers);
         assert_eq!(prefs.tabs.get(&api).map(String::as_str), Some("header"));
         assert_eq!(prefs.tab(&api, &post), RequestTab::Headers);
         prefs.set_tab(&api, &post, RequestTab::Body);
         assert!(prefs.tabs.is_empty(), "the default is kept as nothing");
-        // A kept Body tab on a method without one falls back to Query.
+        // GET has a Body tab after Query, so a kept Body tab stays Body on GET
+        // and falls back to Query on a method without one (e.g. HEAD).
         prefs.tabs.insert(api.clone(), "body".into());
-        assert_eq!(prefs.tab(&api, &get), RequestTab::Query);
+        assert_eq!(prefs.tab(&api, &get), RequestTab::Body);
+        assert_eq!(prefs.tab(&api, &head), RequestTab::Query);
         // A gRPC call has no query.
         prefs.tabs.insert(api.clone(), "query".into());
         assert_eq!(prefs.tab(&api, &grpc), RequestTab::Body);

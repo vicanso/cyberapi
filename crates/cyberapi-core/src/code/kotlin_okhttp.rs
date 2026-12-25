@@ -1,7 +1,12 @@
 //! Kotlin OkHttp 4+ request generator.
 
 use super::{Field, Parts, file_name, sends_files, unanswered_digest};
+use crate::model::HttpMethod;
 use crate::send::PreparedRequest;
+
+fn requires_body(method: HttpMethod) -> bool {
+    matches!(method, HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch)
+}
 
 /// Escapes `text` into a Kotlin double-quoted string, neutralizing `$` so
 /// template variables and tokens do not interpolate.
@@ -43,7 +48,7 @@ fn collect_imports(prepared: &PreparedRequest, parts: &Parts<'_>) -> Vec<&'stati
         if has_ct {
             imports.push("okhttp3.MediaType.Companion.toMediaTypeOrNull");
         }
-    } else if parts.body.is_some() || (parts.fields.is_none() && prepared.method.has_body()) {
+    } else if parts.body.is_some() || (parts.fields.is_none() && requires_body(prepared.method)) {
         imports.push("okhttp3.RequestBody.Companion.toRequestBody");
         if parts.body.is_some() && has_ct {
             imports.push("okhttp3.MediaType.Companion.toMediaTypeOrNull");
@@ -126,7 +131,7 @@ fn build_body(lines: &mut Vec<String>, prepared: &PreparedRequest, parts: &Parts
         format!("File({}).asRequestBody({media_type})", kotlin_string(path))
     } else if let Some(body) = &parts.body {
         format!("{}.toRequestBody({media_type})", kotlin_string(body))
-    } else if prepared.method.has_body() {
+    } else if requires_body(prepared.method) {
         "\"\".toRequestBody(null)".to_string()
     } else {
         "null".to_string()
@@ -144,6 +149,11 @@ pub(super) fn okhttp(prepared: &PreparedRequest, parts: &Parts<'_>, follow_redir
     }
     push_client_setup(&mut lines, prepared, follow_redirects);
     let body_expr = build_body(&mut lines, prepared, parts);
+    if prepared.method == HttpMethod::Get
+        && (parts.fields.is_some() || parts.binary_file.is_some() || parts.body.is_some())
+    {
+        lines.push("    // Note: OkHttp's Request.Builder rejects a non-null body on GET at runtime.".into());
+    }
     lines.push("    val request = Request.Builder()".into());
     lines.push(format!("        .url({})", kotlin_string(&prepared.url)));
     lines.push(format!(

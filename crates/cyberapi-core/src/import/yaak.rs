@@ -696,7 +696,7 @@ fn http_request(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> ImportItem
         }
     }
 
-    if !built.method.has_body() && built.method != HttpMethod::Get {
+    if !built.method.has_body() {
         built.content_type = ContentType::default();
     }
 

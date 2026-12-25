@@ -1880,6 +1880,27 @@ pub(crate) fn sample_prepared(
             crate::send::encode_uri_component(value)
         ));
     }
+    if req.sends_graphql_in_query() && !req.body.trim().is_empty() {
+        let gql = crate::graphql::GraphQlBody::read(&req.body);
+        if !gql.query.trim().is_empty() {
+            let masked_gql = crate::graphql::GraphQlBody {
+                query: gql.query,
+                variables: masked_body(&gql.variables),
+                operation_name: gql.operation_name,
+            };
+            if let Ok(params) = masked_gql.query_params() {
+                for (key, value) in params {
+                    if !req.query.iter().any(|kv| kv.enabled && kv.key.trim() == key) {
+                        query_pairs.push(format!(
+                            "{}={}",
+                            crate::send::encode_uri_component(&key),
+                            crate::send::encode_uri_component(&value)
+                        ));
+                    }
+                }
+            }
+        }
+    }
     if req.method != HttpMethod::Grpc && !query_pairs.is_empty() {
         let sep = if url.contains('?') { '&' } else { '?' };
         url.push(sep);
@@ -1922,7 +1943,7 @@ pub(crate) fn sample_prepared(
             ..Default::default()
         };
         (Vec::new(), masked_grpc.to_body(), None)
-    } else if !req.method.has_body() || crate::send::body_is_blank(req) {
+    } else if !req.method.has_body() || req.sends_graphql_in_query() || crate::send::body_is_blank(req) {
         (Vec::new(), String::new(), None)
     } else {
         match req.content_type {

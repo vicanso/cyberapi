@@ -9,7 +9,7 @@ use super::{Item, exported_auth, items};
 use crate::ItemId;
 use crate::auth::{Auth, KeyPlace};
 use crate::graphql::GraphQlBody;
-use crate::model::{ContentType, HttpRequest, KvParam};
+use crate::model::{ContentType, HttpMethod, HttpRequest, KvParam};
 use crate::oauth::{ClientAuth, Grant};
 use crate::send::form_fields;
 use crate::tree::TreeData;
@@ -318,7 +318,16 @@ fn request(request: &HttpRequest) -> Value {
                 }
                 Some(json!({"mode": "raw", "raw": request.body, "options": {"raw": {"language": language}}}))
             }
-            ContentType::Form => Some(json!({"mode": "urlencoded", "urlencoded": pairs(&form_fields(&request.body))})),
+            ContentType::Form => {
+                let fields = form_fields(&request.body);
+                if matches!(request.method, HttpMethod::Get | HttpMethod::Delete)
+                    && fields.iter().all(|kv| kv.key.trim().is_empty())
+                {
+                    None
+                } else {
+                    Some(json!({"mode": "urlencoded", "urlencoded": pairs(&fields)}))
+                }
+            }
             ContentType::Multipart => {
                 let fields: Vec<Value> = form_fields(&request.body)
                     .iter()
@@ -337,7 +346,11 @@ fn request(request: &HttpRequest) -> Value {
                         field
                     })
                     .collect();
-                Some(json!({"mode": "formdata", "formdata": fields}))
+                if matches!(request.method, HttpMethod::Get | HttpMethod::Delete) && fields.is_empty() {
+                    None
+                } else {
+                    Some(json!({"mode": "formdata", "formdata": fields}))
+                }
             }
             ContentType::GraphQl => {
                 let graphql = GraphQlBody::read(&request.body);

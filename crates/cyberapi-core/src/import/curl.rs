@@ -240,10 +240,12 @@ pub(super) fn parse(text: &str) -> Result<ImportBundle, ImportError> {
         true
     });
     let has_body = !body.is_empty() || !form.is_empty() || binary_path.is_some();
-    // `-T` defaults to PUT; any body turns an implicit GET into POST (#F10.3).
+    // `-T` defaults to PUT; any body without an explicit method turns an
+    // implicit GET into POST (#F10.3), while an explicit `-X GET` keeps its
+    // body (#110).
     let method = match (method.map(|method| HttpMethod::parse_lenient(&method)), head) {
         (None, false) if upload_file.is_some() => HttpMethod::Put,
-        (Some(HttpMethod::Get) | None, false) if has_body => HttpMethod::Post,
+        (None, false) if has_body => HttpMethod::Post,
         (Some(method), _) => method,
         (None, true) => HttpMethod::Head,
         (None, false) => HttpMethod::Get,
@@ -362,7 +364,13 @@ mod tests {
         assert_eq!(form.headers, [kv("User-Agent", "agent/1", true)]);
 
         let get_with_body = request("curl -X GET https://a.test -H 'content-type: application/json' -d '{}'");
-        assert_eq!(get_with_body.method, HttpMethod::Post);
+        assert_eq!(get_with_body.method, HttpMethod::Get);
+        assert_eq!(get_with_body.content_type, ContentType::Json);
+        assert_eq!(get_with_body.body, "{}");
+        assert!(get_with_body.has_body_tab());
+
+        let implicit_post = request("curl https://a.test -d '{}'");
+        assert_eq!(implicit_post.method, HttpMethod::Post);
         assert_eq!(request("curl -X GET https://a.test").method, HttpMethod::Get);
 
         let multipart = request("curl https://a.test/up -F 'note=hi' -F 'file=@/tmp/a.png;type=image/png'");

@@ -184,10 +184,10 @@ impl HttpMethod {
         }
     }
 
-    /// Only these show a Body tab and send a body (F4.5); a DELETE too, a
-    /// batch delete's ids, say, though only when it has one (#62).
+    /// Only these show a Body tab and send a body (F4.5); GET (#110) and
+    /// DELETE (#62) too, though when empty they send no body or Content-Type.
     pub fn has_body(&self) -> bool {
-        matches!(self, Self::Post | Self::Put | Self::Patch | Self::Delete)
+        matches!(self, Self::Get | Self::Post | Self::Put | Self::Patch | Self::Delete)
     }
 }
 

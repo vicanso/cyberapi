@@ -20,7 +20,7 @@ use crate::auth::{Auth, KeyPlace};
 use crate::aws_sigv4::AwsSigV4;
 use crate::graphql::GraphQlBody;
 use crate::jwt_bearer::{JwtAlgorithm, JwtBearer};
-use crate::model::{ContentType, Example, FolderSettings, HttpMethod, HttpRequest, KvParam};
+use crate::model::{ContentType, Example, FolderSettings, HttpRequest, KvParam};
 use crate::oauth::{ClientAuth, Grant, OAuth2};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -631,7 +631,7 @@ fn convert_api(
         apply_request_body(rb, schemas, &target, &mut built, lost);
     }
 
-    if !built.method.has_body() && built.method != HttpMethod::Get {
+    if !built.method.has_body() {
         built.content_type = ContentType::default();
     }
 
@@ -1359,6 +1359,7 @@ fn apply_processors(entry: &Value, api_obj: &Value, target: &str, built: &mut Ht
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::HttpMethod;
     use pretty_assertions::assert_eq;
     use serde_json::json;
 

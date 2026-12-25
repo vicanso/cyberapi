@@ -216,11 +216,20 @@ impl RequestEditor {
             return false;
         };
         let unsent = unsent_body(&request).then_some(request.method);
+        let focus_get_body = request.method == HttpMethod::Get
+            && request.content_type != ContentType::GraphQl
+            && !cyberapi_core::send::body_is_blank(&request);
         self.api.update(cx, |api, cx| api.replace_request(request, cx));
         // The fields read the request now, not once the event is handled:
         // Enter sends at once, and sending first saves what the fields hold
         // — the URL field still the command (#55).
         self.reload(window, cx);
+        if focus_get_body {
+            let api = self.api.clone();
+            self.workspace.update(cx, |ws, cx| {
+                ws.set_tab(&api, cyberapi_core::prefs::RequestTab::Body, cx)
+            });
+        }
         window.push_notification(Notification::success(t!("editor.curl_filled").to_string()), cx);
         if let Some(method) = unsent {
             tell_unsent_body(method, window, cx);

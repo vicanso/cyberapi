@@ -270,7 +270,7 @@ pub fn method_color(method: HttpMethod, cx: &App) -> Hsla {
         HttpMethod::Delete => theme.danger,
         HttpMethod::Grpc => theme.magenta,
         HttpMethod::WebSocket => theme.cyan,
-        method if method.has_body() => theme.success,
+        HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch => theme.success,
         _ => theme.info,
     }
 }
@@ -1967,6 +1967,19 @@ mod tests {
             assert_eq!(api.name, "login");
             assert_eq!(api.request.method, HttpMethod::Post);
             assert_eq!(api.request.body, "{\"a\":1}");
+        });
+
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            "curl -X GET 'https://a.test/v1/search' -H 'Content-Type: application/json' -d '{\"q\":\"es\"}'".into(),
+        ));
+        paste(cx, &state, window);
+        state.read_with(cx, |state, cx| {
+            let api = state.opened_api().expect("the new GET API is opened");
+            assert_eq!(api.name, "search");
+            assert_eq!(api.request.method, HttpMethod::Get);
+            assert_eq!(api.request.body, "{\"q\":\"es\"}");
+            let entity = state.api().expect("opened api entity");
+            assert_eq!(state.tab(entity, cx), cyberapi_core::prefs::RequestTab::Body);
         });
     }
 

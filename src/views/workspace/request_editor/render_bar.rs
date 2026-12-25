@@ -478,11 +478,18 @@ impl RequestEditor {
     /// non-server/local-only/scratch APIs, picking the first tab that
     /// [`Self::visible_tabs`] actually displays.
     pub(in crate::views::workspace) fn effective_tab(&self, tab: RequestTab, cx: &App) -> RequestTab {
+        let request = self.api.read(cx).request();
         let has_path = !cyberapi_core::model::path_param_names(&self.current_full_uri(cx)).is_empty();
         let hidden_query = self.query_in_url && !has_path && tab == RequestTab::Query;
         let hidden_comments = tab == RequestTab::Comments && !self.shows_comments_tab(cx);
         if hidden_query || hidden_comments {
-            self.visible_tabs(cx).into_iter().next().unwrap_or(RequestTab::Headers)
+            let skip_blank_get_body = request.method == HttpMethod::Get
+                && request.content_type != ContentType::GraphQl
+                && cyberapi_core::send::body_is_blank(request);
+            self.visible_tabs(cx)
+                .into_iter()
+                .find(|candidate| !(skip_blank_get_body && *candidate == RequestTab::Body))
+                .unwrap_or(RequestTab::Headers)
         } else {
             tab
         }
@@ -510,6 +517,11 @@ impl RequestEditor {
                     t!("editor.body"),
                     if request.content_type.is_key_value() {
                         count(&form_fields(&request.body))
+                    } else if request.method == HttpMethod::Get
+                        && request.content_type != ContentType::GraphQl
+                        && !cyberapi_core::send::body_is_blank(request)
+                    {
+                        1
                     } else {
                         0
                     },

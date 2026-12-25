@@ -320,12 +320,17 @@ impl From<StoredRequest> for HttpRequest {
 
 impl HttpRequest {
     /// Whether the editor has a Body tab for it (F4.12): a method that sends
-    /// one, a GraphQL query, which a GET sends as parameters, or a gRPC
-    /// call's message.
+    /// one, a GraphQL query, or a gRPC / WebSocket message.
     pub fn has_body_tab(&self) -> bool {
         self.method.has_body()
             || self.content_type == ContentType::GraphQl
             || matches!(self.method, HttpMethod::Grpc | HttpMethod::WebSocket)
+    }
+
+    /// GraphQL over HTTP sends query parameters on GET (and methods without a
+    /// body), and a JSON body on POST / PUT / PATCH / DELETE.
+    pub fn sends_graphql_in_query(&self) -> bool {
+        self.content_type == ContentType::GraphQl && (self.method == HttpMethod::Get || !self.method.has_body())
     }
 
     /// Reads `api_settings.setting`. What cannot be read is an empty request

@@ -636,3 +636,69 @@ async fn unresolved_variables_banner_tracks_live_draft_renders_narrow_and_warns_
     cx.run_until_parked();
     assert!(editor.read_with(cx, |ed, cx| ed.unresolved_variables(cx).is_empty()));
 }
+
+#[gpui_kit::test]
+async fn get_body_tabs_color_fallback_and_curl_paste(cx: &mut TestAppContext) {
+    let blank_get = HttpRequest {
+        method: HttpMethod::Get,
+        uri: "https://api.test/items".into(),
+        ..Default::default()
+    };
+    let (workspace, api, editor, window) = setup_editor(false, blank_get, cx);
+
+    // Non-GraphQL GET keeps Query first, includes Body second, defaults to Query,
+    // and keeps the blue method badge color (`theme.info`).
+    let tabs = editor.read_with(cx, |ed, cx| ed.visible_tabs(cx));
+    assert_eq!(tabs[0], RequestTab::Query);
+    assert_eq!(tabs[1], RequestTab::Body);
+    assert_eq!(workspace.read_with(cx, |ws, cx| ws.tab(&api, cx)), RequestTab::Query);
+    cx.update(|cx| {
+        assert_eq!(
+            crate::views::workspace::method_color(HttpMethod::Get, cx),
+            cx.theme().info
+        );
+    });
+
+    // In `query_in_url` mode, blank GET falls back from hidden Query to Headers,
+    // whereas GET with a non-blank body falls back to Body.
+    cx.update(|cx| {
+        AppStore::global(cx).state().clone().update(cx, |app, cx| {
+            app.set_text(
+                TextPrefs {
+                    query_in_url: true,
+                    ..AppPrefs::default().text
+                },
+                cx,
+            );
+        });
+    });
+    assert_eq!(
+        editor.read_with(cx, |ed, cx| ed.effective_tab(RequestTab::Query, cx)),
+        RequestTab::Headers
+    );
+
+    // Pasting a `curl -X GET ... -d ...` command into the URI bar keeps GET,
+    // sets the JSON body, and switches the active tab to Body.
+    cx.update_window(window, |_, window, cx| {
+        let filled = editor.update(cx, |ed, cx| {
+            ed.fill_from_curl(
+                "curl -X GET https://a.test/search -H 'Content-Type: application/json' -d '{\"q\":\"es\"}'",
+                window,
+                cx,
+            )
+        });
+        assert!(filled);
+    })
+    .expect("fill curl");
+    cx.run_until_parked();
+
+    let updated = api.read_with(cx, |api, _| api.request().clone());
+    assert_eq!(updated.method, HttpMethod::Get);
+    assert_eq!(updated.content_type, ContentType::Json);
+    assert_eq!(updated.body, r#"{"q":"es"}"#);
+    assert_eq!(workspace.read_with(cx, |ws, cx| ws.tab(&api, cx)), RequestTab::Body);
+    assert_eq!(
+        editor.read_with(cx, |ed, cx| ed.effective_tab(RequestTab::Query, cx)),
+        RequestTab::Body
+    );
+}

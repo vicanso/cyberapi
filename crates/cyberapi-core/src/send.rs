@@ -1128,7 +1128,7 @@ pub fn prepare(request: &HttpRequest, cx: &Context<'_>) -> Result<PreparedReques
         })
         .transpose()?;
     let graphql_failed = |message: String| PrepareError::GraphQlVariables { message };
-    if let Some(graphql) = graphql.as_ref().filter(|_| !request.method.has_body()) {
+    if let Some(graphql) = graphql.as_ref().filter(|_| request.sends_graphql_in_query()) {
         for (key, value) in graphql.query_params().map_err(graphql_failed)? {
             url.query_pairs_mut().append_pair(&key, &value);
         }
@@ -1137,10 +1137,11 @@ pub fn prepare(request: &HttpRequest, cx: &Context<'_>) -> Result<PreparedReques
     let (mut headers, jwt_header_signed) = sent_headers(request, cx)?;
     jwt_bearer |= jwt_header_signed;
 
-    // F5.3: only POST, PUT, PATCH and DELETE carry a body and its type; a
-    // request with an empty body sends no automatic Content-Type (#62, #83).
+    // F5.3: only GET, POST, PUT, PATCH and DELETE carry a body and its type
+    // (GraphQL on GET sends query parameters instead); a request with an
+    // empty body sends no automatic Content-Type (#62, #83, #110).
     let mut body = Vec::new();
-    if request.method.has_body() && !body_is_blank(request) {
+    if request.method.has_body() && !request.sends_graphql_in_query() && !body_is_blank(request) {
         let content_type = match request.content_type {
             ContentType::Form => {
                 let mut pairs = Vec::new();
@@ -1811,13 +1812,52 @@ mod tests {
     }
 
     #[test]
-    fn bodies_go_only_with_post_put_patch_and_delete() {
+    fn bodies_go_only_with_body_methods_when_non_empty() {
         let mut request = HttpRequest {
+            method: HttpMethod::Head,
             uri: "http://a.test".into(),
             body: "{\n  // a comment\n  \"t\": \"{{ts()}}\"\n}".into(),
             ..Default::default()
         };
         assert!(prepare_with(&request, &[]).expect("prepare").body.is_empty());
+
+        request.method = HttpMethod::Options;
+        assert!(prepare_with(&request, &[]).expect("prepare").body.is_empty());
+
+        // #110: GET sends its body and Content-Type when non-empty, and omits
+        // both when blank.
+        request.method = HttpMethod::Get;
+        let prepared = prepare_with(&request, &[]).expect("prepare");
+        assert_eq!(String::from_utf8_lossy(&prepared.body), "{\n  \"t\": \"7\"\n}");
+        assert_eq!(prepared.header("content-type"), Some("application/json"));
+
+        let blank_get = HttpRequest {
+            method: HttpMethod::Get,
+            uri: "http://a.test".into(),
+            content_type: ContentType::Json,
+            body: " \n".into(),
+            ..Default::default()
+        };
+        let prepared = prepare_with(&blank_get, &[]).expect("prepare");
+        assert!(prepared.body.is_empty());
+        assert_eq!(prepared.header("content-type"), None);
+
+        let disabled_form_get = HttpRequest {
+            method: HttpMethod::Get,
+            uri: "http://a.test".into(),
+            content_type: ContentType::Form,
+            body: serde_json::to_string(&[KvParam {
+                key: "q".into(),
+                value: "1".into(),
+                enabled: false,
+                ..Default::default()
+            }])
+            .expect("json"),
+            ..Default::default()
+        };
+        let prepared = prepare_with(&disabled_form_get, &[]).expect("prepare");
+        assert!(prepared.body.is_empty());
+        assert_eq!(prepared.header("content-type"), None);
 
         request.method = HttpMethod::Post;
         let prepared = prepare_with(&request, &[]).expect("prepare");

@@ -15,7 +15,7 @@ use super::script;
 use super::{ImportBundle, ImportEnvironment, ImportItem, api, content_type_of, guess_content_type, kv};
 use crate::auth::{Auth, KeyPlace};
 use crate::graphql::GraphQlBody;
-use crate::model::{ContentType, FolderSettings, HttpMethod, HttpRequest, KvParam};
+use crate::model::{ContentType, FolderSettings, HttpRequest, KvParam};
 use crate::oauth::{ClientAuth, Grant, OAuth2};
 use serde_json::Value;
 
@@ -333,7 +333,7 @@ fn request(value: &Value, prefix: &str, lost: &mut Vec<Lost>) -> ImportItem {
             (mime, Some(_)) => lost::push_body(lost, &target, mime),
         }
     }
-    if !built.method.has_body() && built.method != HttpMethod::Get {
+    if !built.method.has_body() {
         built.content_type = ContentType::default();
     }
     if let Some(own) = value.get("auth").and_then(|value| auth(value, &target, lost)) {
@@ -495,6 +495,7 @@ pub(super) fn name(json: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::HttpMethod;
     use pretty_assertions::assert_eq;
 
     fn request(item: &ImportItem) -> &crate::model::HttpRequest {

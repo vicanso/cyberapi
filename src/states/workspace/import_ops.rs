@@ -5,7 +5,8 @@ use crate::states::{Load, run_serial};
 use cyberapi_core::auth::Auth;
 use cyberapi_core::environments::EnvironmentColor;
 use cyberapi_core::import::{ImportBundle, ImportEnvironment};
-use cyberapi_core::model::{HttpRequest, ImportSource, VariableCategory};
+use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest, ImportSource, VariableCategory};
+use cyberapi_core::prefs::RequestTab;
 use cyberapi_core::{EnvironmentId, ItemId};
 use gpui_kit::{AppContext as _, Context};
 use std::sync::Arc;
@@ -59,6 +60,12 @@ impl WorkspaceState {
                 };
                 for api in &imported.apis {
                     this.mark_loaded(api);
+                    if api.request.method == HttpMethod::Get
+                        && api.request.content_type != ContentType::GraphQl
+                        && !cyberapi_core::send::body_is_blank(&api.request)
+                    {
+                        this.prefs.set_tab(&api.id, &api.request, RequestTab::Body);
+                    }
                 }
                 this.data.folders.extend(imported.folders);
                 this.data.apis.extend(imported.apis);
