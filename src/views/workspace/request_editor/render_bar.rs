@@ -92,7 +92,7 @@ impl RequestEditor {
         let env_tooltip = match (&env, &env_resolved) {
             (Some(_), Some(resolved)) if resolved.value.is_some() => template_hints::format_env_tooltip(resolved),
             (Some(name), _) => t!("editor.environment_missing", name = name).to_string(),
-            (None, _) => t!("editor.environment").to_string(),
+            (None, _) => t!("editor.base_url").to_string(),
         };
         // UI-9: when the address bar references `{{ENV}}`, `{{var}}`, or `:param`,
         // hovering over the URI input previews the resolved URL and variable layers.
@@ -224,7 +224,8 @@ impl RequestEditor {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .h(px(30.))
+            .min_h(px(30.))
+            .h(rems(2.14))
             .items_center()
             .rounded(theme.radius)
             .border_1()
@@ -288,8 +289,8 @@ impl RequestEditor {
                             .text_color(muted)
                             .child(
                                 div()
-                                    .when(compact_bar, |el| el.max_w(rems(3.5)).truncate())
-                                    .child(t!("editor.environment").to_string()),
+                                    .when(compact_bar, |el| el.max_w(rems(4.5)).truncate())
+                                    .child(t!("editor.base_url").to_string()),
                             )
                             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
                     })
@@ -380,7 +381,7 @@ impl RequestEditor {
             && !client_streams
             && !(content_type == ContentType::GraphQl && cyberapi_core::graphql_ws::written_as_socket(&uri));
         h_flex()
-            .h(px(44.))
+            .min_h(px(44.))
             .when(compact_bar, |bar| bar.px_2().gap_1())
             .when(!compact_bar, |bar| bar.px_3().gap_1p5())
             .items_center()

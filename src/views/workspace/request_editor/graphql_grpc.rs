@@ -24,7 +24,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
-    Styled as _, Subscription, Window, div, px, relative,
+    Styled as _, Subscription, Window, div, px, relative, rems,
 };
 use rust_i18n::t;
 
@@ -524,20 +524,44 @@ impl RequestEditor {
             .child(div().flex_1().min_h_0().relative().child(editor(&self.graphql.query)))
             .child(
                 h_flex()
+                    .min_h(px(28.))
+                    .h(rems(2.0))
                     .px_2()
-                    .py_1()
                     .gap_2()
                     .items_center()
+                    .overflow_hidden()
                     .border_t_1()
                     .border_color(crate::views::design::subtle_hairline(cx))
                     .child(
                         div()
                             .flex_1()
+                            .min_w(rems(4.5))
+                            .truncate()
                             .text_xs()
                             .text_color(muted)
                             .child(t!("editor.graphql_variables").to_string()),
                     )
-                    .child(div().w(px(180.)).child(Input::new(&self.graphql.operation).xsmall())),
+                    .child(
+                        h_flex()
+                            .flex_initial()
+                            .min_w_0()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(t!("editor.graphql_operation_label").to_string()),
+                            )
+                            .child(
+                                div()
+                                    .w(rems(12.86))
+                                    .min_w(rems(5.))
+                                    .flex_initial()
+                                    .child(Input::new(&self.graphql.operation).xsmall()),
+                            ),
+                    ),
             )
             .child(
                 div()
