@@ -153,6 +153,7 @@ pub async fn run_with_options(
                             raw_variables: preloaded_vars.as_deref(),
                         },
                         pooled: true,
+                        ..Default::default()
                     },
                 )
                 .await;

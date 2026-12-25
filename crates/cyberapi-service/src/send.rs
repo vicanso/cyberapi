@@ -227,7 +227,11 @@ pub async fn send_detailed(
         collection,
         api,
         request,
-        SendInnerOptions { options, pooled: false },
+        SendInnerOptions {
+            options,
+            pooled: false,
+            ..Default::default()
+        },
     )
     .await
 }
@@ -241,6 +245,9 @@ pub(crate) async fn send_detailed_inner(
 ) -> Result<SendOutcome, SendFailure> {
     let options = inner.options;
     let pooled = inner.pooled;
+    let mut prereq_visited = inner.prereq_visited;
+    prereq_visited.insert(api.clone());
+    let prereq_depth = inner.prereq_depth;
     if request.method == HttpMethod::WebSocket {
         return Err(SendFailure::WebSocket);
     }
@@ -284,7 +291,7 @@ pub(crate) async fn send_detailed_inner(
         );
         (request.clone(), draft, Vec::new(), Vec::new())
     };
-    let (mut prepared, globals, template_logs, effective_secrets) = match prepare_with_overrides(
+    let prepared_outcome = match prepare_with_overrides(
         &effective_sender,
         &collection,
         &effective_request,
@@ -297,16 +304,15 @@ pub(crate) async fn send_detailed_inner(
             removed_headers: &draft.removed_inherited_headers,
             api: Some(&api),
             meta: Some(&options.meta),
+            base_sender: Some(&sender),
+            prereq_visited: Some(&prereq_visited),
+            prereq_depth,
+            pooled,
         },
     )
     .await
     {
-        Ok(outcome) => (
-            outcome.prepared,
-            outcome.globals,
-            outcome.template_logs,
-            outcome.effective_secrets,
-        ),
+        Ok(outcome) => outcome,
         Err(SendFailure::PreScript { mut failure }) if !pre_logs.is_empty() => {
             let mut combined = pre_logs;
             combined.extend(failure.logs);
@@ -315,6 +321,16 @@ pub(crate) async fn send_detailed_inner(
         }
         Err(err) => return Err(err),
     };
+    if let Some(rt) = prepared_outcome.updated_runtime {
+        working_runtime = rt;
+        effective_sender.runtime = working_runtime.to_pairs();
+    }
+    let (mut prepared, globals, template_logs, effective_secrets) = (
+        prepared_outcome.prepared,
+        prepared_outcome.globals,
+        prepared_outcome.template_logs,
+        prepared_outcome.effective_secrets,
+    );
     // E3: a subscription whose address is a WebSocket is opened by the
     // desktop, not sent from here. A run, the command line and an assistant
     // are told so.
@@ -953,6 +969,7 @@ pub(crate) fn draw_seed() -> u64 {
     getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64)
 }
 
+#[derive(Default)]
 struct PrepareOverrides<'a> {
     grpc_call: Option<(&'a str, Vec<u8>)>,
     base_vars: Option<&'a [Variable]>,
@@ -960,6 +977,10 @@ struct PrepareOverrides<'a> {
     removed_headers: &'a [String],
     api: Option<&'a ItemId>,
     meta: Option<&'a SendMeta>,
+    base_sender: Option<&'a Sender>,
+    prereq_visited: Option<&'a std::collections::HashSet<ItemId>>,
+    prereq_depth: u8,
+    pooled: bool,
 }
 
 pub(crate) struct PreparedOutcome {
@@ -967,6 +988,14 @@ pub(crate) struct PreparedOutcome {
     pub globals: Vec<String>,
     pub template_logs: Vec<cyberapi_core::script::ScriptLogEntry>,
     pub effective_secrets: SecretValues,
+    pub updated_runtime: Option<cyberapi_core::script::RuntimeValues>,
+}
+
+struct PrereqCtx<'a> {
+    base_sender: &'a Sender,
+    visited: Option<&'a std::collections::HashSet<ItemId>>,
+    depth: u8,
+    pooled: bool,
 }
 
 async fn gather_inputs(
@@ -976,7 +1005,8 @@ async fn gather_inputs(
     variables: &[Variable],
     answers: &Answers,
     unanswered: Unanswered,
-) -> Result<(Inputs, SecretValues, u64), SendFailure> {
+    prereq: Option<PrereqCtx<'_>>,
+) -> Result<(Inputs, SecretValues, u64, Option<cyberapi_core::script::RuntimeValues>), SendFailure> {
     let needs = send::needs(request, variables, &sender.inherited);
     let missing = answers.unanswered(&needs.prompts);
     if unanswered == Unanswered::Stops && !missing.is_empty() {
@@ -984,7 +1014,7 @@ async fn gather_inputs(
             labels: missing.into_iter().map(str::to_string).collect(),
         });
     }
-    let responses = if needs.responses.is_empty() {
+    let mut responses = if needs.responses.is_empty() {
         Vec::new()
     } else {
         sender
@@ -997,6 +1027,41 @@ async fn gather_inputs(
             .await
             .map_err(|source| SendFailure::Store { source })?
     };
+    let mut updated_runtime = None;
+    if unanswered == Unanswered::Stops && !needs.responses.is_empty() {
+        let empty_visited;
+        let visited = match prereq.as_ref().and_then(|ctx| ctx.visited) {
+            Some(v) => v,
+            None => {
+                empty_visited = std::collections::HashSet::new();
+                &empty_visited
+            }
+        };
+        let prereq_out = crate::prereq::execute_missing(crate::prereq::PrereqArgs {
+            base_sender: prereq.as_ref().map(|ctx| ctx.base_sender).unwrap_or(sender),
+            runtime_sender: sender,
+            collection,
+            needs_responses: &needs.responses,
+            existing_responses: &responses,
+            answers,
+            visited,
+            depth: prereq.as_ref().map(|ctx| ctx.depth).unwrap_or(0),
+            pooled: prereq.as_ref().is_some_and(|ctx| ctx.pooled),
+        })
+        .await?;
+        if prereq_out.ran_any {
+            responses = sender
+                .storage
+                .history()
+                .latest(
+                    collection.clone(),
+                    needs.responses.iter().map(|id| ItemId::new(id.as_str())).collect(),
+                )
+                .await
+                .map_err(|source| SendFailure::Store { source })?;
+        }
+        updated_runtime = prereq_out.runtime;
+    }
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seed = getrandom::u64().unwrap_or(since_epoch.as_nanos() as u64);
     let op = if needs.op.is_empty() {
@@ -1032,7 +1097,7 @@ async fn gather_inputs(
         draws: Draws::new(seed),
         shared: Default::default(),
     };
-    Ok((inputs, effective_secrets, seed))
+    Ok((inputs, effective_secrets, seed, updated_runtime))
 }
 
 /// Everything before the engine but the cookies: the variables, the
@@ -1074,6 +1139,7 @@ pub(crate) async fn prepare_outcome(
             removed_headers: &[],
             api: None,
             meta: None,
+            ..Default::default()
         },
     )
     .await
@@ -1103,8 +1169,29 @@ async fn prepare_with_overrides(
         overrides.values,
         overrides.removed_headers,
     );
-    let (inputs, effective_secrets, _) =
-        gather_inputs(sender, collection, request, &variables, answers, unanswered).await?;
+    let prereq_ctx = (unanswered == Unanswered::Stops).then(|| PrereqCtx {
+        base_sender: overrides.base_sender.unwrap_or(sender),
+        visited: overrides.prereq_visited,
+        depth: overrides.prereq_depth,
+        pooled: overrides.pooled,
+    });
+    let (mut inputs, effective_secrets, _, updated_runtime) =
+        gather_inputs(sender, collection, request, &variables, answers, unanswered, prereq_ctx).await?;
+    let (variables, active_runtime) = match &updated_runtime {
+        Some(rt) => {
+            let merged = merge_variables(
+                base_vars,
+                &sender.inherited,
+                &request.variables,
+                &rt.to_pairs(),
+                overrides.values,
+                overrides.removed_headers,
+            );
+            inputs.custom = send::custom_and_env_values(&merged);
+            (merged, rt.clone())
+        }
+        None => (variables, runtime_from_pairs(&sender.runtime)),
+    };
     let default_api = ItemId::default();
     let default_meta = SendMeta::default();
     let template_logs = send_scripts::resolve_shared_templates(ResolveSharedArgs {
@@ -1114,7 +1201,7 @@ async fn prepare_with_overrides(
         request,
         base_vars,
         variables: &variables,
-        runtime: runtime_from_pairs(&sender.runtime),
+        runtime: active_runtime,
         row_vars: overrides.values,
         inputs: &inputs,
         secrets: &effective_secrets,
@@ -1147,6 +1234,7 @@ async fn prepare_with_overrides(
         globals: send::global_header_names(&variables),
         template_logs,
         effective_secrets,
+        updated_runtime,
     })
 }
 
@@ -1208,17 +1296,36 @@ pub(crate) async fn prepare_load(
     request: &HttpRequest,
     answers: &Answers,
 ) -> Result<(PreparedRequest, LoadTemplate), SendFailure> {
-    let variables = load_variables(sender, collection).await?;
-    let variables = merge_variables(
-        &variables,
+    let base_vars = load_variables(sender, collection).await?;
+    let mut variables = merge_variables(
+        &base_vars,
         &sender.inherited,
         &request.variables,
         &sender.runtime,
         &[],
         &[],
     );
-    let (inputs, effective_secrets, seed) =
-        gather_inputs(sender, collection, request, &variables, answers, Unanswered::Stops).await?;
+    let (mut inputs, effective_secrets, seed, updated_runtime) = gather_inputs(
+        sender,
+        collection,
+        request,
+        &variables,
+        answers,
+        Unanswered::Stops,
+        None,
+    )
+    .await?;
+    if let Some(rt) = updated_runtime {
+        variables = merge_variables(
+            &base_vars,
+            &sender.inherited,
+            &request.variables,
+            &rt.to_pairs(),
+            &[],
+            &[],
+        );
+        inputs.custom = send::custom_and_env_values(&variables);
+    }
     let dynamic = send::has_dynamic_templates(request, &variables, &sender.inherited);
     let template = LoadTemplate {
         variables,

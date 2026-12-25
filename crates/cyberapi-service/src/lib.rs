@@ -11,6 +11,7 @@ pub mod grpc_stream;
 mod load;
 pub mod mcp;
 mod oauth;
+mod prereq;
 mod run;
 mod send;
 mod send_scripts;

@@ -72,6 +72,8 @@ pub struct SendOptions<'a> {
 pub(crate) struct SendInnerOptions<'a> {
     pub options: SendOptions<'a>,
     pub pooled: bool,
+    pub prereq_visited: std::collections::HashSet<cyberapi_core::ItemId>,
+    pub prereq_depth: u8,
 }
 
 /// Boxed details returned inside `SendFailure::PreScript`.
