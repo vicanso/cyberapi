@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-core"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "base64",
  "hmac",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-script"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "base64",
  "cyberapi-core",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-script-worker"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "cyberapi-core",
  "cyberapi-script",

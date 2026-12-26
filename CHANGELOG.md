@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.10.0](https://github.com/vicanso/cyberapi/compare/v0.9.1..v0.10.0) - 2026-12-26
+
+### ⛰️  Features
+
+- *(code)* Add Kotlin OkHttp, Dart, Ruby, PowerShell, and wget generators - ([08a4c29](https://github.com/vicanso/cyberapi/commit/08a4c29cb27a67343e9dce7a1fb44c8e3d5b6704))
+- *(collab)* Add per-API comments and @username mentions on server projects - ([519c4e9](https://github.com/vicanso/cyberapi/commit/519c4e93ccb0f60856da90b5dcb65740bd763071))
+- *(collab)* Add active-API teammate presence indicator on shared projects - ([3304fd7](https://github.com/vicanso/cyberapi/commit/3304fd726fe22d01fc906ef265ac8c206f452887))
+- *(desktop)* Support default gpui and optional gpui-fast modes - ([12d6a72](https://github.com/vicanso/cyberapi/commit/12d6a728f79897b749ae8dc8049431423de9065f))
+- *(editor)* Show multi-layer variable resolution chain in hover preview - ([64cfc95](https://github.com/vicanso/cyberapi/commit/64cfc9510fa2abcb73294ef4101552df12b5b662))
+- *(editor)* Highlight unresolved template variables before sending - ([ec7719e](https://github.com/vicanso/cyberapi/commit/ec7719efba74032379fc29b784df84bf85ab89cf))
+- *(editor)* Support jsonl, relaxed json, and best-effort body formatting - ([fbbf9a2](https://github.com/vicanso/cyberapi/commit/fbbf9a20f33bd994f68a25e08c85933581169e57))
+- *(history)* Add cross-project global history drawer with multi-dimensional filters - ([802fff9](https://github.com/vicanso/cyberapi/commit/802fff9225b960d20129b5c02ad584da49be80c0))
+- *(http)* Stream oversized desktop HTTP responses to disk - ([d5f1288](https://github.com/vicanso/cyberapi/commit/d5f12880a3c51d8b27c33693368f66667a8b658c))
+- *(import)* Add Paw / RapidAPI and GraphQL SDL importers - ([cdb8236](https://github.com/vicanso/cyberapi/commit/cdb82364eb3580bd37ae22462a9a45cd45ab396c))
+- *(oauth)* Add private_key_jwt client auth and device authorization grant - ([9cf7f81](https://github.com/vicanso/cyberapi/commit/9cf7f81f5bd571374d2717daf2e4d773dafaf3e7))
+- *(projects)* Allow restricting deletion of synced items to managers ([#103](https://github.com/vicanso/cyberapi/issues/103)) - ([f6217f6](https://github.com/vicanso/cyberapi/commit/f6217f6f01696a8add1c64e539840ac61b177320))
+- *(request)* Support request body on GET ([#110](https://github.com/vicanso/cyberapi/issues/110)) - ([a25b66d](https://github.com/vicanso/cyberapi/commit/a25b66d1307e94f62fc49fc91691604bba00ebb3))
+- *(secrets)* Add desktop-only 1Password op() template function - ([e8aa7d9](https://github.com/vicanso/cyberapi/commit/e8aa7d9cf48446039e03b4cafb860fbe26d370d2))
+- *(send)* Auto-execute missing prerequisite APIs referenced in templates - ([2f2fa47](https://github.com/vicanso/cyberapi/commit/2f2fa47c68cb2d920958b1cca661fbfd9df12166))
+- *(sync)* Add item-level three-way merge for server project conflicts - ([8d167d7](https://github.com/vicanso/cyberapi/commit/8d167d7971be2465dcd93b84d73e878004e6f443))
+- *(web)* Sync browser url hash for project and api deep links - ([337e0cc](https://github.com/vicanso/cyberapi/commit/337e0cc33ef599991ac928e7530661aa5b2a7ce8))
+- *(workspace)* Add collapsible tree sidebar, vertical split mode, and 720px min width - ([6e7b9b3](https://github.com/vicanso/cyberapi/commit/6e7b9b3629a01d2619affb0eae7f815d1b6da753))
+- Support variable resolution and completion in URL paths and parameters ([#109](https://github.com/vicanso/cyberapi/issues/109)) - ([21decd4](https://github.com/vicanso/cyberapi/commit/21decd4310ea8116d86ce71bae156be8a2208a25))
+
+### 🐛 Bug Fixes
+
+- *(editor)* Keep Send button and KV columns legible on ultra-narrow 18px panes - ([0b72edc](https://github.com/vicanso/cyberapi/commit/0b72edcd09dcc30e887b0c599a8db8ee7fe8e18c))
+- *(history)* View historical responses without overwriting active request draft - ([6dccf19](https://github.com/vicanso/cyberapi/commit/6dccf193d66e425ab7469a201382a5e1ca6c6090))
+- *(response)* Compact status badge and action buttons on narrow summary bar - ([ca27da5](https://github.com/vicanso/cyberapi/commit/ca27da5c16c44d89217dc92e6c10a0ce3c2a8cba))
+
+### 🚜 Refactor
+
+- *(response)* Split response_panel into focused submodules - ([c9be618](https://github.com/vicanso/cyberapi/commit/c9be6188eecb6421dd843ebbd60d86f8abecc48d))
+- *(workspace)* Split workspace state and request editor into submodules - ([5caaed1](https://github.com/vicanso/cyberapi/commit/5caaed1ccc0551502a971b176fc958e45c2a6a00))
+
+### 📚 Documentation
+
+- *(features)* Update bilingual feature docs for UX and send improvements - ([1160dae](https://github.com/vicanso/cyberapi/commit/1160daef1f816f97b2f6dc8c4b285aca587e591d))
+
+### ⚡ Performance
+
+- *(ai-stream)* Cache completed markdown blocks during live response streaming - ([82539e8](https://github.com/vicanso/cyberapi/commit/82539e800191545be00b9320ceebd5d93aa59ca0))
+- *(http)* Reuse pooled connections in load tests and batch runs - ([9cea2b6](https://github.com/vicanso/cyberapi/commit/9cea2b6640aab6ceaf8f966c229f79da3d98fab1))
+- *(script)* Optimize QuickJS sandbox bootstrap and pool bridge script workers - ([839b5c8](https://github.com/vicanso/cyberapi/commit/839b5c8b43d57be2e1a0815498b4ccd5fb97f140))
+- *(wasm)* Slim cyberapi-web and script-worker release bundles - ([2cc5ef5](https://github.com/vicanso/cyberapi/commit/2cc5ef5f7b4567cb5f497f958ee480e700acb381))
+- *(web)* Enable immutable caching for fingerprinted assets and add boot progress bar - ([f2abeb5](https://github.com/vicanso/cyberapi/commit/f2abeb509495e036afabdd58ad4a98f15c9485d9))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(ci)* Use gcc-toolset-13 in AlmaLinux 8 build container - ([cdc3ebe](https://github.com/vicanso/cyberapi/commit/cdc3ebea5f01dddac6fe62817fa131aacb50bee9))
+- *(ci)* Lower Linux desktop GUI glibc baseline to 2.28 ([#106](https://github.com/vicanso/cyberapi/issues/106)) - ([082458c](https://github.com/vicanso/cyberapi/commit/082458c694fa0c1a51405282758d35132d776970))
+- *(dist)* Add Arch Linux AUR and Flathub packaging manifests - ([b84c5fa](https://github.com/vicanso/cyberapi/commit/b84c5fa3f9893c4228c02778a64f03ba0a74d091))
+- *(windows)* Add Windows lint, tests, and startup render smoke check - ([0e5388b](https://github.com/vicanso/cyberapi/commit/0e5388b5c0f932f65e8819918f7272ee20e50b29))
+
+### Ui
+
+- *(desktop)* Add dashboard arrow-key navigation, rem scaling, localized mac menus, and adaptive http threads - ([423ef10](https://github.com/vicanso/cyberapi/commit/423ef104cf7c62afd5d01d95d1af68516ff88a25))
+
+### Ux
+
+- *(editor)* Disambiguate Base URL picker, label GraphQL operation, and streamline KvEditor - ([2bd5729](https://github.com/vicanso/cyberapi/commit/2bd5729ed6c813b3946f025bff13208b5c8e89ac))
+
 ## [0.9.1](https://github.com/vicanso/cyberapi/compare/v0.9.0..v0.9.1) - 2026-12-21
 
 ### 🐛 Bug Fixes

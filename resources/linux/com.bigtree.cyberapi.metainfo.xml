@@ -60,6 +60,9 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.10.0" date="2026-12-26">
+      <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v0.10.0</url>
+    </release>
     <release version="0.9.1" date="2026-12-21">
       <url type="details">https://github.com/vicanso/cyberapi/releases/tag/v0.9.1</url>
     </release>
