@@ -17,26 +17,30 @@ usage() {
 PACKAGE=$1
 
 BASE_IMAGE="${CYBERAPI_GLIBC228_IMAGE:-almalinux:8}"
+TOOLSET_BIN="/opt/rh/gcc-toolset-13/root/usr/bin"
 case "$PACKAGE" in
   cyberapi-gui)
     IMAGE="cyberapi-glibc228-gui"
     BIN_NAME="cyberapi"
     CHECK_FLAG="--gui-needed"
     DNF_EXTRA="--enablerepo=powertools"
-    # freetype-sys builds bundled FreeType 2.13 in C++ mode (`gcc-c++`) because
-    # AlmaLinux 8's freetype2 is older than 24.3.18. Wayland, Vulkan, and EGL
-    # are loaded via dlopen at runtime; only fontconfig, xkbcommon, and libxcb
-    # are linked dynamically.
-    PKGS="gcc gcc-c++ make pkgconf-pkg-config binutils ca-certificates fontconfig-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel"
+    # Use gcc-toolset-13 (GCC 13) so ARMv8.5-A/SVE/BF16 pragmas in `simsimd`
+    # (pulled in by `turso`) and C++20/FreeType 2.13 compile cleanly while
+    # still linking against AlmaLinux 8's system glibc 2.28. Wayland, Vulkan,
+    # and EGL are loaded via dlopen at runtime; only fontconfig, xkbcommon,
+    # and libxcb are linked dynamically.
+    PKGS="gcc-toolset-13-gcc gcc-toolset-13-gcc-c++ gcc-toolset-13-binutils make pkgconf-pkg-config ca-certificates fontconfig-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel"
+    HAS_CXX=1
     ;;
   cyberapi-cli)
     IMAGE="cyberapi-glibc228-cli"
     BIN_NAME="cyberapi-cli"
     CHECK_FLAG="--strict-needed"
     DNF_EXTRA=""
-    # gcc + binutils also compile `rquickjs-sys` (QuickJS C11 via bundled
-    # bindings; `bindgen` is disabled so no clang/libclang is needed).
-    PKGS="gcc binutils ca-certificates"
+    # gcc-toolset-13 + binutils also compile `rquickjs-sys` (QuickJS C11 via
+    # bundled bindings; `bindgen` is disabled so no clang/libclang is needed).
+    PKGS="gcc-toolset-13-gcc gcc-toolset-13-binutils ca-certificates"
+    HAS_CXX=0
     ;;
   cyberapi-bridge)
     IMAGE="cyberapi-glibc228-bridge"
@@ -44,11 +48,12 @@ case "$PACKAGE" in
     CHECK_FLAG="--strict-needed"
     DNF_EXTRA=""
     # perl-core is required on AlmaLinux 8 for vendored OpenSSL's Configure
-    # (FindBin, IPC::Cmd, File::Compare). gcc + binutils compile native
-    # `rquickjs-sys` (bundled bindings); wasm assets in `cyberapi-web/www/`
+    # (FindBin, IPC::Cmd, File::Compare). gcc-toolset-13 + binutils compile
+    # native `rquickjs-sys` (bundled bindings); wasm assets in `cyberapi-web/www/`
     # are prebuilt on the host before invoking this script. Omit *-devel
     # packages so nothing dynamically links distro libraries.
-    PKGS="gcc make perl-core pkgconf-pkg-config binutils diffutils findutils which ca-certificates"
+    PKGS="gcc-toolset-13-gcc gcc-toolset-13-binutils make perl-core pkgconf-pkg-config diffutils findutils which ca-certificates"
+    HAS_CXX=0
     ;;
   *)
     usage
@@ -85,7 +90,9 @@ fi
 echo "==> building glibc 2.28 container image ($IMAGE from $BASE_IMAGE)"
 docker build -t "$IMAGE" - <<EOF
 FROM ${BASE_IMAGE}
-RUN dnf install -y ${DNF_EXTRA:+$DNF_EXTRA }${PKGS} && dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False ${DNF_EXTRA:+$DNF_EXTRA }${PKGS} && dnf clean all \
+  && ln -sf gcc ${TOOLSET_BIN}/cc \
+  && if [ -x ${TOOLSET_BIN}/g++ ]; then ln -sf g++ ${TOOLSET_BIN}/c++; fi
 EOF
 
 echo "==> building $PACKAGE in $IMAGE (target dir: $GLIBC_TARGET_DIR)"
@@ -94,11 +101,18 @@ if [ "$PACKAGE" = "cyberapi-gui" ]; then
 else
   set -- -p "$PACKAGE"
 fi
+EXTRA_ENV=()
+if [ "$HAS_CXX" = 1 ]; then
+  EXTRA_ENV+=(-e "CXX=${TOOLSET_BIN}/g++")
+fi
 docker run --rm --user "$(id -u):$(id -g)" \
   -e CARGO_HOME=/cargo \
   -e CARGO_TARGET_DIR=/target \
   -e RUSTC=/toolchain/bin/rustc \
-  -e PATH=/toolchain/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  -e CC="${TOOLSET_BIN}/gcc" \
+  -e AR="${TOOLSET_BIN}/ar" \
+  ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
+  -e PATH="/toolchain/bin:${TOOLSET_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   -e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-auto}" \
   -e CYBERAPI_VERSION="${CYBERAPI_VERSION:-}" \
   -e CYBERAPI_COMMIT="${CYBERAPI_COMMIT:-}" \
