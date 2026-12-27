@@ -54,6 +54,7 @@ file_sha256() {
 MAC_ARM_ASSET="cyberapi-${VERSION}-aarch64-apple-darwin.dmg"
 MAC_X64_ASSET="cyberapi-${VERSION}-x86_64-apple-darwin.dmg"
 WIN_X64_ASSET="cyberapi-${VERSION}-x86_64-pc-windows-msvc.zip"
+WIN_ARM_ASSET="cyberapi-${VERSION}-aarch64-pc-windows-msvc.zip"
 LINUX_X64_ASSET="cyberapi-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 LINUX_ARM_ASSET="cyberapi-${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
 
@@ -61,6 +62,8 @@ MAC_ARM_SHA=$(sha_of "$MAC_ARM_ASSET")
 MAC_X64_SHA=$(sha_of "$MAC_X64_ASSET")
 WIN_X64_SHA=$(sha_of "$WIN_X64_ASSET")
 WIN_X64_SHA_UPPER=$(printf '%s' "$WIN_X64_SHA" | tr '[:lower:]' '[:upper:]')
+WIN_ARM_SHA=$(sha_of "$WIN_ARM_ASSET")
+WIN_ARM_SHA_UPPER=$(printf '%s' "$WIN_ARM_SHA" | tr '[:lower:]' '[:upper:]')
 LINUX_X64_SHA=$(sha_of "$LINUX_X64_ASSET")
 LINUX_ARM_SHA=$(sha_of "$LINUX_ARM_ASSET")
 
@@ -73,7 +76,8 @@ ICON_512_SHA=$(file_sha256 "$REPO_ROOT/resources/icons/icon.png")
 
 BASE_URL="https://github.com/vicanso/cyberapi/releases/download/v${VERSION}"
 RAW_URL="https://raw.githubusercontent.com/vicanso/cyberapi/v${VERSION}"
-WIN_DIR="cyberapi-${VERSION}-x86_64-pc-windows-msvc"
+WIN_X64_DIR="cyberapi-${VERSION}-x86_64-pc-windows-msvc"
+WIN_ARM_DIR="cyberapi-${VERSION}-aarch64-pc-windows-msvc"
 AUR_PKGVER="${VERSION//-/_}"
 
 # 1. Homebrew cask (vicanso/homebrew-tap: Casks/cyberapi.rb)
@@ -109,9 +113,12 @@ SCOOP_DIR="$OUT/scoop/bucket"
 mkdir -p "$SCOOP_DIR"
 jq -n \
   --arg version "$VERSION" \
-  --arg url "$BASE_URL/$WIN_X64_ASSET" \
-  --arg hash "$WIN_X64_SHA" \
-  --arg extract_dir "$WIN_DIR" \
+  --arg x64_url "$BASE_URL/$WIN_X64_ASSET" \
+  --arg x64_hash "$WIN_X64_SHA" \
+  --arg x64_extract_dir "$WIN_X64_DIR" \
+  --arg arm_url "$BASE_URL/$WIN_ARM_ASSET" \
+  --arg arm_hash "$WIN_ARM_SHA" \
+  --arg arm_extract_dir "$WIN_ARM_DIR" \
   '{
     version: $version,
     description: "Fast, native HTTP API client built with Rust and GPUI",
@@ -119,9 +126,14 @@ jq -n \
     license: "Apache-2.0",
     architecture: {
       "64bit": {
-        url: $url,
-        hash: $hash,
-        extract_dir: $extract_dir
+        url: $x64_url,
+        hash: $x64_hash,
+        extract_dir: $x64_extract_dir
+      },
+      arm64: {
+        url: $arm_url,
+        hash: $arm_hash,
+        extract_dir: $arm_extract_dir
       }
     },
     bin: "cyberapi.exe",
@@ -136,6 +148,10 @@ jq -n \
         "64bit": {
           url: "https://github.com/vicanso/cyberapi/releases/download/v$version/cyberapi-$version-x86_64-pc-windows-msvc.zip",
           extract_dir: "cyberapi-$version-x86_64-pc-windows-msvc"
+        },
+        arm64: {
+          url: "https://github.com/vicanso/cyberapi/releases/download/v$version/cyberapi-$version-aarch64-pc-windows-msvc.zip",
+          extract_dir: "cyberapi-$version-aarch64-pc-windows-msvc"
         }
       },
       hash: {
@@ -185,13 +201,19 @@ PackageIdentifier: vicanso.CyberAPI
 PackageVersion: ${VERSION}
 InstallerType: zip
 NestedInstallerType: portable
-NestedInstallerFiles:
-  - RelativeFilePath: ${WIN_DIR}\\cyberapi.exe
-    PortableCommandAlias: cyberapi
 Installers:
   - Architecture: x64
     InstallerUrl: ${BASE_URL}/${WIN_X64_ASSET}
     InstallerSha256: ${WIN_X64_SHA_UPPER}
+    NestedInstallerFiles:
+      - RelativeFilePath: ${WIN_X64_DIR}\\cyberapi.exe
+        PortableCommandAlias: cyberapi
+  - Architecture: arm64
+    InstallerUrl: ${BASE_URL}/${WIN_ARM_ASSET}
+    InstallerSha256: ${WIN_ARM_SHA_UPPER}
+    NestedInstallerFiles:
+      - RelativeFilePath: ${WIN_ARM_DIR}\\cyberapi.exe
+        PortableCommandAlias: cyberapi
 ManifestType: installer
 ManifestVersion: 1.6.0
 EOF

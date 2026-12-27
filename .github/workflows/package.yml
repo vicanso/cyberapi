@@ -1,6 +1,6 @@
 # The packages, built on the platform each is for and kept as artifacts:
 # the desktop app for macOS (Apple silicon and Intel), Linux (x86_64 and
-# arm64) and Windows, and the bridge with the browser build in it. Called by
+# arm64) and Windows (x86_64 and arm64), and the bridge with the browser build in it. Called by
 # release.yml (a version tag) and nightly.yml, with `secrets: inherit`; what
 # they do with the artifacts is theirs. Each artifact's name starts with
 # `package-`, which is how they take these and nothing else the run keeps.
@@ -52,11 +52,13 @@ jobs:
           - { name: Linux x86_64, os: ubuntu-22.04, artifact: ubuntu-22.04, variant: standard }
           - { name: Linux aarch64, os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm, variant: standard }
           - { name: Windows x86_64, os: windows-latest, artifact: windows-latest, variant: standard }
+          - { name: Windows aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, artifact: windows-aarch64, variant: standard }
           - { name: macOS aarch64 (fast), os: macos-latest, artifact: macos-aarch64-fast, variant: fast }
           - { name: macOS x86_64 (fast), os: macos-latest, target: x86_64-apple-darwin, artifact: macos-x86_64-fast, variant: fast }
           - { name: Linux x86_64 (fast), os: ubuntu-22.04, artifact: ubuntu-22.04-fast, variant: fast }
           - { name: Linux aarch64 (fast), os: ubuntu-22.04-arm, artifact: ubuntu-22.04-arm-fast, variant: fast }
           - { name: Windows x86_64 (fast), os: windows-latest, artifact: windows-latest-fast, variant: fast }
+          - { name: Windows aarch64 (fast), os: windows-11-arm, target: aarch64-pc-windows-msvc, artifact: windows-aarch64-fast, variant: fast }
     steps:
       - uses: actions/checkout@v7
       - name: commit
@@ -136,6 +138,27 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$keychain"
           security list-keychains -d user -s "$keychain"
           echo "imported=true" >> "$GITHUB_OUTPUT"
+      - name: Windows shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ($env:GPUI_FXC_PATH -and (Test-Path $env:GPUI_FXC_PATH)) {
+            exit 0
+          }
+          $arches = if ($env:RUNNER_ARCH -eq 'ARM64') { @('arm64', 'x64', 'x86') } else { @('x64', 'x86') }
+          $bins = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*" -Directory -ErrorAction SilentlyContinue |
+            Sort-Object { [version]($_.Name) } -Descending
+          foreach ($dir in $bins) {
+            foreach ($arch in $arches) {
+              $candidate = Join-Path $dir.FullName "$arch\fxc.exe"
+              if (Test-Path $candidate) {
+                "GPUI_FXC_PATH=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+                Write-Host "Using fxc.exe: $candidate"
+                exit 0
+              }
+            }
+          }
+          Write-Warning "fxc.exe not found under Windows Kits\10\bin; falling back to GPUI SDK discovery"
       - name: package
         shell: bash
         env:

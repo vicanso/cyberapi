@@ -51,6 +51,7 @@ flatpak install flathub com.bigtree.cyberapi
 | macOS（Apple 芯片） | `cyberapi-<版本>-aarch64-apple-darwin.dmg` | 已签名并公证。把 CyberAPI 拖进“应用程序”。 |
 | macOS（Intel） | `cyberapi-<版本>-x86_64-apple-darwin.dmg` | |
 | Windows（x86_64） | `cyberapi-<版本>-x86_64-pc-windows-msvc.zip` | 解压后运行 `cyberapi.exe`。未签名，SmartScreen 可能会提示一次。 |
+| Windows（ARM64） | `cyberapi-<版本>-aarch64-pc-windows-msvc.zip` | 自 *0.10.1* 起（正式版发布前可在 `nightly` 里体验）。解压后运行 `cyberapi.exe`。未签名，SmartScreen 可能会提示一次。 |
 | Linux（x86_64、arm64） | `cyberapi_<版本>_amd64.deb`、`cyberapi_<版本>_arm64.deb` | Debian、Ubuntu 及其衍生版（自 *0.9.2* 起需要 glibc 2.28 或更新，如 Debian 10+、统信 UOS 20、Ubuntu 20.04+；更早版本需要 glibc 2.35）。需要 Vulkan 或 OpenGL ES 3.0 显卡驱动（老驱动若 Vulkan 异常可用 `WGPU_BACKEND=gl` 切到 OpenGL）。 |
 | Linux（x86_64、aarch64） | `cyberapi-<版本>-<架构>-unknown-linux-gnu.tar.gz` | 只有程序本身。自 *0.9.2* 起需要 glibc 2.28 或更新（RHEL/AlmaLinux/Rocky 8+、Debian 10+、Ubuntu 20.04+；更早版本需要 glibc 2.35），以及 Vulkan 或 OpenGL ES 3.0 显卡驱动。 |
 | 命令行（macOS、Linux、Windows） | `cyberapi-cli-<版本>-<平台>.tar.gz` / `.zip` | 终端与 CI 使用的 `cyberapi-cli`（Linux 版自 *0.7.1* 起需要 glibc 2.28 或更新）。 |
@@ -64,6 +65,7 @@ flatpak install flathub com.bigtree.cyberapi
 | macOS（Apple 芯片） | `cyberapi-<版本>-aarch64-apple-darwin-fast.dmg` | 已签名并公证。 |
 | macOS（Intel） | `cyberapi-<版本>-x86_64-apple-darwin-fast.dmg` | |
 | Windows（x86_64） | `cyberapi-<版本>-x86_64-pc-windows-msvc-fast.zip` | |
+| Windows（ARM64） | `cyberapi-<版本>-aarch64-pc-windows-msvc-fast.zip` | 自 *0.10.1* 起（正式版发布前可在 `nightly` 里体验）。 |
 | Linux（x86_64、aarch64） | `cyberapi-<版本>-<架构>-unknown-linux-gnu-fast.tar.gz` | 需要 glibc 2.35 或更新。 |
 
 Homebrew、winget、Scoop、AUR（`cyberapi-bin`）、Flatpak 和 `.deb` 安装的是默认 GPUI 版（`gpui-pre`）。`-fast` 版使用相同的应用名、标识符和数据目录——项目、设置和 Cookie 都会保留——之后的自动更新也会继续获取 `-fast` 版。**关于 CyberAPI** 和**设置 → 关于**中的“渲染引擎”会显示 `GPUI` 或 `GPUI Fast`；如需切回默认版，从同一发布页下载并安装普通版即可。

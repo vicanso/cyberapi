@@ -316,6 +316,7 @@ mod tests {
             asset("linux", "x86_64", "deb"),
             asset("linux", "x86_64", "web"),
             asset("windows", "x86_64", "zip"),
+            asset("windows", "aarch64", "zip"),
         ];
         let picked = |os, arch, kinds: &[&str]| pick_asset(&assets, os, arch, kinds).map(|a| a.name.clone());
         assert_eq!(picked("macos", "aarch64", &["dmg"]), Some("macos-aarch64.dmg".into()));
@@ -334,6 +335,10 @@ mod tests {
             "none built for it"
         );
         assert_eq!(picked("windows", "x86_64", &["zip"]), Some("windows-x86_64.zip".into()));
+        assert_eq!(
+            picked("windows", "aarch64", &["zip"]),
+            Some("windows-aarch64.zip".into())
+        );
     }
 
     #[test]
@@ -411,6 +416,12 @@ mod tests {
                     digest: None,
                 },
                 ReleaseAsset {
+                    name: "cyberapi-0.6.0-aarch64-pc-windows-msvc.zip".into(),
+                    browser_download_url: "https://example.test/win-arm64.zip".into(),
+                    size: 300,
+                    digest: Some("sha256:abcd1234".into()),
+                },
+                ReleaseAsset {
                     name: "cyberapi-cli-0.6.0-aarch64-apple-darwin.tar.gz".into(),
                     browser_download_url: "https://example.test/cli".into(),
                     size: 50,
@@ -419,7 +430,7 @@ mod tests {
             ],
         };
         let assets = assets_from_release(&release);
-        assert_eq!(assets.len(), 2);
+        assert_eq!(assets.len(), 3);
         assert_eq!(
             (
                 assets[0].os.as_str(),
@@ -437,6 +448,15 @@ mod tests {
                 assets[1].sha256.as_str()
             ),
             ("linux", "x86_64", "deb", "")
+        );
+        assert_eq!(
+            (
+                assets[2].os.as_str(),
+                assets[2].arch.as_str(),
+                assets[2].kind.as_str(),
+                assets[2].sha256.as_str()
+            ),
+            ("windows", "aarch64", "zip", "abcd1234")
         );
     }
 
@@ -489,6 +509,10 @@ mod tests {
             Some(("windows", "x86_64", "zip-fast"))
         );
         assert_eq!(
+            describe_asset("cyberapi-0.9.1-aarch64-pc-windows-msvc-fast.zip", "0.9.1"),
+            Some(("windows", "aarch64", "zip-fast"))
+        );
+        assert_eq!(
             describe_asset("cyberapi-0.9.1-x86_64-pc-windows-msvc-other.zip", "0.9.1"),
             None,
             "unknown trailing suffix must not match a standard asset"
@@ -502,12 +526,15 @@ mod tests {
             asset("linux", "x86_64", "tarball-fast"),
             asset("windows", "x86_64", "zip"),
             asset("windows", "x86_64", "zip-fast"),
+            asset("windows", "aarch64", "zip"),
+            asset("windows", "aarch64", "zip-fast"),
         ];
         assert!(mixed[0].is_dmg());
         assert!(mixed[1].is_dmg());
         assert!(!mixed[3].is_dmg());
         assert!(!mixed[4].is_dmg());
         assert!(!mixed[5].is_dmg());
+        assert!(!mixed[7].is_dmg());
 
         assert_eq!(
             pick_asset(&mixed, "macos", "aarch64", &["dmg"]).map(|a| a.kind.as_str()),
@@ -523,6 +550,14 @@ mod tests {
         );
         assert_eq!(
             pick_asset(&mixed, "windows", "x86_64", &["zip-fast"]).map(|a| a.kind.as_str()),
+            Some("zip-fast")
+        );
+        assert_eq!(
+            pick_asset(&mixed, "windows", "aarch64", &["zip"]).map(|a| a.kind.as_str()),
+            Some("zip")
+        );
+        assert_eq!(
+            pick_asset(&mixed, "windows", "aarch64", &["zip-fast"]).map(|a| a.kind.as_str()),
             Some("zip-fast")
         );
 

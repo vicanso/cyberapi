@@ -51,6 +51,7 @@ Download from [Releases](https://github.com/vicanso/cyberapi/releases). Each rel
 | macOS (Apple silicon) | `cyberapi-<version>-aarch64-apple-darwin.dmg` | Signed and notarized. Drag CyberAPI to Applications. |
 | macOS (Intel) | `cyberapi-<version>-x86_64-apple-darwin.dmg` | |
 | Windows (x86_64) | `cyberapi-<version>-x86_64-pc-windows-msvc.zip` | Unzip and run `cyberapi.exe`. Not signed: SmartScreen may ask once. |
+| Windows (ARM64) | `cyberapi-<version>-aarch64-pc-windows-msvc.zip` | From *0.10.1* (and in `nightly` before then). Unzip and run `cyberapi.exe`. Not signed: SmartScreen may ask once. |
 | Linux (x86_64, arm64) | `cyberapi_<version>_amd64.deb`, `cyberapi_<version>_arm64.deb` | Debian, Ubuntu and their relatives (glibc 2.28 or newer from *0.9.2*, e.g. Debian 10+ and Ubuntu 20.04+; earlier releases needed glibc 2.35). Needs a Vulkan or OpenGL ES 3.0 driver (`WGPU_BACKEND=gl` forces OpenGL on older drivers). |
 | Linux (x86_64, aarch64) | `cyberapi-<version>-<arch>-unknown-linux-gnu.tar.gz` | The binary alone. Needs glibc 2.28 or newer from *0.9.2* (RHEL/AlmaLinux/Rocky 8+, Debian 10+, Ubuntu 20.04+; earlier releases needed glibc 2.35) and a Vulkan or OpenGL ES 3.0 driver. |
 | CLI (macOS, Linux, Windows) | `cyberapi-cli-<version>-<target>.tar.gz` / `.zip` | `cyberapi-cli` for terminals and CI (Linux builds need glibc 2.28 or newer from *0.7.1*). |
@@ -64,6 +65,7 @@ From *0.9.2* (and in `nightly` builds before then), every [release](https://gith
 | macOS (Apple silicon) | `cyberapi-<version>-aarch64-apple-darwin-fast.dmg` | Signed and notarized. |
 | macOS (Intel) | `cyberapi-<version>-x86_64-apple-darwin-fast.dmg` | |
 | Windows (x86_64) | `cyberapi-<version>-x86_64-pc-windows-msvc-fast.zip` | |
+| Windows (ARM64) | `cyberapi-<version>-aarch64-pc-windows-msvc-fast.zip` | From *0.10.1* (and in `nightly` before then). |
 | Linux (x86_64, aarch64) | `cyberapi-<version>-<arch>-unknown-linux-gnu-fast.tar.gz` | Needs glibc 2.35 or newer. |
 
 Homebrew, winget, Scoop, AUR (`cyberapi-bin`), Flatpak and `.deb` install the standard GPUI build (`gpui-pre`). The `-fast` build uses the same app name, bundle identifier and data directory — your projects, settings and cookies stay in place — and updates itself to the `-fast` build of future releases. **About CyberAPI** and **Settings → About** show `Renderer: GPUI` or `Renderer: GPUI Fast`; to switch back, install the standard package from the same release page.

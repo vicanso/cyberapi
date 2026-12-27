@@ -85,8 +85,15 @@ jobs:
               m = YAML.safe_load(File.read(ARGV[0]))
               abort("invalid flathub manifest") unless m.is_a?(Hash) && m["id"] == "com.bigtree.cyberapi" && m["runtime"] == "org.freedesktop.Platform" && m["runtime-version"] == "24.08" && m["command"] == "cyberapi"
             ' manifests/flathub/com.bigtree.cyberapi.yml
+            ruby -ryaml -e '
+              ver = ENV.fetch("RELEASE_TAG").sub(/\Av/, "")
+              m = YAML.safe_load(File.read("manifests/winget/manifests/v/vicanso/CyberAPI/#{ver}/vicanso.CyberAPI.installer.yaml"))
+              inst = m.is_a?(Hash) ? m["Installers"] : nil
+              abort("invalid winget installers") unless inst.is_a?(Array) && inst.map { |i| i["Architecture"] } == ["x64", "arm64"] &&
+                inst.all? { |i| i["InstallerSha256"].to_s.match?(/\A[0-9A-F]{64}\z/) && i.dig("NestedInstallerFiles", 0, "RelativeFilePath").to_s.end_with?("\\cyberapi.exe") }
+            '
           fi
-          jq empty manifests/scoop/bucket/cyberapi.json
+          jq -e '.architecture."64bit".url and .architecture.arm64.url and .autoupdate.architecture."64bit".url and .autoupdate.architecture.arm64.url' manifests/scoop/bucket/cyberapi.json >/dev/null
           bash -n manifests/aur/cyberapi-bin/PKGBUILD
           grep -q '^pkgbase = cyberapi-bin$' manifests/aur/cyberapi-bin/.SRCINFO
           grep -q '^pkgname = cyberapi-bin$' manifests/aur/cyberapi-bin/.SRCINFO
