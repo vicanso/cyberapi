@@ -4,6 +4,7 @@
 
 use crate::assertions::Subject;
 use crate::code::{CodeTarget, code};
+use crate::doc_templates::{self, ResponseRef};
 use crate::inherit::inherited;
 use crate::mcp::{masked, masked_body};
 use crate::model::{
@@ -13,6 +14,7 @@ use crate::model::{
 use crate::schema_docs::{SchemaField, fields_of_schema};
 use crate::send::{PreparedRequest, form_fields};
 use crate::tree::{Tree, TreeData};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 const CODE_TARGETS: [CodeTarget; 5] = [
@@ -25,7 +27,7 @@ const CODE_TARGETS: [CodeTarget; 5] = [
 
 /// Half of the docs `ETag`. Bump it when the page markup changes so a
 /// conditional GET does not keep the previous HTML after a deploy.
-pub const RENDER: &str = "4";
+pub const RENDER: &str = "5";
 
 /// A schema table longer than this starts folded to the first rows.
 const SCHEMA_FOLD_AT: usize = 25;
@@ -394,20 +396,20 @@ fn render_scope(
         None => tree.top_level_ids(),
     };
     let prefixes = leading_prefixes_in(data, &tree, &top);
+    let mut linked_apis = HashSet::new();
+    collect_scope_api_ids(data, &tree, &top, &mut linked_apis);
+    let ctx = HtmlCtx {
+        data,
+        tree: &tree,
+        variables,
+        prefixes: &prefixes,
+        linked_apis: &linked_apis,
+    };
     let mut nav_html = String::new();
     let mut main_html = String::new();
 
     render_env_section(data, environments, variables, &prefixes, &mut main_html);
-    walk_items(
-        data,
-        &tree,
-        &top,
-        &[],
-        variables,
-        &prefixes,
-        &mut nav_html,
-        &mut main_html,
-    );
+    walk_items(&ctx, &top, &[], &mut nav_html, &mut main_html);
 
     let title_text = folder
         .and_then(|id| tree.get(id))
@@ -860,6 +862,20 @@ pre {{
   font-weight: 600;
 }}
 .api-title:hover .permalink, .permalink:focus {{ opacity: 1; }}
+.ref-link {{
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}}
+.ref-link:hover {{ color: var(--get); }}
+.ref-notes {{
+  margin: 6px 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+}}
+.ref-notes li {{ margin: 2px 0; }}
 .code-block {{ position: relative; }}
 .code-block .copy {{ position: absolute; top: 6px; right: 6px; }}
 .code-block pre {{ padding-right: 72px; }}
@@ -1218,23 +1234,31 @@ fn render_env_section(
     let _ = writeln!(out, "</section>");
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_items(
-    data: &TreeData,
-    tree: &Tree,
-    ids: &[crate::ItemId],
-    folder_path: &[String],
-    variables: &[Variable],
-    prefixes: &[String],
-    nav: &mut String,
-    main: &mut String,
-) {
+struct HtmlCtx<'a> {
+    data: &'a TreeData,
+    tree: &'a Tree,
+    variables: &'a [Variable],
+    prefixes: &'a [String],
+    linked_apis: &'a HashSet<crate::ItemId>,
+}
+
+fn collect_scope_api_ids(data: &TreeData, tree: &Tree, ids: &[crate::ItemId], out: &mut HashSet<crate::ItemId>) {
     for id in ids {
-        if let Some(folder) = data.folders.iter().find(|f| &f.id == id) {
+        if data.apis.iter().any(|api| &api.id == id) {
+            out.insert(id.clone());
+        } else if let Some(node) = tree.get(id) {
+            collect_scope_api_ids(data, tree, node.children(), out);
+        }
+    }
+}
+
+fn walk_items(ctx: &HtmlCtx<'_>, ids: &[crate::ItemId], folder_path: &[String], nav: &mut String, main: &mut String) {
+    for id in ids {
+        if let Some(folder) = ctx.data.folders.iter().find(|f| &f.id == id) {
             let mut next_path = folder_path.to_vec();
             next_path.push(folder.name.clone());
             let anchor = format!("folder-{}", folder.id);
-            let count = api_descendant_count(data, tree, id);
+            let count = api_descendant_count(ctx.data, ctx.tree, id);
             let joined = next_path.join(" / ");
             let desc = folder.settings.description.trim();
             let desc_html = if desc.is_empty() {
@@ -1252,12 +1276,16 @@ fn walk_items(
                 "<section class=\"folder-section\" id=\"{anchor}\"><div class=\"folder-heading\"><div class=\"folder-heading-row\"><h3>{}</h3><button type=\"button\" class=\"copy\" data-copy=\"folder-markdown\">Copy Markdown</button></div>{desc_html}</div>",
                 escape(&joined)
             );
-            let children = tree.get(id).map(|node| node.children().to_vec()).unwrap_or_default();
-            walk_items(data, tree, &children, &next_path, variables, prefixes, nav, main);
+            let children = ctx
+                .tree
+                .get(id)
+                .map(|node| node.children().to_vec())
+                .unwrap_or_default();
+            walk_items(ctx, &children, &next_path, nav, main);
             let _ = writeln!(nav, "</div></details>");
             let _ = writeln!(main, "</section>");
-        } else if let Some(api) = data.apis.iter().find(|a| &a.id == id) {
-            render_api(data, api, folder_path, variables, prefixes, nav, main);
+        } else if let Some(api) = ctx.data.apis.iter().find(|a| &a.id == id) {
+            render_api(ctx, api, folder_path, nav, main);
         }
     }
 }
@@ -1276,16 +1304,10 @@ fn api_descendant_count(data: &TreeData, tree: &Tree, id: &crate::ItemId) -> usi
         .sum()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_api(
-    data: &TreeData,
-    api: &ApiSetting,
-    folder_path: &[String],
-    variables: &[Variable],
-    prefixes: &[String],
-    nav: &mut String,
-    main: &mut String,
-) {
+fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: &mut String, main: &mut String) {
+    let data = ctx.data;
+    let variables = ctx.variables;
+    let prefixes = ctx.prefixes;
     let req = &api.request;
     let badge_cls = method_badge_class(req.method);
     let method_str = req.method.as_str();
@@ -1319,7 +1341,9 @@ fn render_api(
     let auth_badge = auth_label(inh.auth(&req.auth))
         .map(|label| format!("<span class=\"auth\">Auth: {}</span>", escape(&label)))
         .unwrap_or_default();
-    let (prefix, path) = display_uri_parts(&req.uri, prefixes);
+    let (prefix, raw_path) = display_uri_parts(&req.uri, prefixes);
+    let uri_rewritten = doc_templates::rewrite_text(data, prefixes, &raw_path);
+    let path = uri_rewritten.value;
     let prefix_html = prefix
         .as_ref()
         .map(|text| {
@@ -1339,9 +1363,10 @@ fn render_api(
     if !description.is_empty() {
         let _ = writeln!(main, "<div class=\"api-desc\">{}</div>", escape(&description));
     }
+    doc_templates::render_ref_notes_html(&uri_rewritten.refs, ctx.linked_apis, main);
 
     // Input parameters: path, query, headers (inherited + own), form/multipart fields.
-    render_params_table(data, api, main);
+    render_params_table(ctx, api, main);
 
     // F11: request body JSON Schema fields.
     let mut request_schema = String::new();
@@ -1366,29 +1391,33 @@ fn render_api(
                 let _ = writeln!(main, "<p class=\"mono\">{}</p>", escape(&call));
             }
             if has_msg {
-                let _ = writeln!(main, "<pre><code>{}</code></pre>", escape(&masked_body(&grpc.message)));
+                let msg = doc_templates::rewrite_text(data, prefixes, &masked_body(&grpc.message));
+                let _ = writeln!(main, "<pre><code>{}</code></pre>", escape(&msg.value));
+                doc_templates::render_ref_notes_html(&msg.refs, ctx.linked_apis, main);
             }
         }
     } else if req.content_type == ContentType::GraphQl && !req.body.trim().is_empty() {
         let gql = crate::graphql::GraphQlBody::read(&req.body);
         if !gql.query.trim().is_empty() {
+            let query = doc_templates::rewrite_text(data, prefixes, gql.query.trim());
             let _ = writeln!(main, "<div class=\"section-title\">GraphQL Query</div>");
-            let _ = writeln!(main, "<pre><code>{}</code></pre>", escape(gql.query.trim()));
+            let _ = writeln!(main, "<pre><code>{}</code></pre>", escape(&query.value));
+            doc_templates::render_ref_notes_html(&query.refs, ctx.linked_apis, main);
         }
         if !gql.variables.trim().is_empty() {
+            let vars = doc_templates::rewrite_text(data, prefixes, &masked_body(&gql.variables));
             let _ = writeln!(main, "<div class=\"section-title\">GraphQL Variables</div>");
-            let _ = writeln!(main, "<pre><code>{}</code></pre>", escape(&masked_body(&gql.variables)));
+            let _ = writeln!(main, "<pre><code>{}</code></pre>", escape(&vars.value));
+            doc_templates::render_ref_notes_html(&vars.refs, ctx.linked_apis, main);
         }
     } else if req.method.has_body()
         && !matches!(req.content_type, ContentType::Form | ContentType::Multipart)
         && !req.body.trim().is_empty()
     {
+        let body = doc_templates::rewrite_text(data, prefixes, &masked_body(&req.body));
         let _ = writeln!(request_sample, "<div class=\"section-title\">Request Body</div>");
-        let _ = writeln!(
-            request_sample,
-            "<pre><code>{}</code></pre>",
-            escape(&masked_body(&req.body))
-        );
+        let _ = writeln!(request_sample, "<pre><code>{}</code></pre>", escape(&body.value));
+        doc_templates::render_ref_notes_html(&body.refs, ctx.linked_apis, &mut request_sample);
     }
     if !request_schema.is_empty() && !request_sample.is_empty() {
         let _ = writeln!(
@@ -1544,6 +1573,7 @@ pub(crate) struct DocParam {
     pub(crate) place: &'static str,
     pub(crate) value: String,
     pub(crate) description: String,
+    pub(crate) refs: Vec<ResponseRef>,
     pub(crate) schema_type: String,
     pub(crate) required: Option<bool>,
     pub(crate) format: String,
@@ -1551,12 +1581,13 @@ pub(crate) struct DocParam {
 }
 
 impl DocParam {
-    fn plain(name: String, place: &'static str, value: String, description: String) -> Self {
+    fn plain(name: String, place: &'static str, value: String, description: String, refs: Vec<ResponseRef>) -> Self {
         Self {
             name,
             place,
             value,
             description,
+            refs,
             schema_type: String::new(),
             required: None,
             format: String::new(),
@@ -1566,12 +1597,20 @@ impl DocParam {
 
     /// Path, query and header rows show the four facts. Form and file rows
     /// do not, even when a row happens to carry them.
-    fn from_kv(name: String, place: &'static str, value: String, kv: &crate::model::KvParam, facts: bool) -> Self {
+    fn from_kv(
+        name: String,
+        place: &'static str,
+        value: String,
+        refs: Vec<ResponseRef>,
+        kv: &crate::model::KvParam,
+        facts: bool,
+    ) -> Self {
         Self {
             name,
             place,
             value,
             description: kv.description.clone(),
+            refs,
             schema_type: if facts { kv.schema_type.clone() } else { String::new() },
             required: if facts { kv.required } else { None },
             format: if facts { kv.format.clone() } else { String::new() },
@@ -1588,7 +1627,7 @@ fn required_cell(required: Option<bool>) -> &'static str {
     }
 }
 
-pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting) -> Vec<DocParam> {
+pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting, prefixes: &[String]) -> Vec<DocParam> {
     let req = &api.request;
     let inh = inherited(data, &api.id);
     let auth = inh.auth(&req.auth);
@@ -1597,17 +1636,20 @@ pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting) -> Vec<DocPa
 
     for name in path_param_names(&req.uri) {
         let found = req.variables.iter().find(|kv| kv.key.trim() == name);
-        let value = found.map(|kv| masked(&name, &kv.value)).unwrap_or_default();
+        let masked_val = found.map(|kv| masked(&name, &kv.value)).unwrap_or_default();
+        let rewritten = doc_templates::rewrite_text(data, prefixes, &masked_val);
         rows.push(match found {
-            Some(kv) => DocParam::from_kv(name, "path", value, kv, true),
-            None => DocParam::plain(name, "path", value, String::new()),
+            Some(kv) => DocParam::from_kv(name, "path", rewritten.value, rewritten.refs, kv, true),
+            None => DocParam::plain(name, "path", rewritten.value, String::new(), rewritten.refs),
         });
     }
     for kv in req.query.iter().filter(|kv| kv.enabled && !kv.key.trim().is_empty()) {
+        let rewritten = doc_templates::rewrite_text(data, prefixes, &masked(&kv.key, &kv.value));
         rows.push(DocParam::from_kv(
             kv.key.trim().to_string(),
             "query",
-            masked(&kv.key, &kv.value),
+            rewritten.value,
+            rewritten.refs,
             kv,
             true,
         ));
@@ -1615,24 +1657,35 @@ pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting) -> Vec<DocPa
     if let Some(crate::auth::Signed::Query { name, value }) = &auth_signed
         && !req.query.iter().any(|kv| kv.enabled && kv.key.trim() == name)
     {
-        rows.push(DocParam::plain(name.clone(), "query", value.clone(), String::new()));
+        let rewritten = doc_templates::rewrite_text(data, prefixes, value);
+        rows.push(DocParam::plain(
+            name.clone(),
+            "query",
+            rewritten.value,
+            String::new(),
+            rewritten.refs,
+        ));
     }
     for header in &inh.headers {
         if header.enabled && !header.key.trim().is_empty() {
+            let rewritten = doc_templates::rewrite_text(data, prefixes, &masked(&header.key, &header.value));
             rows.push(DocParam::from_kv(
                 header.key.trim().to_string(),
                 "header",
-                masked(&header.key, &header.value),
+                rewritten.value,
+                rewritten.refs,
                 header,
                 true,
             ));
         }
     }
     for kv in req.headers.iter().filter(|kv| kv.enabled && !kv.key.trim().is_empty()) {
+        let rewritten = doc_templates::rewrite_text(data, prefixes, &masked(&kv.key, &kv.value));
         rows.push(DocParam::from_kv(
             kv.key.trim().to_string(),
             "header",
-            masked(&kv.key, &kv.value),
+            rewritten.value,
+            rewritten.refs,
             kv,
             true,
         ));
@@ -1642,25 +1695,37 @@ pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting) -> Vec<DocPa
             .iter()
             .any(|row| row.place == "header" && row.name.eq_ignore_ascii_case(name))
     {
-        rows.push(DocParam::plain(name.clone(), "header", value.clone(), String::new()));
+        let rewritten = doc_templates::rewrite_text(data, prefixes, value);
+        rows.push(DocParam::plain(
+            name.clone(),
+            "header",
+            rewritten.value,
+            String::new(),
+            rewritten.refs,
+        ));
     }
     if req.method.has_body() && matches!(req.content_type, ContentType::Form | ContentType::Multipart) {
         for kv in form_fields(&req.body)
             .into_iter()
             .filter(|kv| kv.enabled && !kv.key.trim().is_empty())
         {
-            let place = if req.content_type == ContentType::Multipart && crate::send::is_file_value(&kv.value) {
-                "file"
-            } else {
-                "form"
-            };
+            let is_file = req.content_type == ContentType::Multipart && crate::send::is_file_value(&kv.value);
+            let place = if is_file { "file" } else { "form" };
             let shown = crate::send::page_file(&kv.value)
                 .map(|(_, name)| name)
                 .unwrap_or(kv.value.as_str());
+            let masked_val = masked(&kv.key, shown);
+            let (value, refs) = if is_file {
+                (masked_val, Vec::new())
+            } else {
+                let rewritten = doc_templates::rewrite_text(data, prefixes, &masked_val);
+                (rewritten.value, rewritten.refs)
+            };
             rows.push(DocParam::from_kv(
                 kv.key.trim().to_string(),
                 place,
-                masked(&kv.key, shown),
+                value,
+                refs,
                 &kv,
                 false,
             ));
@@ -1669,8 +1734,8 @@ pub(crate) fn collect_doc_params(data: &TreeData, api: &ApiSetting) -> Vec<DocPa
     rows
 }
 
-fn render_params_table(data: &TreeData, api: &ApiSetting, out: &mut String) {
-    let rows = collect_doc_params(data, api);
+fn render_params_table(ctx: &HtmlCtx<'_>, api: &ApiSetting, out: &mut String) {
+    let rows = collect_doc_params(ctx.data, api, ctx.prefixes);
 
     if rows.is_empty() {
         return;
@@ -1682,7 +1747,9 @@ fn render_params_table(data: &TreeData, api: &ApiSetting, out: &mut String) {
     let show_format = rows.iter().any(|row| !row.format.trim().is_empty());
     let show_enum = rows.iter().any(|row| !row.enums.trim().is_empty());
     let show_value = rows.iter().any(|row| !row.value.trim().is_empty());
-    let show_desc = rows.iter().any(|row| !row.description.trim().is_empty());
+    let show_desc = rows
+        .iter()
+        .any(|row| !row.description.trim().is_empty() || !row.refs.is_empty());
     let _ = writeln!(out, "<div class=\"section-title\">Parameters</div>");
     let _ = write!(out, "<table class=\"params\"><thead><tr><th>Name</th><th>In</th>");
     if show_type {
@@ -1727,7 +1794,11 @@ fn render_params_table(data: &TreeData, api: &ApiSetting, out: &mut String) {
             let _ = write!(out, "<td class=\"mono\">{}</td>", escape(&row.value));
         }
         if show_desc {
-            let _ = write!(out, "<td>{}</td>", escape(row.description.trim()));
+            let _ = write!(
+                out,
+                "<td>{}</td>",
+                doc_templates::format_param_description_html(&row.description, &row.refs, ctx.linked_apis)
+            );
         }
         let _ = writeln!(out, "</tr>");
     }
@@ -1835,13 +1906,14 @@ pub(crate) fn sample_prepared(
     let req = &api.request;
     // The same address the page shows. One leading variable is `BASE_URL`;
     // two keep `{{name}}`. Path parameters are still filled in.
-    let mut url = replace_path_params(&display_uri(&req.uri, prefixes), |name| {
+    let raw_url = replace_path_params(&display_uri(&req.uri, prefixes), |name| {
         req.variables
             .iter()
             .find(|kv| kv.enabled && kv.key.trim() == name)
-            .map(|kv| masked(name, &kv.value))
+            .map(|kv| doc_templates::rewrite_text(data, prefixes, &masked(name, &kv.value)).value)
             .filter(|v| !v.is_empty())
     });
+    let mut url = doc_templates::rewrite_text(data, prefixes, &raw_url).value;
     if req.method == HttpMethod::Grpc
         && !url.is_empty()
         && !url.contains("://")
@@ -1867,7 +1939,7 @@ pub(crate) fn sample_prepared(
             format!(
                 "{}={}",
                 crate::send::encode_uri_component(kv.key.trim()),
-                crate::send::encode_uri_component(&masked(&kv.key, &kv.value))
+                doc_templates::encode_query_value(data, prefixes, &masked(&kv.key, &kv.value))
             )
         })
         .collect();
@@ -1877,15 +1949,15 @@ pub(crate) fn sample_prepared(
         query_pairs.push(format!(
             "{}={}",
             crate::send::encode_uri_component(name),
-            crate::send::encode_uri_component(value)
+            doc_templates::encode_query_value(data, prefixes, value)
         ));
     }
     if req.sends_graphql_in_query() && !req.body.trim().is_empty() {
         let gql = crate::graphql::GraphQlBody::read(&req.body);
         if !gql.query.trim().is_empty() {
             let masked_gql = crate::graphql::GraphQlBody {
-                query: gql.query,
-                variables: masked_body(&gql.variables),
+                query: doc_templates::rewrite_text(data, prefixes, &gql.query).value,
+                variables: doc_templates::rewrite_text(data, prefixes, &masked_body(&gql.variables)).value,
                 operation_name: gql.operation_name,
             };
             if let Ok(params) = masked_gql.query_params() {
@@ -1913,7 +1985,7 @@ pub(crate) fn sample_prepared(
             let val = if data.settings.secret_variables.contains(&v.id) {
                 crate::mcp::MASK.to_string()
             } else {
-                masked(&v.name, &v.value)
+                doc_templates::rewrite_text(data, prefixes, &masked(&v.name, &v.value)).value
             };
             headers.push((v.name.trim().to_string(), val));
         }
@@ -1921,17 +1993,19 @@ pub(crate) fn sample_prepared(
     for h in &inh.headers {
         if h.enabled && !h.key.trim().is_empty() {
             headers.retain(|(k, _)| !k.eq_ignore_ascii_case(h.key.trim()));
-            headers.push((h.key.trim().to_string(), masked(&h.key, &h.value)));
+            let val = doc_templates::rewrite_text(data, prefixes, &masked(&h.key, &h.value)).value;
+            headers.push((h.key.trim().to_string(), val));
         }
     }
     for h in req.headers.iter().filter(|h| h.enabled && !h.key.trim().is_empty()) {
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case(h.key.trim()));
-        headers.push((h.key.trim().to_string(), masked(&h.key, &h.value)));
+        let val = doc_templates::rewrite_text(data, prefixes, &masked(&h.key, &h.value)).value;
+        headers.push((h.key.trim().to_string(), val));
     }
     if let Some(crate::auth::Signed::Header { name, value }) = auth_signed
         && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(&name))
     {
-        headers.push((name, value));
+        headers.push((name, doc_templates::rewrite_text(data, prefixes, &value).value));
     }
 
     let (prepared_body, masked_req_body, auto_content_type) = if req.method == HttpMethod::Grpc {
@@ -1939,7 +2013,7 @@ pub(crate) fn sample_prepared(
         let masked_grpc = crate::grpc::GrpcBody {
             service: grpc.service,
             method: grpc.method,
-            message: masked_body(&grpc.message),
+            message: doc_templates::rewrite_text(data, prefixes, &masked_body(&grpc.message)).value,
             ..Default::default()
         };
         (Vec::new(), masked_grpc.to_body(), None)
@@ -1948,25 +2022,26 @@ pub(crate) fn sample_prepared(
     } else {
         match req.content_type {
             ContentType::Form => {
-                let masked_fields: Vec<KvParam> = form_fields(&req.body)
-                    .into_iter()
-                    .map(|kv| KvParam {
-                        value: masked(&kv.key, &kv.value),
-                        ..kv
-                    })
-                    .collect();
-                let encoded = masked_fields
+                let raw_fields = form_fields(&req.body);
+                let encoded = raw_fields
                     .iter()
                     .filter(|kv| kv.enabled && !kv.key.trim().is_empty())
                     .map(|kv| {
                         format!(
                             "{}={}",
                             crate::send::encode_uri_component(kv.key.trim()),
-                            crate::send::encode_uri_component(&kv.value)
+                            doc_templates::encode_query_value(data, prefixes, &masked(&kv.key, &kv.value))
                         )
                     })
                     .collect::<Vec<_>>()
                     .join("&");
+                let masked_fields: Vec<KvParam> = raw_fields
+                    .into_iter()
+                    .map(|kv| KvParam {
+                        value: doc_templates::rewrite_text(data, prefixes, &masked(&kv.key, &kv.value)).value,
+                        ..kv
+                    })
+                    .collect();
                 let req_body = serde_json::to_string(&masked_fields).unwrap_or_default();
                 (
                     encoded.into_bytes(),
@@ -1977,9 +2052,15 @@ pub(crate) fn sample_prepared(
             ContentType::Multipart => {
                 let masked_fields: Vec<KvParam> = form_fields(&req.body)
                     .into_iter()
-                    .map(|kv| KvParam {
-                        value: masked(&kv.key, &kv.value),
-                        ..kv
+                    .map(|kv| {
+                        let is_file = crate::send::is_file_value(&kv.value);
+                        let masked_val = masked(&kv.key, &kv.value);
+                        let value = if is_file {
+                            masked_val
+                        } else {
+                            doc_templates::rewrite_text(data, prefixes, &masked_val).value
+                        };
+                        KvParam { value, ..kv }
                     })
                     .collect();
                 let req_body = serde_json::to_string(&masked_fields).unwrap_or_default();
@@ -1998,8 +2079,8 @@ pub(crate) fn sample_prepared(
             ContentType::GraphQl => {
                 let gql = crate::graphql::GraphQlBody::read(&req.body);
                 let masked_gql = crate::graphql::GraphQlBody {
-                    query: gql.query,
-                    variables: masked_body(&gql.variables),
+                    query: doc_templates::rewrite_text(data, prefixes, &gql.query).value,
+                    variables: doc_templates::rewrite_text(data, prefixes, &masked_body(&gql.variables)).value,
                     operation_name: gql.operation_name,
                 };
                 let payload = masked_gql
@@ -2013,7 +2094,7 @@ pub(crate) fn sample_prepared(
                 )
             }
             _ => {
-                let masked_str = masked_body(&req.body);
+                let masked_str = doc_templates::rewrite_text(data, prefixes, &masked_body(&req.body)).value;
                 (
                     masked_str.clone().into_bytes(),
                     masked_str,
@@ -2035,7 +2116,7 @@ pub(crate) fn sample_prepared(
             .headers
             .iter()
             .map(|kv| KvParam {
-                value: masked(&kv.key, &kv.value),
+                value: doc_templates::rewrite_text(data, prefixes, &masked(&kv.key, &kv.value)).value,
                 ..kv.clone()
             })
             .collect(),
@@ -2065,7 +2146,7 @@ fn method_badge_class(method: HttpMethod) -> &'static str {
     }
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -2789,5 +2870,88 @@ mod tests {
         assert!(!html.contains("TOP-SECRET-PEM"));
         assert!(html.contains("OAuth 2.0"));
         assert!(html.contains("Authorization: Bearer ***"));
+    }
+
+    #[test]
+    fn html_docs_rewrite_response_refs_with_intra_page_links_and_safe_escaping() {
+        use crate::auth::Auth;
+        use crate::model::Folder;
+
+        let login_id = "01GB9ATMT8KGVZ5CZTZN2GQ9VW";
+        let collection = Collection {
+            id: "01PROJ".into(),
+            name: "Broker".into(),
+            ..Default::default()
+        };
+        let data = TreeData {
+            top_order: vec!["01FOLD_AUTH".into(), "01FOLD_TRADE".into()],
+            folders: vec![
+                Folder {
+                    id: "01FOLD_AUTH".into(),
+                    name: "Auth".into(),
+                    children: vec![login_id.into()],
+                    ..Default::default()
+                },
+                Folder {
+                    id: "01FOLD_TRADE".into(),
+                    name: "Trade".into(),
+                    children: vec!["01ORDER".into()],
+                    ..Default::default()
+                },
+            ],
+            apis: vec![
+                ApiSetting {
+                    id: login_id.into(),
+                    collection: "01PROJ".into(),
+                    name: "用户登录 <v2>".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Post,
+                        uri: "{{HOST}}/auth/login".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ApiSetting {
+                    id: "01ORDER".into(),
+                    collection: "01PROJ".into(),
+                    name: "Place Order".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Post,
+                        uri: "{{HOST}}/orders".into(),
+                        content_type: ContentType::Json,
+                        auth: Auth::Bearer {
+                            token: "{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, token)}}".into(),
+                        },
+                        query: vec![KvParam {
+                            key: "clientID".into(),
+                            value: "{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, integrateAccounts.0.clientID)}}".into(),
+                            enabled: true,
+                            ..Default::default()
+                        }],
+                        body: r#"{"account":"{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, integrateAccounts.0.fundAccount)}}"}"#
+                            .into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Project-level HTML: target API is on the same page -> clickable `#api-...` link.
+        let project_html = render(&collection, &data, &[], &[]);
+        assert!(project_html.contains("class=\"ref-link\" href=\"#api-01GB9ATMT8KGVZ5CZTZN2GQ9VW\""));
+        assert!(project_html.contains("用户登录 &lt;v2&gt;"));
+        assert!(!project_html.contains("用户登录 <v2>"));
+        assert!(project_html.contains("<td class=\"mono\">&lt;clientID&gt;</td>"));
+        assert!(project_html.contains("<ul class=\"ref-notes\">"));
+        assert!(project_html.contains("clientID=&lt;clientID&gt;"));
+        assert!(project_html.contains("Bearer &lt;token&gt;"));
+
+        // Folder-only HTML (Trade folder only): login API is NOT on this page -> plain <strong>, no broken link.
+        let folder_html = render_folder(&collection, &data, &"01FOLD_TRADE".into(), &[], &[]);
+        assert!(!folder_html.contains("href=\"#api-01GB9ATMT8KGVZ5CZTZN2GQ9VW\""));
+        assert!(folder_html.contains("<strong>用户登录 &lt;v2&gt;</strong>"));
+        assert!(!folder_html.contains(login_id));
     }
 }

@@ -39,6 +39,8 @@ pub mod dir_format;
 #[cfg(feature = "full")]
 pub mod directory;
 #[cfg(feature = "full")]
+pub(crate) mod doc_templates;
+#[cfg(feature = "full")]
 pub mod environments;
 #[cfg(feature = "full")]
 pub mod export;

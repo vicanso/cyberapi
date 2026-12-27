@@ -5,6 +5,7 @@
 use crate::ItemId;
 use crate::assertions::Subject;
 use crate::code::{CodeTarget, code};
+use crate::doc_templates;
 use crate::format;
 use crate::html_docs::{
     DocParam, auth_label, collect_doc_params, display_uri, displayed_name, joined_description, leading_prefixes_in,
@@ -47,6 +48,13 @@ pub fn render_api(data: &TreeData, api: &ApiSetting, variables: &[Variable]) -> 
     render_api_with_envs(data, api, &[], variables)
 }
 
+struct MdCtx<'a> {
+    data: &'a TreeData,
+    variables: &'a [Variable],
+    prefixes: &'a [String],
+    anchors: &'a HashMap<ItemId, String>,
+}
+
 /// Renders a single API as standalone LLM-friendly Markdown, including a
 /// compact Base URL table when its leading environment variable is defined.
 pub fn render_api_with_envs(
@@ -59,8 +67,15 @@ pub fn render_api_with_envs(
         .0
         .map(|name| vec![name.to_string()])
         .unwrap_or_default();
+    let anchors = HashMap::new();
+    let ctx = MdCtx {
+        data,
+        variables,
+        prefixes: &prefixes,
+        anchors: &anchors,
+    };
     let mut out = String::new();
-    render_api_section(data, api, Some(environments), variables, &prefixes, 2, &mut out);
+    render_api_section(&ctx, api, Some(environments), 2, &mut out);
     out.trim_end().to_string() + "\n"
 }
 
@@ -84,8 +99,15 @@ pub(crate) fn render_api_card_md(
     variables: &[Variable],
     prefixes: &[String],
 ) -> String {
+    let anchors = HashMap::new();
+    let ctx = MdCtx {
+        data,
+        variables,
+        prefixes,
+        anchors: &anchors,
+    };
     let mut out = String::new();
-    render_api_section(data, api, None, variables, prefixes, 3, &mut out);
+    render_api_section(&ctx, api, None, 3, &mut out);
     out.trim_end().to_string() + "\n"
 }
 
@@ -125,8 +147,14 @@ fn render_scope(
     render_env_section_at(data, environments, variables, &prefixes, 2, &mut out);
 
     let mut slugs = HashMap::new();
+    let mut api_anchors = HashMap::new();
     let mut toc = Vec::new();
-    collect_toc(data, &tree, &top, &[], 0, &mut slugs, &mut toc);
+    let mut toc_acc = TocAcc {
+        slugs: &mut slugs,
+        api_anchors: &mut api_anchors,
+        entries: &mut toc,
+    };
+    collect_toc(data, &tree, &top, &prefixes, &[], 0, &mut toc_acc);
     if toc.iter().filter(|(_, _, is_api)| *is_api).count() >= 2 {
         let _ = writeln!(out, "## Contents\n");
         for (indent, (label, anchor), _) in toc {
@@ -136,37 +164,50 @@ fn render_scope(
         out.push('\n');
     }
 
-    walk_items(data, &tree, &top, &[], variables, &prefixes, &mut out);
+    let ctx = MdCtx {
+        data,
+        variables,
+        prefixes: &prefixes,
+        anchors: &api_anchors,
+    };
+    walk_items(&ctx, &tree, &top, &[], &mut out);
     out.trim_end().to_string() + "\n"
+}
+
+struct TocAcc<'a> {
+    slugs: &'a mut HashMap<String, usize>,
+    api_anchors: &'a mut HashMap<ItemId, String>,
+    entries: &'a mut Vec<(usize, (String, String), bool)>,
 }
 
 fn collect_toc(
     data: &TreeData,
     tree: &Tree,
     ids: &[ItemId],
+    prefixes: &[String],
     folder_path: &[String],
     depth: usize,
-    slugs: &mut HashMap<String, usize>,
-    out: &mut Vec<(usize, (String, String), bool)>,
+    acc: &mut TocAcc<'_>,
 ) {
     for id in ids {
         if let Some(folder) = data.folders.iter().find(|f| &f.id == id) {
             let mut next_path = folder_path.to_vec();
             next_path.push(folder.name.clone());
             let heading = next_path.join(" / ");
-            let anchor = unique_slug(&heading, slugs);
-            out.push((depth, (folder.name.clone(), anchor), false));
+            let anchor = unique_slug(&heading, acc.slugs);
+            acc.entries.push((depth, (folder.name.clone(), anchor), false));
             let children = tree.get(id).map(|node| node.children().to_vec()).unwrap_or_default();
-            collect_toc(data, tree, &children, &next_path, depth + 1, slugs, out);
+            collect_toc(data, tree, &children, prefixes, &next_path, depth + 1, acc);
         } else if let Some(api) = data.apis.iter().find(|a| &a.id == id) {
             let (title, _) = displayed_name(&api.name);
             let label = if title.is_empty() {
-                api.request.uri.clone()
+                display_uri(&api.request.uri, prefixes)
             } else {
                 title
             };
-            let anchor = unique_slug(&label, slugs);
-            out.push((
+            let anchor = unique_slug(&label, acc.slugs);
+            acc.api_anchors.insert(api.id.clone(), anchor.clone());
+            acc.entries.push((
                 depth,
                 (format!("{} {}", api.request.method.as_str(), label), anchor),
                 true,
@@ -259,17 +300,9 @@ fn render_env_section_at(
     }
 }
 
-fn walk_items(
-    data: &TreeData,
-    tree: &Tree,
-    ids: &[ItemId],
-    folder_path: &[String],
-    variables: &[Variable],
-    prefixes: &[String],
-    out: &mut String,
-) {
+fn walk_items(ctx: &MdCtx<'_>, tree: &Tree, ids: &[ItemId], folder_path: &[String], out: &mut String) {
     for id in ids {
-        if let Some(folder) = data.folders.iter().find(|f| &f.id == id) {
+        if let Some(folder) = ctx.data.folders.iter().find(|f| &f.id == id) {
             let mut next_path = folder_path.to_vec();
             next_path.push(folder.name.clone());
             let _ = writeln!(out, "## {}\n", next_path.join(" / "));
@@ -277,22 +310,23 @@ fn walk_items(
                 let _ = writeln!(out, "{}\n", folder.settings.description.trim());
             }
             let children = tree.get(id).map(|node| node.children().to_vec()).unwrap_or_default();
-            walk_items(data, tree, &children, &next_path, variables, prefixes, out);
-        } else if let Some(api) = data.apis.iter().find(|a| &a.id == id) {
-            render_api_section(data, api, None, variables, prefixes, 3, out);
+            walk_items(ctx, tree, &children, &next_path, out);
+        } else if let Some(api) = ctx.data.apis.iter().find(|a| &a.id == id) {
+            render_api_section(ctx, api, None, 3, out);
         }
     }
 }
 
 fn render_api_section(
-    data: &TreeData,
+    ctx: &MdCtx<'_>,
     api: &ApiSetting,
     environments: Option<&[Environment]>,
-    variables: &[Variable],
-    prefixes: &[String],
     heading_level: usize,
     out: &mut String,
 ) {
+    let data = ctx.data;
+    let variables = ctx.variables;
+    let prefixes = ctx.prefixes;
     let req = &api.request;
     let method = req.method.as_str();
     let (title, extra) = displayed_name(&api.name);
@@ -305,13 +339,15 @@ fn render_api_section(
     let sub = "#".repeat(heading_level + 1);
     let _ = writeln!(out, "{hashes} {shown_title}\n");
 
-    let uri = display_uri(&req.uri, prefixes);
+    let uri_rewritten = doc_templates::rewrite_text(data, prefixes, &display_uri(&req.uri, prefixes));
+    let uri = uri_rewritten.value;
     let inh = inherited(data, &api.id);
     if let Some(auth) = auth_label(inh.auth(&req.auth)) {
         let _ = writeln!(out, "`{method}` `{uri}` · **Auth**: {auth}\n");
     } else {
         let _ = writeln!(out, "`{method}` `{uri}`\n");
     }
+    doc_templates::render_ref_notes_md(&uri_rewritten.refs, ctx.anchors, out);
 
     let description = joined_description(&extra, &req.description);
     if !description.trim().is_empty() {
@@ -322,8 +358,8 @@ fn render_api_section(
         render_env_section_at(data, envs, variables, prefixes, heading_level + 1, out);
     }
 
-    let params = collect_doc_params(data, api);
-    render_params_md(&params, &sub, out);
+    let params = collect_doc_params(data, api, prefixes);
+    render_params_md(&params, ctx.anchors, &sub, out);
 
     if let Some(schema_text) = req.request_schema.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Ok(fields) = fields_of_schema(schema_text)
@@ -332,7 +368,7 @@ fn render_api_section(
         render_schema_md(&format!("{sub} Request Body Schema"), &fields, out);
     }
 
-    render_request_body_md(req, &sub, out);
+    render_request_body_md(ctx, req, &sub, out);
 
     if let Some(assertion) = req
         .assertions
@@ -358,7 +394,7 @@ fn render_api_section(
     }
 }
 
-fn render_params_md(rows: &[DocParam], sub: &str, out: &mut String) {
+fn render_params_md(rows: &[DocParam], anchors: &HashMap<ItemId, String>, sub: &str, out: &mut String) {
     if rows.is_empty() {
         return;
     }
@@ -367,7 +403,9 @@ fn render_params_md(rows: &[DocParam], sub: &str, out: &mut String) {
     let show_format = rows.iter().any(|r| !r.format.trim().is_empty());
     let show_enum = rows.iter().any(|r| !r.enums.trim().is_empty());
     let show_value = rows.iter().any(|r| !r.value.trim().is_empty());
-    let show_desc = rows.iter().any(|r| !r.description.trim().is_empty());
+    let show_desc = rows
+        .iter()
+        .any(|r| !r.description.trim().is_empty() || !r.refs.is_empty());
 
     let mut cols = vec!["Name", "In"];
     if show_type {
@@ -421,7 +459,8 @@ fn render_params_md(rows: &[DocParam], sub: &str, out: &mut String) {
             });
         }
         if show_desc {
-            cells.push(md_cell(&row.description));
+            let desc = doc_templates::format_param_description_md(&row.description, &row.refs, anchors);
+            cells.push(md_cell(&desc));
         }
         let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
         write_table_row(&refs, out);
@@ -448,7 +487,7 @@ fn render_schema_md(heading: &str, fields: &[SchemaField], out: &mut String) {
     out.push('\n');
 }
 
-fn render_request_body_md(req: &crate::model::HttpRequest, sub: &str, out: &mut String) {
+fn render_request_body_md(ctx: &MdCtx<'_>, req: &crate::model::HttpRequest, sub: &str, out: &mut String) {
     if req.method == HttpMethod::Grpc {
         let grpc = crate::grpc::GrpcBody::read(&req.body);
         let call = format!("{}/{}", grpc.service.trim(), grpc.method.trim());
@@ -460,30 +499,38 @@ fn render_request_body_md(req: &crate::model::HttpRequest, sub: &str, out: &mut 
                 let _ = writeln!(out, "`{call}`\n");
             }
             if has_msg {
-                code_fence("json", masked_body(&grpc.message).trim(), out);
+                let msg = doc_templates::rewrite_text(ctx.data, ctx.prefixes, &masked_body(&grpc.message));
+                code_fence("json", msg.value.trim(), out);
+                doc_templates::render_ref_notes_md(&msg.refs, ctx.anchors, out);
             }
         }
     } else if req.content_type == ContentType::GraphQl && !req.body.trim().is_empty() {
         let gql = crate::graphql::GraphQlBody::read(&req.body);
         if !gql.query.trim().is_empty() {
+            let query = doc_templates::rewrite_text(ctx.data, ctx.prefixes, gql.query.trim());
             let _ = writeln!(out, "{sub} GraphQL Query\n");
-            code_fence("graphql", gql.query.trim(), out);
+            code_fence("graphql", query.value.trim(), out);
+            doc_templates::render_ref_notes_md(&query.refs, ctx.anchors, out);
         }
         if !gql.variables.trim().is_empty() {
+            let vars = doc_templates::rewrite_text(ctx.data, ctx.prefixes, &masked_body(&gql.variables));
             let _ = writeln!(out, "{sub} GraphQL Variables\n");
-            code_fence("json", masked_body(&gql.variables).trim(), out);
+            code_fence("json", vars.value.trim(), out);
+            doc_templates::render_ref_notes_md(&vars.refs, ctx.anchors, out);
         }
     } else if req.method.has_body()
         && !matches!(req.content_type, ContentType::Form | ContentType::Multipart)
         && !req.body.trim().is_empty()
     {
         let masked_raw = masked_body(&req.body);
-        let (lang, body) = match serde_json::from_str::<serde_json::Value>(&masked_raw) {
+        let rewritten = doc_templates::rewrite_text(ctx.data, ctx.prefixes, &masked_raw);
+        let (lang, body) = match serde_json::from_str::<serde_json::Value>(&rewritten.value) {
             Ok(val) => ("json", format::json(&val)),
-            Err(_) => (text_lang(req.content_type), masked_raw),
+            Err(_) => (text_lang(req.content_type), rewritten.value),
         };
         let _ = writeln!(out, "{sub} Request Body\n");
         code_fence(lang, body.trim(), out);
+        doc_templates::render_ref_notes_md(&rewritten.refs, ctx.anchors, out);
     }
 }
 
@@ -826,5 +873,113 @@ mod tests {
 
         let without_env = render_api_with_envs(&data, &data.apis[1], &envs, &vars);
         assert!(!without_env.contains("Base URL"));
+    }
+
+    #[test]
+    fn rewrites_response_ref_templates_in_params_uri_body_and_curl() {
+        let login_id = "01GB9ATMT8KGVZ5CZTZN2GQ9VW";
+        let data = TreeData {
+            top_order: vec![login_id.into(), "01HOLDINGS".into()],
+            apis: vec![
+                ApiSetting {
+                    id: login_id.into(),
+                    name: "用户登录".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Post,
+                        uri: "{{HOST}}/auth/login".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ApiSetting {
+                    id: "01HOLDINGS".into(),
+                    name: "Query Holdings".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Post,
+                        uri: "{{HOST}}/accounts/{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, accountId)}}/holdings".into(),
+                        content_type: ContentType::Json,
+                        auth: Auth::Bearer {
+                            token: "{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, accessToken)}}".into(),
+                        },
+                        query: vec![
+                            KvParam {
+                                key: "token".into(),
+                                value: "{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, token)}}".into(),
+                                enabled: true,
+                                ..Default::default()
+                            },
+                            KvParam {
+                                key: "clientID".into(),
+                                value: "{{g(01GB9ATMT8KGVZ5CZTZN2GQ9VW, integrateAccounts.0.clientID)}}".into(),
+                                description: "Account client ID".into(),
+                                enabled: true,
+                                ..Default::default()
+                            },
+                            KvParam {
+                                key: "fundAccount".into(),
+                                value: "815095620".into(),
+                                enabled: true,
+                                ..Default::default()
+                            },
+                            KvParam {
+                                key: "assetProp".into(),
+                                value: "0".into(),
+                                enabled: true,
+                                ..Default::default()
+                            },
+                            KvParam {
+                                key: "stale".into(),
+                                value: "{{g(01MISSING00000000000000001, sid)}}".into(),
+                                enabled: true,
+                                ..Default::default()
+                            },
+                        ],
+                        body:
+                            r#"{"session":"{{get(01GB9ATMT8KGVZ5CZTZN2GQ9VW, session.id)}}","password":"raw-secret"}"#
+                                .into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let collection = Collection {
+            id: "01PROJ".into(),
+            name: "Broker API".into(),
+            ..Default::default()
+        };
+
+        // Single-API copy: bold source without dangling anchor link.
+        let single = render_api_with_envs(&data, &data.apis[1], &[], &[]);
+        assert!(!single.contains(login_id));
+        assert!(single.contains("`POST` `BASE_URL/accounts/<accountId>/holdings`"));
+        assert!(single.contains("- `<accountId>`: From **用户登录** (`POST /auth/login`) response `accountId`"));
+        assert!(single.contains("| Name | In | Value | Description |"));
+        assert!(
+            single
+                .contains("| `token` | query | `<token>` | From **用户登录** (`POST /auth/login`) response `token` |")
+        );
+        assert!(single.contains(
+            "| `clientID` | query | `<clientID>` | Account client ID — From **用户登录** (`POST /auth/login`) response `integrateAccounts.0.clientID` |"
+        ));
+        assert!(single.contains("| `fundAccount` | query | `815095620` |  |"));
+        assert!(single.contains("| `stale` | query | `{{g(01MISSING00000000000000001, sid)}}` |  |"));
+        assert!(single.contains(
+            "| `Authorization` | header | `Bearer <accessToken>` | From **用户登录** (`POST /auth/login`) response `accessToken` |"
+        ));
+        assert!(single.contains("    \"session\": \"<id>\""));
+        assert!(single.contains("    \"password\": \"***\""));
+        assert!(!single.contains("raw-secret"));
+        assert!(single.contains("- `<id>`: From **用户登录** (`POST /auth/login`) response `session.id`"));
+        assert!(single.contains("token=<token>&clientID=<clientID>&fundAccount=815095620&assetProp=0"));
+        assert!(single.contains("Authorization: Bearer <accessToken>"));
+
+        // Full project export: links directly to the target API's heading anchor.
+        let project = render(&collection, &data, &[], &[]);
+        assert!(!project.contains(login_id));
+        assert!(project.contains(
+            "| `token` | query | `<token>` | From [**用户登录**](#用户登录) (`POST /auth/login`) response `token` |"
+        ));
     }
 }
