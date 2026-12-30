@@ -7,7 +7,7 @@ use cyberapi_core::secrets;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, Context, Entity, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{AnyElement, Context, Entity, IntoElement as _, ParentElement as _, Styled as _, div, rems};
 use rust_i18n::t;
 
 /// Returns whether a runtime variable row should be masked unless explicitly
@@ -108,20 +108,20 @@ pub(super) fn render_runtime_vars_section<V: gpui_kit::Render>(
             .items_center()
             .child(
                 div()
-                    .w(px(160.))
+                    .w(rems(11.5))
                     .flex_none()
-                    .truncate()
+                    .overflow_hidden()
                     .font_family(mono.clone())
-                    .child(row.name),
+                    .child(crate::views::ellipsis_text(row.name)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
                     .font_family(mono.clone())
                     .text_color(if masked { muted } else { foreground })
-                    .child(shown_value),
+                    .child(crate::views::ellipsis_text(shown_value)),
             )
             .child(div().flex_none().text_color(muted).child(from))
             .child(

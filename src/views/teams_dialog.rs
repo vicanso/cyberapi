@@ -22,7 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::rc::Rc;
@@ -250,11 +250,12 @@ impl TeamsEditor {
 
     fn render_teams(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, active) = (theme.muted_foreground, theme.accent);
+        let (muted, active, radius) = (theme.muted_foreground, theme.accent, theme.radius);
+        let wash = crate::views::design::active_wash(cx);
         let teams: Vec<Team> = self.state.read(cx).me().map(|me| me.teams.clone()).unwrap_or_default();
         let selected = self.selected.clone();
         v_flex()
-            .w(px(240.))
+            .w(rems(17.))
             .flex_none()
             .gap_2()
             .child(
@@ -265,6 +266,8 @@ impl TeamsEditor {
                     .gap_0p5()
                     .children(teams.into_iter().enumerate().map(|(index, team)| {
                         let id = team.id.clone();
+                        let is_selected = selected.as_ref() == Some(&team.id);
+                        let press_bg = if is_selected { active.blend(wash) } else { wash };
                         let role = if team.personal {
                             t!("teams.personal").to_string()
                         } else {
@@ -275,11 +278,19 @@ impl TeamsEditor {
                             .px_2()
                             .py_1p5()
                             .gap_2()
-                            .rounded(cx.theme().radius)
-                            .when(selected.as_ref() == Some(&team.id), |this| this.bg(active))
-                            .hover(|style| style.bg(active))
+                            .rounded(radius)
+                            .when(is_selected, |this| this.bg(active))
+                            .hover(move |style| style.bg(active))
+                            .active(move |style| style.bg(press_bg))
                             .on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx)))
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(team.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_sm()
+                                    .child(crate::views::ellipsis_text(team.name.clone())),
+                            )
                             .child(div().text_xs().text_color(muted).child(role))
                     })),
             )
@@ -316,7 +327,12 @@ impl TeamsEditor {
                     .flex_1()
                     .min_w_0()
                     .gap_1p5()
-                    .child(div().truncate().child(member.account.label().to_string()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::views::ellipsis_text(member.account.label().to_string())),
+                    )
                     .child(div().text_xs().text_color(muted).child(member.account.name.clone()))
                     .when(mine, |this| {
                         this.child(div().text_xs().text_color(muted).child(t!("teams.you").to_string()))

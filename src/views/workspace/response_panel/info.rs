@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
-    px, relative,
+    px, relative, rems,
 };
 use rust_i18n::t;
 use std::time::Duration;
@@ -344,11 +344,19 @@ fn timing_row(
         .gap_3()
         .py_0p5()
         .items_center()
-        .child(div().w(px(180.)).flex_none().text_color(muted).child(label))
+        .child(
+            div()
+                .w(rems(10.5))
+                .max_w(relative(0.38))
+                .flex_none()
+                .overflow_hidden()
+                .text_color(muted)
+                .child(crate::views::ellipsis_text(label)),
+        )
         .child(
             div()
                 .flex_1()
-                .min_w(px(60.))
+                .min_w(px(36.))
                 .h(px(8.))
                 .relative()
                 .rounded_sm()
@@ -357,7 +365,7 @@ fn timing_row(
         )
         .child(
             div()
-                .w(px(80.))
+                .w(rems(4.5))
                 .flex_none()
                 .text_right()
                 .font_features(crate::views::design::tabular_nums())

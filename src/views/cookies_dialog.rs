@@ -14,10 +14,16 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Rems, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
+
+const NAME_W: Rems = rems(9.0);
+const DOMAIN_W: Rems = rems(10.0);
+const PATH_W: Rems = rems(4.75);
+const EXPIRES_W: Rems = rems(12.25);
+const ACTIONS_W: Rems = rems(4.25);
 
 /// "Never expires" (F9.6), as the old app wrote it.
 const NEVER: &str = "3000-01-01 00:00:00";
@@ -56,10 +62,16 @@ pub fn open_cookies_dialog(workspace: Option<Entity<WorkspaceState>>, window: &m
         .unwrap_or(CookieScope::Shared);
     let state = cx.new(|cx| CookiesState::new(storage, scope, cx));
     let editor = cx.new(|cx| CookiesEditor::new(state, workspace, window, cx));
+    let rem = cx.theme().font_size;
+    let viewport = window.bounds().size;
+    let dialog_width = rems(56.)
+        .to_pixels(rem)
+        .max(px(860.))
+        .min((viewport.width - px(32.)).max(px(560.)));
     window.open_dialog(cx, move |dialog, _, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("cookies.title").to_string())
-            .w(px(860.))
+            .w(dialog_width)
             .child(crate::views::dialog_body(editor.clone()))
     });
 }
@@ -297,11 +309,11 @@ impl Render for CookiesEditor {
             .gap_2()
             .text_xs()
             .text_color(muted)
-            .child(div().w(px(130.)).child(t!("cookies.name").to_string()))
+            .child(div().w(NAME_W).child(t!("cookies.name").to_string()))
             .child(div().flex_1().child(t!("cookies.value").to_string()))
-            .child(div().w(px(150.)).child(t!("cookies.domain").to_string()))
-            .child(div().w(px(70.)).child(t!("cookies.path").to_string()))
-            .child(div().w(px(170.)).child(t!("cookies.expires").to_string()))
+            .child(div().w(DOMAIN_W).child(t!("cookies.domain").to_string()))
+            .child(div().w(PATH_W).child(t!("cookies.path").to_string()))
+            .child(div().w(EXPIRES_W).child(t!("cookies.expires").to_string()))
             .child(actions());
         let keyword = self.search.read(cx).value().trim().to_lowercase();
         let shown = |cookie: &&Cookie| {
@@ -343,17 +355,28 @@ impl Render for CookiesEditor {
                                     .gap_2()
                                     .items_center()
                                     .text_sm()
-                                    .child(div().w(px(130.)).truncate().child(cookie.name.clone()))
+                                    .child(
+                                        div()
+                                            .w(NAME_W)
+                                            .overflow_hidden()
+                                            .child(crate::views::ellipsis_text(cookie.name.clone())),
+                                    )
                                     .child(div().flex_1().min_w_0().child(Input::new(&row.value).small()))
                                     .child(
                                         div()
-                                            .w(px(150.))
-                                            .truncate()
+                                            .w(DOMAIN_W)
+                                            .overflow_hidden()
                                             .text_color(muted)
-                                            .child(cookie.domain.clone()),
+                                            .child(crate::views::ellipsis_text(cookie.domain.clone())),
                                     )
-                                    .child(div().w(px(70.)).truncate().text_color(muted).child(cookie.path.clone()))
-                                    .child(div().w(px(170.)).child(Input::new(&row.expires).small()))
+                                    .child(
+                                        div()
+                                            .w(PATH_W)
+                                            .overflow_hidden()
+                                            .text_color(muted)
+                                            .child(crate::views::ellipsis_text(cookie.path.clone())),
+                                    )
+                                    .child(div().w(EXPIRES_W).child(Input::new(&row.expires).small()))
                                     .child(
                                         actions()
                                             .child(never_button(("cookie-never", index)).on_click(cx.listener(
@@ -382,11 +405,11 @@ impl Render for CookiesEditor {
             .pt_2()
             .border_t_1()
             .border_color(theme.border)
-            .child(div().w(px(130.)).child(Input::new(&new.name).small()))
+            .child(div().w(NAME_W).child(Input::new(&new.name).small()))
             .child(div().flex_1().min_w_0().child(Input::new(&new.value).small()))
-            .child(div().w(px(150.)).child(Input::new(&new.domain).small()))
-            .child(div().w(px(70.)).child(Input::new(&new.path).small()))
-            .child(div().w(px(170.)).child(Input::new(&new.expires).small()))
+            .child(div().w(DOMAIN_W).child(Input::new(&new.domain).small()))
+            .child(div().w(PATH_W).child(Input::new(&new.path).small()))
+            .child(div().w(EXPIRES_W).child(Input::new(&new.expires).small()))
             .child(
                 actions()
                     .child(
@@ -435,7 +458,7 @@ impl Render for CookiesEditor {
                     .child(
                         Input::new(&self.search)
                             .small()
-                            .w(px(220.))
+                            .w(rems(15.5))
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).text_color(muted)),
                     ),
@@ -462,7 +485,7 @@ impl Render for CookiesEditor {
 /// The buttons at the end of a row, as wide in every row as the header
 /// leaves for them, so the columns before them line up.
 fn actions() -> Div {
-    h_flex().flex_none().w(px(64.)).gap_1().justify_end()
+    h_flex().flex_none().w(ACTIONS_W).gap_1().justify_end()
 }
 
 /// F9.6: sets the expiry beside it to "never".

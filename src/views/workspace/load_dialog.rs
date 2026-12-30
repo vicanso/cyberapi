@@ -22,7 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative, rems,
 };
 use rust_i18n::t;
 
@@ -382,7 +382,14 @@ impl Render for LoadView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(160.)).flex_none().truncate().text_sm().child(label.clone()))
+                    .child(
+                        div()
+                            .w(rems(11.5))
+                            .flex_none()
+                            .overflow_hidden()
+                            .text_sm()
+                            .child(crate::views::ellipsis_text(label.clone())),
+                    )
                     .child(div().flex_1().child(Input::new(input).small()))
                     .into_any_element()
             })
@@ -411,7 +418,7 @@ impl Render for LoadView {
                     .items_center()
                     .text_sm()
                     .child(t!("load.senders").to_string())
-                    .child(div().w(px(64.)).child(Input::new(&self.senders).small()))
+                    .child(div().w(rems(4.6)).child(Input::new(&self.senders).small()))
                     .child(div().w(px(12.)))
                     .child(
                         [t!("load.by_count"), t!("load.by_time")]
@@ -432,7 +439,7 @@ impl Render for LoadView {
                                 cx.notify();
                             })),
                     )
-                    .child(div().w(px(80.)).child(Input::new(amount).small()))
+                    .child(div().w(rems(5.75)).child(Input::new(amount).small()))
                     .child(
                         div().text_color(muted).child(
                             if self.timed {

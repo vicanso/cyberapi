@@ -164,6 +164,7 @@ fn render_mention_row(mention: CommentMention, popover: WeakEntity<PopoverState>
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let hover_bg = theme.accent.opacity(0.6);
+    let wash = crate::views::design::active_wash(cx);
     let border = crate::views::design::subtle_hairline(cx);
     let collection = mention.collection.clone();
     let api = mention.api.clone();
@@ -184,6 +185,7 @@ fn render_mention_row(mention: CommentMention, popover: WeakEntity<PopoverState>
         .border_1()
         .border_color(border)
         .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(wash))
         .on_click(move |_, window, cx| {
             let _ = popover.update(cx, |pop, cx| pop.dismiss(window, cx));
             open_mention(collection.clone(), api.clone(), mention_id.clone(), cx);
@@ -196,10 +198,10 @@ fn render_mention_row(mention: CommentMention, popover: WeakEntity<PopoverState>
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .font_semibold()
-                        .child(mention.author_label().to_string()),
+                        .child(crate::views::ellipsis_text(mention.author_label().to_string())),
                 )
                 .child(
                     div()
@@ -210,7 +212,14 @@ fn render_mention_row(mention: CommentMention, popover: WeakEntity<PopoverState>
                         .child(format_mention_time(&mention.created_at)),
                 ),
         )
-        .child(div().text_xs().text_color(muted).truncate().child(where_label))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_xs()
+                .text_color(muted)
+                .child(crate::views::ellipsis_text(where_label)),
+        )
         .child(
             div()
                 .text_xs()

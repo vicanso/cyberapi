@@ -222,6 +222,7 @@ impl TransferView {
         }
         let theme = cx.theme();
         let (muted, hover, radius) = (theme.muted_foreground, theme.list_hover, theme.radius);
+        let wash = crate::views::design::active_wash(cx);
         let rows: Vec<AnyElement> = projects
             .iter()
             .filter(|project| keyword.is_empty() || matches_text_or_pinyin(&project.name, keyword))
@@ -238,15 +239,16 @@ impl TransferView {
                     .rounded(radius)
                     .text_sm()
                     .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(wash))
                     .child(div().flex_none().child(marked(&project.name, keyword, cx)))
                     .when(!project.description.trim().is_empty(), |this| {
                         this.child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(project.description.clone()),
+                                .child(crate::views::ellipsis_text(project.description.clone())),
                         )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(picked.clone(), window, cx)))
@@ -262,6 +264,7 @@ impl TransferView {
     fn folder_rows(&self, folders: &Folders, keyword: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let (muted, hover, radius) = (theme.muted_foreground, theme.list_hover, theme.radius);
+        let wash = crate::views::design::active_wash(cx);
         let top = (None, vec![t!("workspace.move_top").to_string()]);
         let rows: Vec<AnyElement> = std::iter::once(top)
             .chain(
@@ -293,10 +296,18 @@ impl TransferView {
                     .rounded(radius)
                     .text_sm()
                     .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(wash))
                     .child(Icon::new(icon).small().text_color(muted))
                     .child(div().flex_none().child(marked(&name, keyword, cx)))
                     .when(!above.is_empty(), |this| {
-                        this.child(div().min_w_0().truncate().text_xs().text_color(muted).child(above))
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(crate::views::ellipsis_text(above)),
+                        )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.go(folder.clone(), window, cx)))
                     .into_any_element()

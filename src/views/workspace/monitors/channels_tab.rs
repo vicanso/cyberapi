@@ -179,10 +179,10 @@ fn render_channel_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_sm()
                         .font_medium()
-                        .child(ch.name.clone()),
+                        .child(crate::views::ellipsis_text(ch.name.clone())),
                 )
                 .child(div().text_xs().text_color(muted).child(tags.join(" · ")))
                 .when(editable, |row| {
@@ -211,7 +211,14 @@ fn render_channel_row(
                     )
                 }),
         )
-        .child(div().text_xs().text_color(muted).truncate().child(ch.url.clone()))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_xs()
+                .text_color(muted)
+                .child(crate::views::ellipsis_text(ch.url.clone())),
+        )
         .when(is_deleting, |card| {
             card.child(inline_confirm(
                 t!("monitors.delete_channel_title").to_string(),

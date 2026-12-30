@@ -323,7 +323,13 @@ impl GlobalHistoryView {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(IconName::Folder).xsmall())
-                    .child(div().flex_1().min_w_0().truncate().child(entry.collection.name.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::views::ellipsis_text(entry.collection.name.clone())),
+                    ),
             )
             .child(row.render(entry.api_name.as_deref(), None, cx))
             .on_click(move |_, window, cx| open_entry(&clicked, window, cx))

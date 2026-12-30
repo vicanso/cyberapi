@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
     ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px, uniform_list,
+    div, px, rems, uniform_list,
 };
 use rust_i18n::t;
 
@@ -50,7 +50,7 @@ pub fn open_run_dialog(workspace: Entity<WorkspaceState>, folder: Option<ItemId>
             .title(title.clone())
             .w(px(760.))
             .on_ok(|_, _, _| false)
-            .child(view.clone())
+            .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new().child(
                     Button::new("run-close")
@@ -303,7 +303,12 @@ impl RunView {
                                 .text_color(danger)
                                 .child(t!("run.not_sent").to_string()),
                         )
-                        .child(div().min_w_0().truncate().child(name.clone())),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(crate::views::ellipsis_text(name.clone())),
+                        ),
                 )
                 .child(div().text_xs().truncate().text_color(danger).child(why.clone()))
                 .into_any_element(),
@@ -311,6 +316,7 @@ impl RunView {
         let open = result.response.as_ref().ok().map(|response| response.id.clone());
         let (workspace, api) = (self.workspace.clone(), planned.map(|planned| planned.api));
         let hover = cx.theme().accent;
+        let wash = crate::views::design::active_wash(cx);
         let notes = if notes.is_empty() {
             // As tall as a line of notes.
             vec![div().child("\u{a0}")]
@@ -330,7 +336,7 @@ impl RunView {
             .rounded_md()
             .text_sm()
             .when_some(pass, |row, pass| {
-                row.child(div().w(px(36.)).flex_none().text_color(muted).child(pass))
+                row.child(div().w(rems(2.6)).flex_none().text_color(muted).child(pass))
             })
             .child(
                 v_flex()
@@ -341,12 +347,14 @@ impl RunView {
             )
             // Picked once the run is over: closing the dialog would stop it.
             .when(!running && open.is_some(), |row| {
-                row.hover(move |style| style.bg(hover)).on_click(move |_, window, cx| {
-                    if let (Some(api), Some(id)) = (&api, &open) {
-                        workspace.update(cx, |workspace, cx| workspace.open_response(api, id, cx));
-                        window.close_dialog(cx);
-                    }
-                })
+                row.hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(wash))
+                    .on_click(move |_, window, cx| {
+                        if let (Some(api), Some(id)) = (&api, &open) {
+                            workspace.update(cx, |workspace, cx| workspace.open_response(api, id, cx));
+                            window.close_dialog(cx);
+                        }
+                    })
             })
             .into_any_element()
     }
@@ -378,7 +386,14 @@ impl Render for RunView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(160.)).flex_none().truncate().text_sm().child(label.clone()))
+                    .child(
+                        div()
+                            .w(rems(11.5))
+                            .flex_none()
+                            .overflow_hidden()
+                            .text_sm()
+                            .child(crate::views::ellipsis_text(label.clone())),
+                    )
                     .child(div().flex_1().child(Input::new(input).small()))
                     .into_any_element()
             })
@@ -434,11 +449,11 @@ impl Render for RunView {
                     .items_center()
                     .text_sm()
                     .child(t!("run.delay_ms").to_string())
-                    .child(div().w(px(72.)).child(Input::new(&self.delay_ms).small()))
+                    .child(div().w(rems(5.2)).child(Input::new(&self.delay_ms).small()))
                     .child(div().text_color(muted).child("ms"))
                     .child(div().w(px(12.)))
                     .child(t!("run.retries").to_string())
-                    .child(div().w(px(56.)).child(Input::new(&self.retries).small()))
+                    .child(div().w(rems(4.0)).child(Input::new(&self.retries).small()))
                     .child(div().w(px(12.)))
                     .child(
                         Checkbox::new("run-bail")

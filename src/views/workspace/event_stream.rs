@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, px, relative,
-    uniform_list,
+    rems, uniform_list,
 };
 use rust_i18n::t;
 use std::sync::Arc;
@@ -205,6 +205,8 @@ impl EventStream {
     fn row(&self, index: usize, event: &Event, ids: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let picked = self.picked.as_ref().is_some_and(|picked| picked.index == index);
+        let wash = crate::views::design::active_wash(cx);
+        let press_bg = if picked { theme.accent.blend(wash) } else { wash };
         let mut data: String = event.data.chars().take(ROW_DATA).collect();
         data = data.replace(['\n', '\r'], " ");
         h_flex()
@@ -217,9 +219,10 @@ impl EventStream {
             .text_xs()
             .when(picked, |this| this.bg(theme.accent))
             .hover(|this| this.bg(theme.accent))
+            .active(move |this| this.bg(press_bg))
             .child(
                 div()
-                    .w(px(64.))
+                    .w(rems(4.6))
                     .flex_none()
                     .text_color(theme.muted_foreground)
                     .font_features(crate::views::design::tabular_nums())
@@ -227,7 +230,7 @@ impl EventStream {
             )
             .child(
                 div()
-                    .w(px(96.))
+                    .w(rems(6.85))
                     .flex_none()
                     .truncate()
                     .text_color(theme.info)

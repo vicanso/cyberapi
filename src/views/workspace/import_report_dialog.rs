@@ -95,6 +95,7 @@ impl ImportReportView {
             theme.mono_font_family.clone(),
             theme.radius,
         );
+        let wash = crate::views::design::active_wash(cx);
         let row = match item {
             LostKind::Script { phase, source } => {
                 let key = (group_idx, item_idx);
@@ -132,6 +133,7 @@ impl ImportReportView {
                                     .items_center()
                                     .rounded(radius)
                                     .hover(move |this| this.bg(accent))
+                                    .active(move |this| this.bg(wash))
                                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)))
                                     .child(
                                         Icon::new(if is_expanded {

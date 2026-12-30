@@ -58,6 +58,8 @@ pub fn open_move_dialog(
         let keyword = search.read(cx).value().trim().to_string();
         let theme = cx.theme();
         let (muted, hover, active) = (theme.muted_foreground, theme.list_hover, theme.list_active);
+        let selected_press = crate::views::design::active_selected_bg(cx);
+        let row_press = crate::views::design::active_wash(cx);
         // The top level first, then each folder by its path; the one the
         // item is in now is ticked.
         let top = (None, vec![t!("workspace.move_top").to_string()]);
@@ -76,6 +78,7 @@ pub fn open_move_dialog(
                 let here = folder == current;
                 let (state, id) = (state.clone(), id.clone());
                 let target = folder.clone();
+                let press_bg = if here { selected_press } else { row_press };
                 let (name, above) = path
                     .split_last()
                     .map(|(last, rest)| (last.clone(), rest.join(" / ")))
@@ -92,6 +95,7 @@ pub fn open_move_dialog(
                     .text_sm()
                     .when(here, |this| this.bg(active))
                     .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(press_bg))
                     .child(
                         Icon::new(if folder.is_some() {
                             IconName::FolderClosed
@@ -103,7 +107,14 @@ pub fn open_move_dialog(
                     )
                     .child(div().flex_none().child(marked(&name, &keyword, cx)))
                     .when(!above.is_empty(), |this| {
-                        this.child(div().min_w_0().truncate().text_xs().text_color(muted).child(above))
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(crate::views::ellipsis_text(above)),
+                        )
                     })
                     .child(div().flex_1())
                     .when(here, |this| {
@@ -176,6 +187,7 @@ pub fn open_save_scratch_dialog(
         let keyword = search.read(cx).value().trim().to_string();
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let wash = crate::views::design::active_wash(cx);
         let top = (None, vec![t!("workspace.move_top").to_string()]);
         let rows = std::iter::once(top)
             .chain(
@@ -205,6 +217,7 @@ pub fn open_save_scratch_dialog(
                     .rounded(theme.radius)
                     .text_sm()
                     .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(wash))
                     .child(
                         Icon::new(if folder.is_some() {
                             IconName::FolderClosed
@@ -216,7 +229,14 @@ pub fn open_save_scratch_dialog(
                     )
                     .child(div().flex_none().child(marked(&name, &keyword, cx)))
                     .when(!above.is_empty(), |this| {
-                        this.child(div().min_w_0().truncate().text_xs().text_color(muted).child(above))
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(crate::views::ellipsis_text(above)),
+                        )
                     })
                     .on_click(move |_, window, cx| {
                         let _ = state.update(cx, |state, cx| state.save_scratch_into(id.clone(), target.clone(), cx));

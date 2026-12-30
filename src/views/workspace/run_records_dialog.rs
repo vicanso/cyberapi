@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::time::Duration;
@@ -172,10 +172,10 @@ fn render_summary_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_sm()
                         .font_medium()
-                        .child(target),
+                        .child(crate::views::ellipsis_text(target)),
                 )
                 .child(
                     div()
@@ -191,7 +191,14 @@ fn render_summary_row(
                         .child(badge_text),
                 ),
         )
-        .child(div().text_xs().text_color(muted).truncate().child(meta))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_xs()
+                .text_color(muted)
+                .child(crate::views::ellipsis_text(meta)),
+        )
         .child(
             h_flex()
                 .text_xs()
@@ -300,14 +307,21 @@ fn render_step_row(
                 })
                 .child(
                     div()
-                        .w(px(44.))
+                        .w(rems(3.15))
                         .flex_none()
                         .text_xs()
                         .font_semibold()
                         .text_color(method_color(step.method, cx))
                         .child(method_label(step.method)),
                 )
-                .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .font_medium()
+                        .child(crate::views::ellipsis_text(title)),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -328,10 +342,11 @@ fn render_step_row(
         .when(!sub_parts.is_empty(), |row| {
             row.child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_xs()
                     .text_color(muted)
-                    .truncate()
-                    .child(sub_parts.join(" · ")),
+                    .child(crate::views::ellipsis_text(sub_parts.join(" · "))),
             )
         })
         .when(!failures.is_empty(), |row| {

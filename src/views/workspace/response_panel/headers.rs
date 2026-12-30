@@ -7,7 +7,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    px,
+    relative, rems,
 };
 use rust_i18n::t;
 
@@ -51,7 +51,7 @@ impl super::ResponsePanel {
                     .gap_2()
                     .items_center()
                     .child(
-                        div().flex_1().max_w(px(260.)).child(
+                        div().flex_1().max_w(rems(18.5)).child(
                             Input::new(&self.header_filter)
                                 .small()
                                 .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
@@ -101,7 +101,15 @@ pub(super) fn sent_rows(rows: Vec<(String, String, String)>, cx: &App) -> impl I
                 .items_start()
                 .rounded(theme.radius)
                 .hover(move |style| style.bg(hover))
-                .child(div().w(px(180.)).flex_none().text_color(muted).child(name))
+                .child(
+                    div()
+                        .w(rems(12.85))
+                        .max_w(relative(0.45))
+                        .flex_none()
+                        .overflow_hidden()
+                        .text_color(muted)
+                        .child(name),
+                )
                 .child(div().flex_1().min_w_0().child(value))
                 .child(div().flex_none().text_xs().text_color(muted).child(from))
                 .child(
@@ -139,7 +147,15 @@ pub(super) fn field_rows(id: &'static str, rows: Vec<(String, String)>, cx: &App
                 .items_start()
                 .rounded(theme.radius)
                 .hover(move |style| style.bg(hover))
-                .child(div().w(px(180.)).flex_none().text_color(muted).child(name))
+                .child(
+                    div()
+                        .w(rems(12.85))
+                        .max_w(relative(0.45))
+                        .flex_none()
+                        .overflow_hidden()
+                        .text_color(muted)
+                        .child(name),
+                )
                 .child(div().flex_1().min_w_0().child(value))
                 .child(
                     div()

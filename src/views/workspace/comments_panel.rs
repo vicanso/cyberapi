@@ -453,6 +453,7 @@ impl CommentsPanel {
         let border = theme.border;
         let bg = theme.popover;
         let hover_bg = theme.accent.opacity(0.6);
+        let wash = crate::views::design::active_wash(cx);
         let muted = theme.muted_foreground;
 
         Some(
@@ -486,6 +487,7 @@ impl CommentsPanel {
                         .items_center()
                         .rounded_sm()
                         .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(wash))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.insert_mention(&picked, window, cx);
                         }))

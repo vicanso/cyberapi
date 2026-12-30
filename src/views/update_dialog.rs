@@ -433,7 +433,7 @@ pub fn open_update_dialog(window: &mut Window, cx: &mut App) {
             .keyboard(false)
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
-            .child(prompt.clone())
+            .child(crate::views::dialog_body(prompt.clone()))
     });
 }
 

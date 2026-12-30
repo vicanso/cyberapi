@@ -253,10 +253,10 @@ impl MonitorsView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_sm()
                             .font_medium()
-                            .child(mon.name.clone()),
+                            .child(crate::views::ellipsis_text(mon.name.clone())),
                     )
                     .child(
                         Button::new(runs_btn_id)
@@ -315,7 +315,14 @@ impl MonitorsView {
                         )
                     }),
             )
-            .child(div().text_xs().text_color(muted).truncate().child(sub))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(crate::views::ellipsis_text(sub)),
+            )
             .when_some(next_or_last_line(mon), |col, line| {
                 col.child(div().text_xs().text_color(muted).child(line))
             })

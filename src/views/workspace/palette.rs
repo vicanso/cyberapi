@@ -150,7 +150,7 @@ pub fn open_palette(workspace: Option<Entity<WorkspaceState>>, window: &mut Wind
             .w(px(640.))
             .close_button(false)
             .on_ok(|_, _, _| false)
-            .child(view.clone())
+            .child(crate::views::dialog_body(view.clone()))
     });
     input.focus_handle(cx).focus(window, cx);
 }

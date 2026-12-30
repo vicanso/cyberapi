@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt a
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list,
+    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px, rems, uniform_list,
 };
 use rust_i18n::t;
 use std::sync::Arc;
@@ -34,7 +34,7 @@ pub fn open_compare_dialog(api: Entity<ApiState>, window: &mut Window, cx: &mut 
             .title(t!("compare.title").to_string())
             .w(px(860.))
             .on_ok(|_, _, _| false)
-            .child(view.clone())
+            .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new().child(
                     Button::new("compare-close")
@@ -279,9 +279,9 @@ impl Render for CompareView {
                     .items_center()
                     .text_sm()
                     .child(t!("compare.older").to_string())
-                    .child(div().w(px(200.)).child(Select::new(&self.older).small()))
+                    .child(div().w(rems(14.25)).child(Select::new(&self.older).small()))
                     .child(t!("compare.newer").to_string())
-                    .child(div().w(px(200.)).child(Select::new(&self.newer).small()))
+                    .child(div().w(rems(14.25)).child(Select::new(&self.newer).small()))
                     .child(div().flex_1())
                     .child(div().text_color(muted).child(summary)),
             )

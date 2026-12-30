@@ -17,7 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px,
+    Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::rc::Rc;
@@ -151,8 +151,14 @@ impl AccessEditor {
             .py_1()
             .items_center()
             .text_sm()
-            .child(div().flex_1().min_w_0().truncate().child(grant.name.clone()))
-            .child(div().w(px(60.)).text_xs().text_color(muted).child(kind.to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(grant.name.clone())),
+            )
+            .child(div().w(rems(4.3)).text_xs().text_color(muted).child(kind.to_string()))
             .child(pick(
                 ("grant-role", index),
                 i18n::collection_role(grant.role),
@@ -238,7 +244,7 @@ impl Render for AccessEditor {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_sm().w(px(110.)).child(t!("access.belongs_to").to_string()))
+                    .child(div().text_sm().w(rems(7.85)).child(t!("access.belongs_to").to_string()))
                     .child(pick("access-owner", owner_name, team_options, owner.clone(), false, {
                         let view = view.clone();
                         move |team: TeamId, _, cx| {

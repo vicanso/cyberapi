@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::sync::Arc;
@@ -157,10 +157,14 @@ impl ProjectDiffView {
         let cut = open
             .as_ref()
             .is_some_and(|compared| compared.cut || compared.rows.len() > SHOWN_ROWS);
+        let (accent, radius) = (theme.accent, theme.radius);
+        let wash = crate::views::design::active_wash(cx);
         v_flex()
             .child(
                 line.id(("diff-item", index))
-                    .hover(|row| row.bg(theme.accent))
+                    .rounded(radius)
+                    .hover(move |row| row.bg(accent))
+                    .active(move |row| row.bg(wash))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_request(id.clone(), cx))),
             )
             .when(working, |this| {
@@ -237,7 +241,7 @@ impl Render for ProjectDiffView {
                                 .text_sm()
                                 .child(
                                     div()
-                                        .w(px(72.))
+                                        .w(rems(5.2))
                                         .flex_none()
                                         .text_xs()
                                         .text_color(muted)
@@ -301,13 +305,19 @@ fn change_line(kind: String, name: String, change: &Change, cx: &App) -> gpui_ki
         .text_sm()
         .child(
             div()
-                .w(px(72.))
+                .w(rems(5.2))
                 .flex_none()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(kind),
         )
-        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(name)),
+        )
         .child(div().flex_none().text_xs().text_color(color).child(words))
 }
 

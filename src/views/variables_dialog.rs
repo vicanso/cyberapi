@@ -316,7 +316,7 @@ impl VariablesEditor {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(240.)).child(Input::new(&naming.input).small()))
+                    .child(div().w(rems(17.)).child(Input::new(&naming.input).small()))
                     .child(
                         Button::new("environment-name-ok")
                             .primary()
@@ -672,20 +672,21 @@ impl VariablesEditor {
             div()
                 .h_full()
                 .flex_1()
-                .min_w(px(140.))
+                .min_w(rems(10.0))
                 .flex()
                 .items_center()
                 .border_l_1()
                 .border_color(border)
         };
         let mut header = h_flex()
-            .h(px(28.))
+            .min_h(px(28.))
+            .h(rems(2.0))
             .bg(theme.muted)
             .text_xs()
             .text_color(muted)
             .child(
                 div()
-                    .w(px(160.))
+                    .w(rems(11.5))
                     .flex_none()
                     .h_full()
                     .flex()
@@ -699,7 +700,14 @@ impl VariablesEditor {
             if self.workspace.read(cx).protects(&environment.id) {
                 label += &t!("environments.production_mark");
             }
-            header = header.child(cell().px_2().child(div().truncate().child(label)));
+            header = header.child(
+                cell().px_2().child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(crate::views::ellipsis_text(label)),
+                ),
+            );
         }
 
         let layers: Vec<Option<EnvironmentId>> = std::iter::once(None)
@@ -714,13 +722,14 @@ impl VariablesEditor {
                     shared_var.is_some_and(|v| v.enabled && (!v.value.is_empty() || state.is_secret(&v.id, cx)));
                 let mut row = h_flex()
                     .id(("matrix-row", row_idx))
-                    .h(px(30.))
+                    .min_h(px(30.))
+                    .h(rems(2.14))
                     .items_center()
                     .border_t_1()
                     .border_color(border)
                     .child(
                         div()
-                            .w(px(160.))
+                            .w(rems(11.5))
                             .flex_none()
                             .h_full()
                             .flex()
@@ -728,7 +737,12 @@ impl VariablesEditor {
                             .px_2()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
-                            .child(div().truncate().child(name.clone())),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(name.clone())),
+                            ),
                     );
                 for layer in &layers {
                     let var = cyberapi_core::environments::layer_variable(variables, category, layer.as_ref(), name);
@@ -849,7 +863,7 @@ impl Render for VariablesEditor {
                         .child(div().w_8().flex_none())
                         .child(
                             cell()
-                                .w(px(200.))
+                                .w(rems(14.25))
                                 .flex_none()
                                 .px_2()
                                 .child(t!("variables.name").to_string()),
@@ -891,7 +905,7 @@ impl Render for VariablesEditor {
                                             .min_w_0()
                                             .h_full()
                                             .when(!variable.enabled, |this| this.opacity(0.45))
-                                            .child(cell().w(px(200.)).flex_none().child(
+                                            .child(cell().w(rems(14.25)).flex_none().child(
                                                 Input::new(&row.name).small().appearance(false).disabled(!editable),
                                             ))
                                             // D3: a viewer types their own secret value too.
@@ -962,8 +976,22 @@ impl Render for VariablesEditor {
                     h_flex()
                         .pl_8()
                         .opacity(0.7)
-                        .child(div().w(px(200.)).flex_none().px_2().truncate().child(name))
-                        .child(div().flex_1().min_w_0().px_2().truncate().child(value))
+                        .child(
+                            div()
+                                .w(rems(14.25))
+                                .flex_none()
+                                .px_2()
+                                .overflow_hidden()
+                                .child(crate::views::ellipsis_text(name)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_2()
+                                .overflow_hidden()
+                                .child(crate::views::ellipsis_text(value)),
+                        )
                 }))
         });
         let session_runtime = if matches!(

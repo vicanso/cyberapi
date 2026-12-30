@@ -8,7 +8,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Entity, Hsla, IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div, px};
+use gpui_kit::{App, Entity, Hsla, IntoElement, ParentElement as _, Styled as _, WeakEntity, Window, div, px, rems};
 use rust_i18n::t;
 
 /// A history entry as the menu lists it, and the project's recent list (D4).
@@ -82,13 +82,19 @@ impl HistoryRow {
                     .items_center()
                     .child(
                         div()
-                            .w(px(36.))
+                            .w(rems(2.85))
                             .flex_none()
                             .font_semibold()
                             .text_color(self.color)
                             .child(self.status.clone()),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(self.measures.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::views::ellipsis_text(self.measures.clone())),
+                    )
                     .child(div().flex_none().text_color(muted).child(self.when.clone())),
             )
             // What it sent: the method, and where.
@@ -99,22 +105,28 @@ impl HistoryRow {
                     .text_xs()
                     .child(
                         div()
-                            .w(px(36.))
+                            .w(rems(2.85))
                             .flex_none()
                             .font_semibold()
                             .text_color(super::super::method_color(self.method, cx))
                             .child(super::super::method_label(self.method)),
                     )
                     .when_some(name.map(str::to_string), |row, name| {
-                        row.child(div().flex_none().max_w(name_max).truncate().child(name))
+                        row.child(
+                            div()
+                                .flex_none()
+                                .max_w(name_max)
+                                .overflow_hidden()
+                                .child(crate::views::ellipsis_text(name)),
+                        )
                     })
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_color(muted)
-                            .child(self.path.clone()),
+                            .child(crate::views::ellipsis_text(self.path.clone())),
                     ),
             )
     }
