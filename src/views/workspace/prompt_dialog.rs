@@ -8,7 +8,7 @@ use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Entity, Focusable as _, IntoElement as _, ParentElement as _, Styled as _, Window, div, px,
+    App, AppContext as _, Entity, Focusable as _, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -57,7 +57,7 @@ pub fn open_prompt_dialog(
         });
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("editor.prompt_title").to_string())
-            .w(px(420.))
+            .w(rems(30.).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_3()

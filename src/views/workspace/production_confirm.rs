@@ -7,7 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+    App, AppContext as _, ClickEvent, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -41,7 +41,7 @@ pub fn confirm_production(
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("production.title").to_string())
-            .w(px(520.))
+            .w(rems(37.15).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new()
@@ -103,7 +103,7 @@ mod tests {
     use super::*;
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
     use std::cell::Cell;
     use std::rc::Rc;
 

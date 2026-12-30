@@ -25,8 +25,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, WeakEntity, Window, div, px,
+    App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -55,6 +55,7 @@ fn open_for(workspace: Entity<WorkspaceState>, folder: Option<ItemId>, window: &
         None => t!("source.title").to_string(),
     };
     let view = cx.new(|cx| SourceView::new(workspace.downgrade(), folder, window, cx));
+    let url = view.read(cx).url.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let sync = {
             let view = view.clone();
@@ -62,7 +63,7 @@ fn open_for(workspace: Entity<WorkspaceState>, folder: Option<ItemId>, window: &
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(600.))
+            .w(rems(42.85).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new()
@@ -72,6 +73,7 @@ fn open_for(workspace: Entity<WorkspaceState>, folder: Option<ItemId>, window: &
             // Enter in the address fetches; it is not Sync.
             .on_ok(|_, _, _| false)
     });
+    url.focus_handle(cx).focus(window, cx);
 }
 
 /// What the address held, and what syncing it would do.
@@ -558,6 +560,7 @@ impl Render for SourceView {
                             .when(auto_sync_on, |col| {
                                 col.child(
                                     h_flex()
+                                        .flex_wrap()
                                         .gap_1p5()
                                         .items_center()
                                         .pl_6()
@@ -728,7 +731,7 @@ mod tests {
     use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
     use cyberapi_store::{MemoryStore, NewCollection};
     use gpui_kit::component::Root;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

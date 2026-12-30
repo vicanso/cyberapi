@@ -7,11 +7,12 @@ use cyberapi_core::model::VariableCategory;
 use cyberapi_core::sync::ProjectConfig;
 use cyberapi_core::versions::request_text;
 use cyberapi_core::versions::{self, Change, ItemChange, NamedChange, ProjectChanges};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, rems,
+    Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div, rems,
 };
 use rust_i18n::t;
 use std::sync::Arc;
@@ -141,7 +142,7 @@ impl ProjectDiffView {
                     };
                     h_flex()
                         .when_some(background, |row, background| row.bg(background))
-                        .child(div().w(px(16.)).flex_none().pl_1().child(sign))
+                        .child(div().w(rems(1.15)).flex_none().pl_1().child(sign))
                         .child(
                             div()
                                 .flex_1()
@@ -203,8 +204,7 @@ impl ProjectDiffView {
 
 impl Render for ProjectDiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
         let note = |text: String| div().py_6().text_sm().text_color(muted).child(text).into_any_element();
         let body = match &self.found {
             None => note(t!("compare.working").to_string()),
@@ -264,9 +264,9 @@ impl Render for ProjectDiffView {
         div()
             .id("project-diff-changes")
             .max_h(self.max_height)
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .border_t_1()
-            .border_color(border)
+            .border_color(crate::views::design::subtle_hairline(cx))
             .pt_1()
             .child(body)
     }

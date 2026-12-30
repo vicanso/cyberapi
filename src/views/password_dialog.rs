@@ -12,8 +12,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -23,6 +23,7 @@ pub fn open_password_dialog(window: &mut Window, cx: &mut App) {
     };
     let state = cx.new(|_| DirectoryState::new(directory));
     let form = cx.new(|cx| PasswordForm::new(state, window, cx));
+    let first = form.read(cx).current.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         // Kept open until the store answers; the form closes it then.
         let submit = {
@@ -34,7 +35,7 @@ pub fn open_password_dialog(window: &mut Window, cx: &mut App) {
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("password.title").to_string())
-            .w(px(420.))
+            .w(rems(30.).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(form.clone()))
             .footer(
                 DialogFooter::new()
@@ -43,6 +44,7 @@ pub fn open_password_dialog(window: &mut Window, cx: &mut App) {
             )
             .on_ok(submit)
     });
+    first.focus_handle(cx).focus(window, cx);
 }
 
 struct PasswordForm {
@@ -104,7 +106,7 @@ fn field(label: String, input: &Entity<InputState>) -> impl IntoElement {
     v_flex()
         .gap_1p5()
         .child(div().text_sm().font_medium().child(label))
-        .child(Input::new(input))
+        .child(Input::new(input).mask_toggle())
 }
 
 impl Render for PasswordForm {

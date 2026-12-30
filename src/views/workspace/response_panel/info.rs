@@ -198,6 +198,7 @@ impl super::ResponsePanel {
             .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .px_2()
                     .gap_2()
                     .items_center()
@@ -210,11 +211,12 @@ impl super::ResponsePanel {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_1p5()
                             .items_center()
                             .when(has_headers, |this| {
                                 this.child(
-                                    div().w(px(180.)).child(
+                                    div().w(rems(12.5)).min_w(rems(7.)).flex_initial().child(
                                         Input::new(&self.header_filter)
                                             .small()
                                             .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))

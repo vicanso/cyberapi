@@ -16,7 +16,7 @@ use gpui_kit::component::{ActiveTheme as _, ColorName, IconName, Sizable as _, h
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::collections::HashSet;
@@ -170,6 +170,7 @@ impl SharedScriptEditor {
         let this_for_ai = this.clone();
 
         h_flex()
+            .flex_wrap()
             .justify_between()
             .items_center()
             .gap_2()
@@ -177,10 +178,11 @@ impl SharedScriptEditor {
                 div()
                     .flex_1()
                     .flex_basis(px(0.))
-                    .min_w_0()
+                    .min_w(rems(8.))
+                    .overflow_hidden()
                     .text_xs()
                     .text_color(muted)
-                    .child(summary),
+                    .child(crate::views::ellipsis_text(summary)),
             )
             .child(
                 h_flex()

@@ -280,6 +280,7 @@ impl Render for ScriptFields {
             });
         let this_for_ai = this.clone();
         let bar = h_flex()
+            .flex_wrap()
             .justify_between()
             .items_center()
             .gap_2()

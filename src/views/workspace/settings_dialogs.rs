@@ -28,7 +28,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Styl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -468,7 +468,7 @@ pub fn open_folder_settings(workspace: &Entity<WorkspaceState>, id: ItemId, wind
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(660.))
+            .w(rems(47.15).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(view.clone()))
             .footer(footer("folder-settings-save", editable, save))
             // Enter in a field is the field's, not Save.
@@ -607,7 +607,7 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("project_auth.title").to_string())
-            .w(px(660.))
+            .w(rems(47.15).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_5()

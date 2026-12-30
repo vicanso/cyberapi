@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Windo
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::rc::Rc;
@@ -937,7 +937,7 @@ fn open(
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(720.))
+            .w(rems(51.4).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new()

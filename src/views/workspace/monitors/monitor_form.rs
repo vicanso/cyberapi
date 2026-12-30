@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Styl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Subscription, Window, div, px, relative, rems,
+    Subscription, Window, div, relative, rems,
 };
 use rust_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
@@ -424,6 +424,7 @@ fn render_cron_section(
 
 fn render_run_options(form: &MonitorForm, muted: gpui_kit::Hsla, cx: &mut Context<super::MonitorsView>) -> AnyElement {
     h_flex()
+        .flex_wrap()
         .gap_3()
         .items_center()
         .child(
@@ -431,7 +432,7 @@ fn render_run_options(form: &MonitorForm, muted: gpui_kit::Hsla, cx: &mut Contex
                 .gap_1p5()
                 .items_center()
                 .child(div().text_xs().text_color(muted).child(t!("run.delay_ms").to_string()))
-                .child(div().w(px(76.)).child(Input::new(&form.delay_ms).small()))
+                .child(div().w(rems(5.5)).child(Input::new(&form.delay_ms).small()))
                 .child(div().text_xs().text_color(muted).child("ms")),
         )
         .child(
@@ -439,7 +440,7 @@ fn render_run_options(form: &MonitorForm, muted: gpui_kit::Hsla, cx: &mut Contex
                 .gap_1p5()
                 .items_center()
                 .child(div().text_xs().text_color(muted).child(t!("run.retries").to_string()))
-                .child(div().w(px(64.)).child(Input::new(&form.retries).small())),
+                .child(div().w(rems(4.6)).child(Input::new(&form.retries).small())),
         )
         .child(
             Checkbox::new("monitor-bail")

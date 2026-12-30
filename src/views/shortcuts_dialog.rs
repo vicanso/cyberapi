@@ -15,6 +15,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Action, AnyElement, App, AsKeystroke as _, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, px,
+    rems,
 };
 use rust_i18n::t;
 
@@ -28,7 +29,7 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
     open_side_drawer(window, cx, |drawer, _, cx| {
         drawer
             .title(t!("shortcuts.title").to_string())
-            .width(px(420.))
+            .width(rems(30.).to_pixels(cx.theme().font_size))
             .child(shortcuts(cx))
     });
 }
@@ -148,11 +149,18 @@ fn shortcuts(cx: &mut App) -> impl IntoElement {
                     .map(|(label, keys)| {
                         h_flex()
                             .min_h(row_height)
+                            .gap_2()
                             .items_center()
                             .justify_between()
                             .text_sm()
-                            .child(label)
-                            .child(h_flex().gap_1().items_center().children(keys))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(label)),
+                            )
+                            .child(h_flex().flex_none().gap_1().items_center().children(keys))
                     }),
             )
     };

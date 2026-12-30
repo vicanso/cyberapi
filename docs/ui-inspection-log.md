@@ -25,6 +25,7 @@
 
 | 轮次 | 日期 | Commit | 覆盖范围 | P0 / P1 / P2 | 结论 |
 | --- | --- | --- | --- | --- | --- |
+| Round 11 | 2026-12-31 | 密码显隐与延迟首焦、弹窗/表格 `rems` 等比与 `tabular_nums`、窄窗折行与滚动条、底栏按钮约束修复（基线 `52db709`） | 密码显隐与延迟首焦、弹窗/表格 `rems` 等比与 `tabular_nums`、窄窗折行与滚动/分隔统一、`find_replace_dialog` / `docs_editor` 底栏对称修复（桌面 `901×600` / `1281×820` 浅深色 `zh-CN`/`en` `18px` 实机截图 + 全量静态与双端测试） | 0 / 0 / 1（全数闭环修复） | **Pass（Round 11 优化已验证并记录；全量 lint/fast/test/wasm32 与实测截图均通过）** |
 | Round 10 | 2026-12-31 | `Docs` 字段表抽离与 `18px` 截断修复、`JsonTree` 对齐与中文省略、多协议子工具栏、认证标签与密码显隐开关、全端 `EllipsisText` 清零（基线 `d16a511`） | 桌面端 `1280×820` 与 `900×600` + `18px` 极值窄窗下的 `Docs` 入参表与嵌套 Schema 字段（中英浅深）、`JsonTree` 容器与标量键对齐及长中文省略号、OAuth 2.0 `Auth` 表单、GraphQL 分割栏与 gRPC 折行工具栏、以及设置窗口（浅色 `14px` / 深色 `18px`） | 0 / 1 / 3（4/4 已验证） | 抽离 [docs_fields.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/docs_fields.rs) 压减 [docs_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/docs_editor.rs) 非测试行数并修复 `18px` / 窄窗 `string` / `required` / 中文说明挤压裁切；[json_tree.rs](file:///Users/tree/github/cyberapi-gpui/src/views/json_tree.rs) 统一 `CHEVRON_REMS` 对齐与中文 `ellipsis_text`；[graphql_grpc.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/request_editor/graphql_grpc.rs) 为 gRPC 工具栏接入 `.flex_wrap()`；补齐服务器/证书密码 `.mask_toggle()`、加宽 Auth 标签至 `rems(9.)` 并完成次级弹窗 `ellipsis_text` / `rems` 收尾 |
 | Round 9 | 2026-12-31 | 事件流表头/列对齐、补全气泡与 Schema 浏览器缩放、折叠行按压反馈、其余表格 `rems` 与全端中文 `EllipsisText`（基线 `839d3e7`） | 桌面端 `1280×820`（深色 `zh-CN` `18px` / 浅色 `zh-CN` `14px` / 浅色 `en` `18px`）与 `900×600` + `18px` 极值窄窗下的 SSE 事件流、带色标长中文环境切换与变量层按钮、Docs 保存示例、Tree 菜单与 Mock 服务弹窗（6 张 Retina 实拍截图） | 0 / 1 / 3（4/4 已验证） | 对齐 SSE 表头与行共享 `Rems` 列宽，重构 `FieldHints` 与 `SchemaBrowser` 行高/框宽/缩放，补充 `Docs`/`MergeConflict` 折叠行按压反馈，迁移 `Accounts`/`Mock`/`Versions`/`Console`/`Load`/`MCP`/`FindReplace`/`RunRecordsCompare` 列宽到 `rems` 并完成抽屉标题/环境徽章/卡片等剩余 `EllipsisText` 收尾 |
 | Round 8 | 2026-12-31 | 次级弹窗 `dialog_body`、按压反馈、`rems` 列宽缩放与 `EllipsisText` 全量收尾（基线 `47398e2`） | 桌面端 `1280×820`（深色 `14px` / 浅色 `18px`）与 `900×600` + `18px` 极值窄窗下的 `⌘K` 面板、环境变量（共享层 + 矩阵视图）、Cookie 弹窗、批量运行弹窗、响应 Header/详情、最近发送抽屉与全局历史弹窗（共 18 张 Retina 实拍与复验截图） | 0 / 0 / 4（4/4 已验证） | 补全 4 处弹窗 `dialog_body`、10 处次级行 `.active(...)` 按压反馈、次级表格 `rems(...)` 缩放与响应式 Cookie 弹窗宽、次级用户命名标签 `ellipsis_text`；实拍发现 `900×600` + `18px` 下响应详情时间线右侧耗时列溢出并即时调优复验通过 |
@@ -58,6 +59,39 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R1-01 | P1 | 视觉与布局 | 示例：描述具体现象与触发步骤 | `src/views/...:123` | `01-shot.png` -> `01-fixed.png` | 待修复 / 已验证 |
 ```
+
+---
+
+### Round 11 — 2026-12-31（密码显隐与延迟首焦、弹窗/表格 `rems` 等比与 `tabular_nums`、窄窗折行与滚动条、底栏按钮约束修复，基线 `52db709`）
+
+#### 已落地优化与覆盖文件（22 个 `src/views/` 文件）
+
+1. **密码框显隐切换与弹窗延迟首焦**：
+   - [password_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/password_dialog.rs) 与 [accounts_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/accounts_dialog.rs) 为修改/重置密码输入框统一补充 `.mask_toggle()`，并在窗口打开或进入重置态后聚焦首输入框。
+   - [find_replace_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/find_replace_dialog.rs) 与 [source_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/source_dialog.rs) 将首焦动作移至 `window.open_dialog` 之后，避免弹窗接管焦点时被抢占。
+2. **弹窗宽度、行高与栅格随界面字号（`rems`）等比缩放及 `tabular_nums` 对齐**：
+   - 为 [name_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/name_dialog.rs)、[group_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/group_dialog.rs)、[password_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/password_dialog.rs)、[shortcuts_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/shortcuts_dialog.rs)、[teams_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/teams_dialog.rs)、[startup.rs](file:///Users/tree/github/cyberapi-gpui/src/views/startup.rs)、[prompt_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/prompt_dialog.rs)、[production_confirm.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/production_confirm.rs)、[settings_dialogs.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/settings_dialogs.rs)、[import_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/import_dialog.rs)、[mirror_import_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/mirror_import_dialog.rs)、[find_replace_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/find_replace_dialog.rs)、[source_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/source_dialog.rs)、[compare_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/compare_dialog.rs)、[run_records_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/run_records_dialog.rs) 与 [monitor_form.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/monitors/monitor_form.rs) 的弹窗宽度、抽屉宽度、标签列与小尺寸输入改用 `rems(...).to_pixels(cx.theme().font_size)` / `rems(...)` 缩放。
+   - [compare_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/compare_dialog.rs) 将固定 `20px` 行高升级为随 `mono_font_size`/`font_size` 计算的 `row_height(cx)`，行号列使用 `rems(3.15)` + `tabular_nums()`，符号列改用 `rems(1.15)`；`find_replace_dialog.rs` 的匹配计数与 `compare_dialog.rs` 顶部变更摘要同步启用 `tabular_nums()`。
+3. **窄窗/高字号折行、细线分层、滚动体验与 `ellipsis_text` 省略**：
+   - [scripts_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/scripts_editor.rs)、[shared_script_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/shared_script_editor.rs)、[response_panel/info.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/response_panel/info.rs)、[monitor_form.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/monitors/monitor_form.rs)、[source_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/source_dialog.rs)、[compare_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/compare_dialog.rs) 与 [run_records_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/run_records_dialog.rs) 为工具栏、选项按钮行、头信息筛选项与详情头补充 `.flex_wrap()`，防止窄窗或 `18px` 下按钮挤出。
+   - [compare_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/compare_dialog.rs) 差异列表包裹 `ScrollBounce`；[project_diff.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/project_diff.rs) 与 [run_records_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/run_records_dialog.rs) 启用 `.overflow_y_scrollbar()` 与 `subtle_hairline(cx)` 分隔线（同时把运行记录选中点击直接收拢至 `render_summary_row` 并使用 `active_selected_bg` / `active_wash`）；[shortcuts_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/shortcuts_dialog.rs)、[teams_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/teams_dialog.rs) 与 [shared_script_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/shared_script_editor.rs) 补充 `ellipsis_text` 与完整高度细线分隔。
+4. **实测截图发现并闭环修复的问题（P2 × 1）**：
+   - **R11-1（`P2`，已修复并复测通过）**：`18px` 英文实测打开 `Find and replace` 初始无匹配态时，底栏 `Cancel` 按钮被拉伸占据约 85% 宽度（因 `DialogClose` 自带 `div().size_full()` 而禁用态主按钮缺少同款包裹）；已将 [find_replace_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/find_replace_dialog.rs) 禁用分支按钮包裹 `div().size_full()` 使底栏恢复 50/50 对称，并同步排查全部 `DialogFooter` 后为 [docs_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/docs_editor.rs) `open_schema_dialog` 中的辅助 `docs-schema-clear` ghost 按钮包裹 `div().flex_none()`。
+
+#### 自动化门禁与实机核验记录
+
+- **代码门禁（全部在最终一次 Rust 修改后顺序跑通，退出码 `0`）**：
+  - `cargo fmt --all --check`：通过
+  - `make lint`（`cargo clippy --all-targets --all -- --deny=warnings`）：通过
+  - `make lint-fast`（`gpui-fast` clippy + 317 项单元测试 + 3 项基准测试）：全部通过
+  - `cargo test --all`：全部通过
+  - `make check-web`（`wasm32-unknown-unknown` 双端检查）：通过
+  - `cargo build --bin cyberapi`：通过
+- **隔离桌面窗口 Retina 截图与日志核查（`/tmp/cyberapi-inspect-r11`，已清理）**：
+  - `901×600`、`dark`、`zh-CN`、`18px`：`Scripts` 标签折行工具栏与右侧 `代码片段` 按钮无裁切或挤压。
+  - `1281×820`、`light`、`en`、`18px`：`Shortcuts` 抽屉在 `30rem` 宽度下快捷键说明与 `Kbd` 徽章对齐无截断；修复后复拍 `Find and replace` 弹窗首焦聚焦于 `Find` 输入框，作用域复选行整齐，`Cancel` 与 `Replace all` 等宽 50/50 分栏。
+  - `1281×820`、`dark`、`en`、`18px`：`Compare responses` 弹窗在深色大字号下顶部对比选择器和差分摘要无重叠，行号列等宽右对齐，diff 配色与 `Close` 按钮清晰协调。
+  - 检查隔离目录 `stderr*.log` 与 `cyberapi-dev.log.*`：零 panic、零异常 `ERROR`。
 
 ---
 

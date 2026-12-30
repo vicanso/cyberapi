@@ -18,8 +18,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -39,12 +39,13 @@ pub fn open_find_replace_dialog(
             .unwrap_or_else(|| ws.collection().name.clone())
     };
     let view = cx.new(|cx| FindReplaceView::new(workspace, folder, window, cx));
+    let first = view.read(cx).find.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let has_hits = !view.read(cx).plan.hits.is_empty();
         let apply_view = view.clone();
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("find_replace.title", name = &title_name).to_string())
-            .w(px(640.))
+            .w(rems(45.7).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(view.clone()))
             .footer(
                 DialogFooter::new()
@@ -60,15 +61,20 @@ pub fn open_find_replace_dialog(
                         )
                         .into_any_element()
                     } else {
-                        Button::new("find-replace-apply")
-                            .primary()
-                            .disabled(true)
-                            .label(t!("find_replace.apply").to_string())
+                        div()
+                            .size_full()
+                            .child(
+                                Button::new("find-replace-apply")
+                                    .primary()
+                                    .disabled(true)
+                                    .label(t!("find_replace.apply").to_string()),
+                            )
                             .into_any_element()
                     }),
             )
             .on_ok(|_, _, _| false)
     });
+    first.focus_handle(cx).focus(window, cx);
 }
 
 struct FindReplaceView {
@@ -88,11 +94,8 @@ impl FindReplaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let find = cx.new(|cx| {
-            let input = InputState::new(window, cx).placeholder(t!("find_replace.find_placeholder").to_string());
-            input.focus(window, cx);
-            input
-        });
+        let find =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("find_replace.find_placeholder").to_string()));
         let replace =
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("find_replace.replace_placeholder").to_string()));
         workspace.update(cx, |workspace, cx| {
@@ -196,7 +199,14 @@ impl FindReplaceView {
                             .text_color(fg)
                             .child(crate::views::ellipsis_text(path_label)),
                     )
-                    .child(div().flex_none().text_xs().text_color(muted).child(where_summary)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .font_features(crate::views::design::tabular_nums())
+                            .child(where_summary),
+                    ),
             )
             .when(hit.uri_matches > 0, |this| {
                 this.child(
@@ -256,7 +266,7 @@ impl Render for FindReplaceView {
                             .items_center()
                             .child(
                                 div()
-                                    .w(px(72.))
+                                    .w(rems(5.2))
                                     .flex_none()
                                     .text_xs()
                                     .text_color(muted)
@@ -270,7 +280,7 @@ impl Render for FindReplaceView {
                             .items_center()
                             .child(
                                 div()
-                                    .w(px(72.))
+                                    .w(rems(5.2))
                                     .flex_none()
                                     .text_xs()
                                     .text_color(muted)

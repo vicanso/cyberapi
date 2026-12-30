@@ -38,7 +38,7 @@ pub fn open_teams_dialog(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("teams.title").to_string())
-            .w(px(820.))
+            .w(rems(58.5).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(editor.clone()))
             // Enter is a field's own, not the dialog's to close on.
             .on_ok(|_, _, _| false)
@@ -333,7 +333,14 @@ impl TeamsEditor {
                             .overflow_hidden()
                             .child(crate::views::ellipsis_text(member.account.label().to_string())),
                     )
-                    .child(div().text_xs().text_color(muted).child(member.account.name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(crate::views::ellipsis_text(member.account.name.clone())),
+                    )
                     .when(mine, |this| {
                         this.child(div().text_xs().text_color(muted).child(t!("teams.you").to_string()))
                     }),
@@ -542,7 +549,6 @@ impl TeamsEditor {
 
 impl Render for TeamsEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
         let team = self.team(cx);
         let right: AnyElement = match team {
             Some(team) => self.render_team(team, cx),
@@ -555,9 +561,14 @@ impl Render for TeamsEditor {
         };
         h_flex()
             .gap_4()
-            .items_start()
-            .child(self.render_teams(cx))
-            .child(div().w(px(1.)).h(px(380.)).bg(border))
+            .items_stretch()
+            .child(
+                div()
+                    .pr_4()
+                    .border_r_1()
+                    .border_color(crate::views::design::subtle_hairline(cx))
+                    .child(self.render_teams(cx)),
+            )
             .child(right)
     }
 }

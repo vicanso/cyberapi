@@ -7,7 +7,9 @@ use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Focusable as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::{
+    App, AppContext as _, Focusable as _, ParentElement as _, SharedString, Styled as _, Window, div, rems,
+};
 use rust_i18n::t;
 use std::rc::Rc;
 
@@ -50,7 +52,7 @@ pub fn open_group_dialog(
         });
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(420.))
+            .w(rems(30.).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_3()

@@ -16,8 +16,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
-    Render, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -91,6 +91,7 @@ impl AccountsEditor {
                 .masked(true)
                 .placeholder(t!("password.new").to_string())
         });
+        input.focus_handle(cx).focus(window, cx);
         self.resetting = Some((account, input));
         cx.notify();
     }
@@ -102,7 +103,7 @@ impl AccountsEditor {
             inline_confirm(
                 t!("password.reset_title", name = account.label()).to_string(),
                 t!("password.reset_hint").to_string(),
-                Some(Input::new(&input).small().into_any_element()),
+                Some(Input::new(&input).small().mask_toggle().into_any_element()),
                 t!("password.reset").to_string(),
                 move |_, cx| {
                     let _ = cancelled.update(cx, |this, cx| {

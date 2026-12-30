@@ -13,13 +13,15 @@ use cyberapi_core::run_record::{RunRecord, RunStepRecord, RunTrigger, StepStatus
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, relative,
+    rems,
 };
 use rust_i18n::t;
 use std::time::Duration;
@@ -35,10 +37,10 @@ pub fn open_run_records_dialog(
 ) {
     let state = cx.new(|cx| RunRecordsState::new(workspace.clone(), initial_id, monitor, cx));
     let view = cx.new(|cx| RunRecordsView::new(workspace, state, cx));
-    open_side_drawer(window, cx, move |drawer, _, _| {
+    open_side_drawer(window, cx, move |drawer, _, cx| {
         drawer
             .title(t!("run_records.title").to_string())
-            .width(px(780.))
+            .width(rems(55.7).to_pixels(cx.theme().font_size))
             .scrollable(false)
             .child(view.clone())
             .footer(
@@ -122,6 +124,7 @@ fn render_summary_row(
     selected: bool,
     today: jiff::civil::Date,
     cx: &App,
+    on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
     let (accent, muted, success, danger, border) = (
@@ -131,6 +134,11 @@ fn render_summary_row(
         theme.danger,
         theme.border,
     );
+    let press_bg = if selected {
+        design::active_selected_bg(cx)
+    } else {
+        design::active_wash(cx)
+    };
     let (badge_text, badge_color) = if record.failed > 0 {
         (
             t!("run_records.failed_count", count = record.failed).to_string(),
@@ -160,10 +168,8 @@ fn render_summary_row(
         .border_color(if selected { accent } else { border.opacity(0.6) })
         .when(selected, |row| row.bg(accent))
         .hover(move |style| style.bg(accent))
-        .active({
-            let wash = design::active_wash(cx);
-            move |style| style.bg(wash)
-        })
+        .active(move |style| style.bg(press_bg))
+        .on_click(on_select)
         .child(
             h_flex()
                 .gap_2()
@@ -378,8 +384,7 @@ fn render_step_row(
 
 impl RunRecordsView {
     fn render_detail(&self, today: jiff::civil::Date, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
         let state = self.state.read(cx);
         let comparing = state.is_comparing();
         let has_prev = state.previous_candidate().is_some();
@@ -419,11 +424,12 @@ impl RunRecordsView {
         };
 
         let header = h_flex()
+            .flex_wrap()
             .gap_2()
             .pb_2()
             .items_center()
             .border_b_1()
-            .border_color(border)
+            .border_color(design::subtle_hairline(cx))
             .child(
                 div()
                     .flex_1()
@@ -487,7 +493,7 @@ impl RunRecordsView {
                     .id("run-records-detail")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .pr_1()
                     .child(body),
             )
@@ -498,7 +504,7 @@ impl RunRecordsView {
 impl Render for RunRecordsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = theme.muted_foreground;
         let note = |text: String| div().py_6().text_sm().text_color(muted).child(text).into_any_element();
 
         let state = self.state.read(cx);
@@ -519,12 +525,9 @@ impl Render for RunRecordsView {
                 let is_selected = selected_id.as_deref() == Some(summary.id.as_str());
                 let row_id = summary.id.clone();
                 let entity = self.state.clone();
-                div()
-                    .child(render_summary_row(index, summary, is_selected, today, cx))
-                    .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
-                        entity.update(cx, |state, cx| state.select(row_id.clone(), cx));
-                    })
-                    .into_any_element()
+                render_summary_row(index, summary, is_selected, today, cx, move |_, _, cx| {
+                    entity.update(cx, |state, cx| state.select(row_id.clone(), cx));
+                })
             })
             .collect();
 
@@ -573,13 +576,14 @@ impl Render for RunRecordsView {
                     .child(
                         div()
                             .id("run-records-list")
-                            .w(px(250.))
+                            .w(rems(17.85))
+                            .max_w(relative(0.38))
                             .flex_none()
                             .h_full()
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .pr_2()
                             .border_r_1()
-                            .border_color(border)
+                            .border_color(design::subtle_hairline(cx))
                             .child(v_flex().gap_1p5().children(rows)),
                     )
                     .child(self.render_detail(today, cx)),

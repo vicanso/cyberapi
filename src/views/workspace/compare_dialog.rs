@@ -14,13 +14,19 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px, rems, uniform_list,
 };
 use rust_i18n::t;
 use std::sync::Arc;
 
-const ROW_HEIGHT: f32 = 20.;
+fn row_height(cx: &App) -> Pixels {
+    px(
+        (f32::from(cx.theme().mono_font_size).max(f32::from(cx.theme().font_size) * 0.85) * 1.45)
+            .round()
+            .max(20.),
+    )
+}
 
 /// Opens the comparison over `api`'s history; nothing when it has fewer
 /// than two responses.
@@ -32,7 +38,7 @@ pub fn open_compare_dialog(api: Entity<ApiState>, window: &mut Window, cx: &mut 
     window.open_dialog(cx, move |dialog, _, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("compare.title").to_string())
-            .w(px(860.))
+            .w(rems(61.5).to_pixels(cx.theme().font_size))
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
             .footer(
@@ -180,19 +186,21 @@ impl CompareView {
 
     fn row(&self, row: &Row, cx: &App) -> AnyElement {
         let theme = cx.theme();
+        let row_h = row_height(cx);
         let number = |at: Option<usize>| {
             div()
-                .w(px(44.))
+                .w(rems(3.15))
                 .flex_none()
                 .text_right()
                 .pr_2()
+                .font_features(crate::views::design::tabular_nums())
                 .text_color(theme.muted_foreground)
                 .child(at.map(|at| at.to_string()).unwrap_or_default())
         };
         match row {
             Row::Folded(lines) => h_flex()
                 .w_full()
-                .h(px(ROW_HEIGHT))
+                .h(row_h)
                 .px_2()
                 .bg(theme.muted)
                 .text_color(theme.muted_foreground)
@@ -206,11 +214,11 @@ impl CompareView {
                 };
                 h_flex()
                     .w_full()
-                    .h(px(ROW_HEIGHT))
+                    .h(row_h)
                     .when_some(background, |row, background| row.bg(background))
                     .child(number(*old))
                     .child(number(*new))
-                    .child(div().w(px(16.)).flex_none().child(sign))
+                    .child(div().w(rems(1.15)).flex_none().child(sign))
                     .child(
                         div()
                             .flex_1()
@@ -275,6 +283,7 @@ impl Render for CompareView {
             .gap_2()
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .items_center()
                     .text_sm()
@@ -283,7 +292,12 @@ impl Render for CompareView {
                     .child(t!("compare.newer").to_string())
                     .child(div().w(rems(14.25)).child(Select::new(&self.newer).small()))
                     .child(div().flex_1())
-                    .child(div().text_color(muted).child(summary)),
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .font_features(crate::views::design::tabular_nums())
+                            .child(summary),
+                    ),
             )
             .when(omitted, |this| {
                 this.child(
@@ -310,7 +324,11 @@ impl Render for CompareView {
                     .rounded_md()
                     .text_xs()
                     .font_family(mono)
-                    .child(list)
+                    .child(gpui_kit::base::ScrollBounce::new(
+                        "compare-rows-bounce",
+                        &self.list,
+                        list,
+                    ))
                     .child(
                         div()
                             .absolute()

@@ -402,19 +402,21 @@ impl DocsEditor {
                     DialogFooter::new()
                         .when(has_existing, |footer| {
                             footer.child(
-                                Button::new("docs-schema-clear")
-                                    .ghost()
-                                    .label(t!("docs.clear_schema").to_string())
-                                    .on_click(move |_, window, cx| {
-                                        let _ = api_for_clear.update(cx, |api, cx| {
-                                            if is_request {
-                                                api.set_request_schema(None, cx);
-                                            } else {
-                                                api.set_response_schema(None, cx);
-                                            }
-                                        });
-                                        window.close_dialog(cx);
-                                    }),
+                                div().flex_none().child(
+                                    Button::new("docs-schema-clear")
+                                        .ghost()
+                                        .label(t!("docs.clear_schema").to_string())
+                                        .on_click(move |_, window, cx| {
+                                            let _ = api_for_clear.update(cx, |api, cx| {
+                                                if is_request {
+                                                    api.set_request_schema(None, cx);
+                                                } else {
+                                                    api.set_response_schema(None, cx);
+                                                }
+                                            });
+                                            window.close_dialog(cx);
+                                        }),
+                                ),
                             )
                         })
                         .child(DialogClose::new().trigger(|button| button.label(t!("common.cancel").to_string())))

@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Wind
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, IntoElement, ParentElement as _, Render, Styled as _, Task, WeakEntity,
-    Window, div, px,
+    Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -49,7 +49,7 @@ pub fn open_mirror_import_dialog(state: WeakEntity<WorkspaceState>, window: &mut
         let can_submit = view.read(cx).loaded.is_some();
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("import.mirror_dialog_title").to_string())
-            .w(px(720.))
+            .w(rems(51.4).to_pixels(rem))
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))
             .footer(
                 DialogFooter::new()
@@ -209,7 +209,7 @@ mod tests {
     use cyberapi_store_bridge::{GIT_MIRROR_IMPORT_PATH, Response as BridgeResponse, Transport};
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
     use std::sync::Arc;
 
     struct NoEngine;

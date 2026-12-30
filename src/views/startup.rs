@@ -52,7 +52,7 @@ impl Render for StartupError {
                     )
                     .child(
                         div()
-                            .max_w(gpui_kit::px(640.))
+                            .max_w(gpui_kit::rems(45.7))
                             .p_3()
                             .rounded(theme.radius)
                             .bg(theme.muted)

@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Focusable as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
+    Window, div, rems,
 };
 use rust_i18n::t;
 use std::cell::Cell;
@@ -95,7 +95,7 @@ pub fn open_name_dialog_with(
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(420.))
+            .w(rems(30.).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_1p5()
