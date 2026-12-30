@@ -335,13 +335,13 @@ impl LoadView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .when(bad, |this| this.text_color(danger))
-                            .child(label),
+                            .child(crate::views::ellipsis_text(label)),
                     )
                     .child(
                         div()
-                            .w(px(72.))
+                            .w(rems(5.2))
                             .h(px(4.))
                             .flex_none()
                             .rounded_full()
@@ -350,7 +350,7 @@ impl LoadView {
                     )
                     .child(
                         div()
-                            .w(px(88.))
+                            .min_w(rems(6.8))
                             .flex_none()
                             .text_right()
                             .text_color(muted)

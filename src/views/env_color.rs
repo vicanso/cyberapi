@@ -68,7 +68,12 @@ pub fn env_menu_row(name: String, color: Option<EnvironmentColor>, cx: &App) -> 
         .gap_1p5()
         .items_center()
         .when_some(color, |row, color| row.child(env_dot(color, false, cx)))
-        .child(div().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(name)),
+        )
 }
 
 pub fn color_label(color: Option<EnvironmentColor>) -> String {

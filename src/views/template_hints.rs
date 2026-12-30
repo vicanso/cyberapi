@@ -29,7 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window, anchored, deferred, div, px,
+    Window, anchored, deferred, div, px, rems,
 };
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, Hover,
@@ -463,19 +463,26 @@ impl FieldHints {
     pub fn render(&self, choose: impl Fn(Hint, &mut Window, &mut App) + 'static, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let (radius, marked, muted) = (theme.radius, theme.accent, theme.muted_foreground);
+        let wash = crate::views::design::active_wash(cx);
+        let selected = self.selected;
         let choose = Rc::new(choose);
         let rows = self.hints.iter().enumerate().map(|(index, hint)| {
             let (chosen, choose) = (hint.clone(), choose.clone());
+            let is_selected = index == selected;
+            let press_bg = if is_selected { marked.blend(wash) } else { wash };
             h_flex()
                 .id(("field-hint", index))
                 .flex_none()
-                .h(px(26.))
+                .min_h(px(26.))
+                .h(rems(1.85))
                 .px_2()
                 .gap_3()
+                .items_center()
                 .rounded(radius)
                 .text_sm()
-                .when(index == self.selected, |row| row.bg(marked))
+                .when(is_selected, |row| row.bg(marked))
                 .hover(|style| style.bg(marked))
+                .active(move |style| style.bg(press_bg))
                 // Down, not up: the field keeps its focus, and the list
                 // goes before the click ends.
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -483,15 +490,21 @@ impl FieldHints {
                     choose(chosen.clone(), window, cx);
                 })
                 // The name first; a long one is cut, then what it says.
-                .child(div().min_w_0().truncate().child(hint.label.clone()))
+                .child(
+                    div()
+                        .max_w(rems(13.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(crate::views::ellipsis_text(hint.label.clone())),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .text_color(muted)
-                        .child(detail(hint)),
+                        .child(crate::views::ellipsis_text(detail(hint))),
                 )
         });
         div().absolute().top_full().left_0().child(
@@ -503,8 +516,9 @@ impl FieldHints {
                         .popover_style(cx)
                         .mt_1()
                         .p_1()
-                        .w(px(380.))
-                        .max_h(px(240.))
+                        .w(rems(27.))
+                        .max_w(px(480.))
+                        .max_h(rems(17.5))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
                         .children(rows),

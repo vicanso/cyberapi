@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -284,9 +284,10 @@ impl Render for ConsolePanel {
                     .child(div().flex_none().text_color(muted).child(scope_label(&entry.scope)))
                     .child(
                         div()
-                            .w(px(48.))
+                            .min_w(rems(3.6))
                             .flex_none()
                             .font_family(mono.clone())
+                            .font_features(crate::views::design::tabular_nums())
                             .text_color(muted)
                             .child(format!("+{}ms", entry.elapsed_ms)),
                     )

@@ -25,7 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    SharedString, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -198,7 +198,7 @@ impl McpTokens {
                             .child(div().text_xs().text_color(muted).child(t!("mock.port").to_string()))
                             .child(
                                 div()
-                                    .w(px(76.))
+                                    .w(rems(5.5))
                                     .child(Input::new(&self.local_port).small().disabled(running || starting)),
                             )
                             .child(if running {
@@ -274,10 +274,10 @@ impl McpTokens {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_xs()
                                     .font_family(mono.clone())
-                                    .child(secret),
+                                    .child(crate::views::ellipsis_text(secret)),
                             )
                             .child(
                                 Button::new("mcp-local-copy-token")
@@ -306,10 +306,10 @@ impl McpTokens {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_xs()
                                     .font_family(mono)
-                                    .child(command),
+                                    .child(crate::views::ellipsis_text(command)),
                             )
                             .child(
                                 Button::new("mcp-local-copy-command")
@@ -500,7 +500,13 @@ impl McpTokens {
             .py_1()
             .items_center()
             .text_sm()
-            .child(div().flex_1().min_w_0().truncate().child(token.name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(token.name.clone())),
+            )
             .when(token.can_send, |this| {
                 this.child(Tag::warning().small().child(t!("mcp.sends").to_string()))
             })

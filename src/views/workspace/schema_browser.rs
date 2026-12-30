@@ -14,13 +14,15 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Styled
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
-    div, px, uniform_list,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    Window, div, px, relative, rems, uniform_list,
 };
 use rust_i18n::t;
 use std::sync::Arc;
 
-const ROW_HEIGHT: f32 = 28.;
+fn row_height(cx: &App) -> Pixels {
+    px((f32::from(cx.theme().font_size) * 2.0).round().max(24.))
+}
 
 /// Callback triggered by a schema browser drawer action.
 pub type SchemaCallback = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
@@ -162,21 +164,27 @@ impl SchemaBrowser {
             .map(|def| kind_label(&def.kind))
             .unwrap_or_default();
         let owned = name.to_string();
+        let wash = design::active_wash(cx);
+        let press_bg = if picked { theme.accent.blend(wash) } else { wash };
         h_flex()
             .id(("schema-type", index))
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(row_height(cx))
             .px_2()
             .gap_2()
             .items_center()
             .rounded(theme.radius)
             .when(picked, |this| this.bg(theme.accent))
             .hover(|this| this.bg(theme.accent))
-            .active({
-                let wash = design::active_wash(cx);
-                move |this| this.bg(wash)
-            })
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(name.to_string()))
+            .active(move |this| this.bg(press_bg))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_sm()
+                    .child(crate::views::ellipsis_text(name.to_string())),
+            )
             .child(
                 div()
                     .flex_none()
@@ -371,7 +379,8 @@ impl Render for SchemaBrowser {
             .gap_3()
             .child(
                 v_flex()
-                    .w(px(240.))
+                    .w(rems(16.5))
+                    .max_w(relative(0.42))
                     .flex_none()
                     .h_full()
                     .gap_2()

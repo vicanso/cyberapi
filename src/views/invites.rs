@@ -48,7 +48,13 @@ pub fn invites_section(state: &Entity<DirectoryState>, team: Option<&TeamId>, cx
             .py_0p5()
             .items_center()
             .text_sm()
-            .child(div().flex_1().min_w_0().truncate().child(what))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(what)),
+            )
             .child(div().text_xs().text_color(muted).child(lasts))
             .child(
                 Button::new(("invite-revoke", index))
@@ -77,10 +83,10 @@ pub fn invites_section(state: &Entity<DirectoryState>, team: Option<&TeamId>, cx
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
-                            .child(link),
+                            .child(crate::views::ellipsis_text(link)),
                     )
                     .child(
                         Button::new("invite-copy")

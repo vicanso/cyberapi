@@ -211,7 +211,13 @@ impl VariablesEditor {
                         button
                             .accessibility_label(label.clone())
                             .child(env_dot(color, selected, cx))
-                            .child(div().min_w_0().truncate().child(label.clone()))
+                            .child(
+                                div()
+                                    .max_w(rems(14.))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(label.clone())),
+                            )
                     })
                     .when(color.is_none(), |button| button.label(label))
                     .on_click(cx.listener(move |this, _, window, cx| {

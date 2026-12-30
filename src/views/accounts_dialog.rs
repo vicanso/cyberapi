@@ -16,10 +16,16 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
+
+const NAME_W: Rems = rems(12.85);
+const ADMIN_W: Rems = rems(7.85);
+const DEMO_W: Rems = rems(5.7);
+const DISABLED_W: Rems = rems(5.7);
+const RESET_W: Rems = rems(9.5);
 
 pub fn open_accounts_dialog(window: &mut Window, cx: &mut App) {
     let Some(directory) = AppStore::global(cx).directory(cx) else {
@@ -27,10 +33,16 @@ pub fn open_accounts_dialog(window: &mut Window, cx: &mut App) {
     };
     let state = cx.new(|_| DirectoryState::new(directory));
     let editor = cx.new(|cx| AccountsEditor::new(state, window, cx));
+    let rem = cx.theme().font_size;
+    let viewport = window.bounds().size;
+    let dialog_width = rems(61.5)
+        .to_pixels(rem)
+        .max(px(860.))
+        .min((viewport.width - px(32.)).max(px(560.)));
     window.open_dialog(cx, move |dialog, _, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("accounts.title").to_string())
-            .w(px(860.))
+            .w(dialog_width)
             .child(crate::views::dialog_body(editor.clone()))
             // Enter is a field's own, not the dialog's to close on.
             .on_ok(|_, _, _| false)
@@ -140,12 +152,12 @@ impl Render for AccountsEditor {
             .gap_2()
             .text_xs()
             .text_color(muted)
-            .child(div().w(px(180.)).child(t!("accounts.name").to_string()))
+            .child(div().w(NAME_W).child(t!("accounts.name").to_string()))
             .child(div().flex_1().child(t!("accounts.display_name").to_string()))
-            .child(div().w(px(110.)).child(t!("accounts.admin").to_string()))
-            .child(div().w(px(80.)).child(t!("accounts.demo").to_string()))
-            .child(div().w(px(80.)).child(t!("accounts.disabled").to_string()))
-            .child(div().w(gpui_kit::rems(9.5)));
+            .child(div().w(ADMIN_W).child(t!("accounts.admin").to_string()))
+            .child(div().w(DEMO_W).child(t!("accounts.demo").to_string()))
+            .child(div().w(DISABLED_W).child(t!("accounts.disabled").to_string()))
+            .child(div().w(RESET_W));
         let rows = accounts.into_iter().enumerate().map(|(index, account)| {
             let yourself = me.as_ref() == Some(&account.id);
             let (for_admin, for_demo, for_disabled, for_reset) =
@@ -156,17 +168,22 @@ impl Render for AccountsEditor {
                 .py_1()
                 .items_center()
                 .text_sm()
-                .child(div().w(px(180.)).truncate().child(account.name.clone()))
+                .child(
+                    div()
+                        .w(NAME_W)
+                        .overflow_hidden()
+                        .child(crate::views::ellipsis_text(account.name.clone())),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_color(muted)
-                        .child(account.display_name.clone()),
+                        .child(crate::views::ellipsis_text(account.display_name.clone())),
                 )
                 .child(
-                    div().w(px(110.)).child(
+                    div().w(ADMIN_W).child(
                         Checkbox::new(("account-admin", index))
                             .checked(account.admin)
                             .disabled(yourself)
@@ -178,7 +195,7 @@ impl Render for AccountsEditor {
                 )
                 .child(
                     div()
-                        .w(px(80.))
+                        .w(DEMO_W)
                         .child(
                             Checkbox::new(("account-demo", index))
                                 .checked(account.demo)
@@ -189,7 +206,7 @@ impl Render for AccountsEditor {
                         ),
                 )
                 .child(
-                    div().w(px(80.)).child(
+                    div().w(DISABLED_W).child(
                         Checkbox::new(("account-disabled", index))
                             .checked(account.disabled)
                             .disabled(yourself)
@@ -200,7 +217,7 @@ impl Render for AccountsEditor {
                     ),
                 )
                 .child(
-                    div().w(gpui_kit::rems(9.5)).child(
+                    div().w(RESET_W).child(
                         Button::new(("account-reset", index))
                             .ghost()
                             .small()

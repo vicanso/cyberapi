@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -413,9 +413,23 @@ impl RequestEditor {
                                 .small()
                                 .text_color(muted),
                         )
-                        .child(div().min_w_0().truncate().text_sm().font_medium().child(name)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_sm()
+                                .font_medium()
+                                .child(crate::views::ellipsis_text(name)),
+                        ),
                 )
-                .child(div().min_w_0().truncate().text_xs().text_color(muted).child(path))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(crate::views::ellipsis_text(path)),
+                )
                 .when(this_build::picks_page_files(), |this| {
                     this.child(
                         div()
@@ -472,7 +486,7 @@ impl RequestEditor {
                             .gap_2()
                             .items_center()
                             .child(div().text_xs().text_color(muted).child("Content-Type"))
-                            .child(div().w(px(260.)).child(Input::new(&self.binary_content_type).small())),
+                            .child(div().w(rems(18.5)).child(Input::new(&self.binary_content_type).small())),
                     )
                     .child(
                         div()

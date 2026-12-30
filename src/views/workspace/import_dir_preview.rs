@@ -232,8 +232,22 @@ pub(crate) fn render_preview(loaded: &LoadedDirImport, actions: AnyElement, cx: 
                         .gap_0p5()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().font_semibold().truncate().child(project_title))
-                        .child(div().text_xs().text_color(muted).truncate().child(summary)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_sm()
+                                .font_semibold()
+                                .child(crate::views::ellipsis_text(project_title)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(crate::views::ellipsis_text(summary)),
+                        ),
                 )
                 .child(actions),
         )

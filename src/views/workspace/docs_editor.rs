@@ -24,7 +24,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px, relative,
+    Window, div, px, relative, rems,
 };
 use rust_i18n::t;
 
@@ -949,6 +949,9 @@ impl DocsEditor {
                 .child(t!("docs.example_clipped", size = format_size(shown.len() as u64)).to_string())
         });
         let height = example_height(shown, mono_size);
+        let theme = cx.theme();
+        let (hover, radius) = (theme.accent, theme.radius);
+        let wash = crate::views::design::active_wash(cx);
 
         v_flex()
             .border_t_1()
@@ -966,25 +969,37 @@ impl DocsEditor {
                             .min_w_0()
                             .overflow_hidden()
                             .gap_3()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(radius)
                             .items_center()
+                            .hover(move |s| s.bg(hover))
+                            .active(move |s| s.bg(wash))
                             .on_click(cx.listener(move |this, _, window, cx| this.toggle_example(at, window, cx)))
                             .child(
                                 div()
-                                    .w(px(36.))
+                                    .w(rems(2.6))
                                     .flex_none()
                                     .font_semibold()
+                                    .font_features(crate::views::design::tabular_nums())
                                     .text_color(color)
                                     .child(example.status.to_string()),
                             )
-                            .child(div().flex_1().min_w_0().truncate().child(example.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(example.name.clone())),
+                            )
                             .child(
                                 div()
                                     .max_w(relative(0.55))
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(note),
+                                    .child(crate::views::ellipsis_text(note)),
                             ),
                     )
                     .child(

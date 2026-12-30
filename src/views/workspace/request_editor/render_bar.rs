@@ -290,18 +290,27 @@ impl RequestEditor {
                             .text_color(env_color)
                             .text_xs()
                             .font_medium()
-                            .child(div().max_w(env_max_w).truncate().child(name.clone()))
+                            .child(
+                                div()
+                                    .max_w(env_max_w)
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(name.clone())),
+                            )
                             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(env_color)),
                         None => h_flex()
                             .gap_1()
                             .items_center()
                             .text_xs()
                             .text_color(muted)
-                            .child(
+                            .child(if compact_bar {
                                 div()
-                                    .when(compact_bar, |el| el.max_w(env_max_w).truncate())
-                                    .child(t!("editor.base_url").to_string()),
-                            )
+                                    .max_w(env_max_w)
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(t!("editor.base_url").to_string()))
+                                    .into_any_element()
+                            } else {
+                                div().child(t!("editor.base_url").to_string()).into_any_element()
+                            })
                             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
                     })
                     .tooltip(env_tooltip)

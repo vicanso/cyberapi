@@ -49,7 +49,14 @@ impl AiActionDialog {
                     .when(!model.is_empty(), |row| {
                         row.child(Tag::color(ColorName::Gray).small().child(model))
                     })
-                    .child(div().text_xs().text_color(muted).truncate().child(target)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(crate::views::ellipsis_text(target)),
+                    ),
             )
             .child(
                 div()

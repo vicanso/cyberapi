@@ -400,10 +400,17 @@ fn render_card_title(
     }
     let name = conflict.display_name().to_string();
     let toggle_id = ElementId::from(SharedString::from(format!("merge-toggle-{index}")));
+    let (hover, radius) = (cx.theme().accent, cx.theme().radius);
+    let wash = crate::views::design::active_wash(cx);
     div()
         .id(toggle_id)
         .flex_1()
         .min_w_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded(radius)
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(wash))
         .on_click(move |_, _, cx| state.update(cx, |s, cx| s.toggle_expand(index, cx)))
         .child(
             h_flex()
@@ -412,7 +419,14 @@ fn render_card_title(
                 .min_w_0()
                 .child(Icon::new(icon).xsmall().text_color(cx.theme().muted_foreground))
                 .when(!name.is_empty(), |row| {
-                    row.child(div().text_sm().font_semibold().truncate().min_w_0().child(name))
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_sm()
+                            .font_semibold()
+                            .child(crate::views::ellipsis_text(name)),
+                    )
                 })
                 .child(badges),
         )

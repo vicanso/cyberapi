@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px,
+    Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -179,7 +179,7 @@ impl FindReplaceView {
                     .items_center()
                     .child(
                         div()
-                            .w(px(44.))
+                            .w(rems(3.15))
                             .flex_none()
                             .text_xs()
                             .font_bold()
@@ -190,23 +190,27 @@ impl FindReplaceView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_xs()
                             .font_medium()
                             .text_color(fg)
-                            .child(path_label),
+                            .child(crate::views::ellipsis_text(path_label)),
                     )
                     .child(div().flex_none().text_xs().text_color(muted).child(where_summary)),
             )
             .when(hit.uri_matches > 0, |this| {
                 this.child(
                     div()
+                        .min_w_0()
                         .pl_2()
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .font_family(mono)
                         .text_color(muted)
-                        .child(format!("{} → {}", hit.before.uri, hit.after.uri)),
+                        .child(crate::views::ellipsis_text(format!(
+                            "{} → {}",
+                            hit.before.uri, hit.after.uri
+                        ))),
                 )
             })
             .into_any_element()

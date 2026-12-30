@@ -369,7 +369,16 @@ impl Render for AppleShellPlugin {
                     .items_center()
                     .border_b_1()
                     .border_color(design::subtle_hairline(cx))
-                    .child(div().text_sm().font_semibold().truncate().child(built.title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .pr_2()
+                            .text_sm()
+                            .font_semibold()
+                            .child(crate::views::ellipsis_text(built.title)),
+                    )
                     .child(
                         Button::new("side-drawer-close")
                             .ghost()

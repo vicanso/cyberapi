@@ -7,7 +7,7 @@ use cyberapi_core::response::format_duration;
 use cyberapi_core::run_record::{ComparedStep, DurationDelta, RunRecord, StepStatus, compare_runs, step_failure_lines};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, div, rems};
 use rust_i18n::t;
 use std::time::Duration;
 
@@ -45,16 +45,31 @@ fn step_header(
         .text_sm()
         .child(
             div()
-                .w(px(44.))
+                .w(rems(3.15))
                 .flex_none()
                 .text_xs()
                 .font_semibold()
                 .text_color(method_color(method, cx))
                 .child(method_label(method)),
         )
-        .child(div().flex_1().min_w_0().truncate().font_medium().child(title))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .font_medium()
+                .child(crate::views::ellipsis_text(title)),
+        )
         .when(!path.is_empty(), |row| {
-            row.child(div().max_w(px(180.)).truncate().text_xs().text_color(muted).child(path))
+            row.child(
+                div()
+                    .max_w(rems(13.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(crate::views::ellipsis_text(path)),
+            )
         })
         .child(
             div()

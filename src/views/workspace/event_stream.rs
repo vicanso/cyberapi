@@ -17,9 +17,9 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, px, relative,
-    rems, uniform_list,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, px,
+    relative, rems, uniform_list,
 };
 use rust_i18n::t;
 use std::sync::Arc;
@@ -34,7 +34,9 @@ fn row_height(cx: &App) -> Pixels {
     px(row_height_for_font(cx.theme().font_size))
 }
 
-const ID_WIDTH: f32 = 72.;
+const TIME_W: Rems = rems(4.6);
+const TYPE_W: Rems = rems(6.85);
+const ID_W: Rems = rems(5.2);
 /// The most of an event's data a row shows: a long line is shaped whole,
 /// though only its start fits.
 const ROW_DATA: usize = 240;
@@ -222,7 +224,7 @@ impl EventStream {
             .active(move |this| this.bg(press_bg))
             .child(
                 div()
-                    .w(rems(4.6))
+                    .w(TIME_W)
                     .flex_none()
                     .text_color(theme.muted_foreground)
                     .font_features(crate::views::design::tabular_nums())
@@ -230,30 +232,30 @@ impl EventStream {
             )
             .child(
                 div()
-                    .w(rems(6.85))
+                    .w(TYPE_W)
                     .flex_none()
-                    .truncate()
+                    .overflow_hidden()
                     .text_color(theme.info)
-                    .child(event.kind().to_string()),
+                    .child(crate::views::ellipsis_text(event.kind().to_string())),
             )
             .when(ids, |this| {
                 this.child(
                     div()
-                        .w(px(ID_WIDTH))
+                        .w(ID_W)
                         .flex_none()
-                        .truncate()
+                        .overflow_hidden()
                         .text_color(theme.muted_foreground)
                         .font_family(theme.mono_font_family.clone())
-                        .child(event.id.clone().unwrap_or_default()),
+                        .child(crate::views::ellipsis_text(event.id.clone().unwrap_or_default())),
                 )
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
                     .font_family(theme.mono_font_family.clone())
-                    .child(data),
+                    .child(crate::views::ellipsis_text(data)),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.pick(index, window, cx)))
     }
@@ -378,25 +380,10 @@ impl Render for EventStream {
             .text_color(muted)
             .border_b_1()
             .border_color(border)
-            .child(
-                div()
-                    .w(px(64.))
-                    .flex_none()
-                    .child(t!("response.event_time").to_string()),
-            )
-            .child(
-                div()
-                    .w(px(96.))
-                    .flex_none()
-                    .child(t!("response.event_type").to_string()),
-            )
+            .child(div().w(TIME_W).flex_none().child(t!("response.event_time").to_string()))
+            .child(div().w(TYPE_W).flex_none().child(t!("response.event_type").to_string()))
             .when(ids, |this| {
-                this.child(
-                    div()
-                        .w(px(ID_WIDTH))
-                        .flex_none()
-                        .child(t!("response.event_id").to_string()),
-                )
+                this.child(div().w(ID_W).flex_none().child(t!("response.event_id").to_string()))
             })
             .child(div().flex_1().child(t!("response.event_data").to_string()));
         v_flex()

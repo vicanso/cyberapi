@@ -110,13 +110,20 @@ fn render_comment_header(
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .font_semibold()
-                        .child(comment.author_label().to_string()),
+                        .child(crate::views::ellipsis_text(comment.author_label().to_string())),
                 )
                 .when_some(handle, |row, handle| {
-                    row.child(div().text_xs().text_color(muted).truncate().child(handle))
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(crate::views::ellipsis_text(handle)),
+                    )
                 })
                 .child(
                     div()

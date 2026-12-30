@@ -4,6 +4,7 @@
 //! running; it stops with the project.
 
 use crate::states::{MockState, WorkspaceState};
+use crate::views::design::tabular_nums;
 use cyberapi_core::mock::Heard;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -12,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -102,7 +103,7 @@ impl MockView {
                     .text_color(theme.muted_foreground)
                     .child(t!("mock.delay").to_string()),
             )
-            .child(div().w(px(80.)).child(Input::new(&self.delay).small()));
+            .child(div().w(rems(5.7)).child(Input::new(&self.delay).small()));
 
         match address {
             Some(address) => {
@@ -113,10 +114,10 @@ impl MockView {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_sm()
                             .font_family(theme.mono_font_family.clone())
-                            .child(address.to_string()),
+                            .child(crate::views::ellipsis_text(address.to_string())),
                     )
                     .child(
                         Button::new("mock-copy")
@@ -141,7 +142,7 @@ impl MockView {
                 .gap_2()
                 .items_center()
                 .child(div().text_sm().child(t!("mock.port").to_string()))
-                .child(div().w(px(84.)).child(Input::new(&self.port).small()))
+                .child(div().w(rems(6.0)).child(Input::new(&self.port).small()))
                 .child(delay_field)
                 .child(div().flex_1())
                 .child(
@@ -181,10 +182,10 @@ fn render_server_url_card(url: String, cx: &App) -> AnyElement {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_sm()
                         .font_family(mono)
-                        .child(url),
+                        .child(crate::views::ellipsis_text(url)),
                 )
                 .child(
                     Button::new("mock-copy-server")
@@ -232,9 +233,22 @@ fn render_heard_row(index: usize, heard: &Heard, cx: &App) -> AnyElement {
         .border_color(border)
         .text_xs()
         .items_center()
-        .child(div().w(px(54.)).flex_none().text_color(muted).child(when))
-        .child(div().w(px(48.)).flex_none().child(heard.method.clone()))
-        .child(div().flex_1().min_w_0().truncate().child(heard.path.clone()))
+        .child(
+            div()
+                .w(rems(4.5))
+                .flex_none()
+                .text_color(muted)
+                .font_features(tabular_nums())
+                .child(when),
+        )
+        .child(div().w(rems(3.8)).flex_none().child(heard.method.clone()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(heard.path.clone())),
+        )
         .when(is_schema, |this| {
             this.child(
                 div()
@@ -252,18 +266,19 @@ fn render_heard_row(index: usize, heard: &Heard, cx: &App) -> AnyElement {
         })
         .child(
             div()
-                .w(px(34.))
+                .w(rems(2.6))
                 .flex_none()
                 .text_color(status_color)
+                .font_features(tabular_nums())
                 .child(heard.status.to_string()),
         )
         .child(
             div()
-                .w(px(110.))
+                .w(rems(8.5))
                 .flex_none()
-                .truncate()
+                .overflow_hidden()
                 .text_color(muted)
-                .child(heard.api.clone().unwrap_or_default()),
+                .child(crate::views::ellipsis_text(heard.api.clone().unwrap_or_default())),
         )
         .into_any_element()
 }

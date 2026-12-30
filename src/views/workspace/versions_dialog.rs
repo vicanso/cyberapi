@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_fle
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -317,8 +317,20 @@ impl Render for VersionsView {
                                 .py_1p5()
                                 .items_center()
                                 .text_sm()
-                                .child(div().w(px(130.)).flex_none().child(when))
-                                .child(div().flex_1().min_w_0().truncate().child(version.by.clone()))
+                                .child(
+                                    div()
+                                        .w(rems(9.5))
+                                        .flex_none()
+                                        .font_features(crate::views::design::tabular_nums())
+                                        .child(when),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(crate::views::ellipsis_text(version.by.clone())),
+                                )
                                 .when(is_unpushed, |row| {
                                     row.child(
                                         crate::views::unsynced_tag().child(t!("versions.mirror_unpushed").to_string()),
