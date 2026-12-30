@@ -16,6 +16,7 @@ mod comments_panel_tests;
 mod compare_dialog;
 mod console_panel;
 mod docs_editor;
+mod docs_fields;
 mod event_stream;
 mod find_replace_dialog;
 mod import_dialog;

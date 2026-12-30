@@ -300,11 +300,12 @@ impl RequestEditor {
         };
         let toolbar = h_flex()
             .min_h(px(34.))
-            .gap_2()
+            .flex_wrap()
+            .gap_x_2()
+            .gap_y_1()
             .px_3()
             .py_1()
             .items_center()
-            .overflow_hidden()
             .border_b_1()
             .border_color(crate::views::design::subtle_hairline(cx))
             .child(
@@ -317,11 +318,9 @@ impl RequestEditor {
                             .gap_1()
                             .items_center()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .child(chosen.unwrap_or_else(|| t!("editor.grpc_choose_method").to_string())),
-                            )
+                            .child(div().min_w_0().overflow_hidden().child(crate::views::ellipsis_text(
+                                chosen.unwrap_or_else(|| t!("editor.grpc_choose_method").to_string()),
+                            )))
                             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
                     )
                     .dropdown_menu_with_anchor(Anchor::TopLeft, method_menu),
@@ -397,24 +396,24 @@ impl RequestEditor {
                     )
                 })
                 .when(!open, |this| {
-                    this.child(div().min_w_0().truncate().text_xs().text_color(muted).child(
-                        if this_build::streams_bodies() {
+                    this.child(div().min_w_0().overflow_hidden().text_xs().text_color(muted).child(
+                        crate::views::ellipsis_text(if this_build::streams_bodies() {
                             t!("editor.grpc_message_hint").to_string()
                         } else {
                             t!("editor.grpc_stream_desktop_only").to_string()
-                        },
+                        }),
                     ))
                 })
             })
             .child(
-                div()
+                h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .text_right()
+                    .min_w(rems(6.5))
+                    .justify_end()
+                    .overflow_hidden()
                     .text_xs()
                     .text_color(muted)
-                    .truncate()
-                    .child(source),
+                    .child(crate::views::ellipsis_text(source)),
             );
         v_flex()
             .flex_1()
@@ -525,8 +524,8 @@ impl RequestEditor {
             .child(div().flex_1().min_h_0().relative().child(editor(&self.graphql.query)))
             .child(
                 h_flex()
-                    .min_h(px(32.))
-                    .h(rems(2.15))
+                    .min_h(px(34.))
+                    .h(rems(2.35))
                     .px_3()
                     .gap_2()
                     .items_center()
@@ -537,10 +536,10 @@ impl RequestEditor {
                         div()
                             .flex_1()
                             .min_w(rems(4.5))
-                            .truncate()
+                            .overflow_hidden()
                             .text_xs()
                             .text_color(muted)
-                            .child(t!("editor.graphql_variables").to_string()),
+                            .child(crate::views::ellipsis_text(t!("editor.graphql_variables").to_string())),
                     )
                     .child(
                         h_flex()

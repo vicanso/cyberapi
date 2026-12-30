@@ -17,7 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, StyledExt a
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div, rems,
 };
 use rust_i18n::t;
 use std::path::Path;
@@ -163,7 +163,7 @@ fn open_client_dialog(index: Option<usize>, window: &mut Window, cx: &mut App) {
         };
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(480.))
+            .w(rems(34.5).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(div().child(form.clone())))
             .footer(
                 DialogFooter::new()
@@ -300,12 +300,10 @@ impl ClientForm {
 
     fn file_row(&self, label: String, path: &str, key: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let shown = if path.is_empty() {
-            div()
-                .text_color(muted)
-                .child(t!("settings.certificate_none").to_string())
+        let (shown, empty) = if path.is_empty() {
+            (t!("settings.certificate_none").to_string(), true)
         } else {
-            div().child(file_name(path))
+            (file_name(path), false)
         };
         v_flex()
             .gap_1p5()
@@ -313,14 +311,15 @@ impl ClientForm {
             .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_sm()
                             .overflow_hidden()
-                            .text_ellipsis()
-                            .child(shown),
+                            .when(empty, |this| this.text_color(muted))
+                            .child(crate::views::ellipsis_text(shown)),
                     )
                     .child(
                         Button::new(if key {
@@ -372,7 +371,7 @@ impl Render for ClientForm {
             .when(format == CertificateFormat::Pkcs12, |this| {
                 this.child(field(
                     t!("settings.certificate_password").to_string(),
-                    Input::new(&self.password).into_any_element(),
+                    Input::new(&self.password).mask_toggle().into_any_element(),
                 ))
             })
             .when(self.missing && !self.client(cx).is_complete(), |this| {

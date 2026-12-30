@@ -5,7 +5,7 @@ use cyberapi_core::diff::{Change, Compared, Row};
 use cyberapi_core::merge::{ConflictChoice, ConflictKind, ItemConflictReason};
 use gpui_kit::component::{ActiveTheme as _, ColorName, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, Hsla, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{AnyElement, App, Hsla, IntoElement as _, ParentElement as _, Styled as _, div, rems};
 use rust_i18n::t;
 
 pub(super) const SHOWN_ROWS: usize = 120;
@@ -154,14 +154,20 @@ fn render_diff_cell(cell: &DiffCell, right_border: bool, hairline: Hsla, cx: &Ap
         .when_some(bg, |row, color| row.bg(color))
         .child(
             div()
-                .w(px(28.))
+                .w(rems(2.1))
                 .flex_none()
                 .font_features(tabular_nums())
                 .text_color(theme.muted_foreground)
                 .child(line_label),
         )
-        .child(div().w(px(12.)).flex_none().text_color(num_color).child(prefix))
-        .child(div().flex_1().min_w_0().truncate().child(cell.text.clone()))
+        .child(div().w(rems(0.9)).flex_none().text_color(num_color).child(prefix))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(cell.text.clone())),
+        )
         .into_any_element()
 }
 

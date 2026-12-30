@@ -15,7 +15,7 @@ use gpui_kit::component::select::Select;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, Window, div, rems,
+    Styled as _, Window, div, relative, rems,
 };
 use rust_i18n::t;
 
@@ -339,7 +339,14 @@ pub(super) fn row(label: String, control: impl IntoElement) -> AnyElement {
         .w_full()
         .gap_3()
         .items_center()
-        .child(div().w(rems(7.)).flex_none().text_sm().child(label))
+        .child(
+            div()
+                .w(rems(9.))
+                .max_w(relative(0.32))
+                .flex_none()
+                .text_sm()
+                .child(label),
+        )
         .child(div().flex_1().min_w_0().child(control))
         .into_any_element()
 }
@@ -350,7 +357,15 @@ pub(super) fn top_row(label: String, control: impl IntoElement) -> AnyElement {
         .w_full()
         .gap_3()
         .items_start()
-        .child(div().w(rems(7.)).pt_1().flex_none().text_sm().child(label))
+        .child(
+            div()
+                .w(rems(9.))
+                .max_w(relative(0.32))
+                .pt_1()
+                .flex_none()
+                .text_sm()
+                .child(label),
+        )
         .child(div().flex_1().min_w_0().child(control))
         .into_any_element()
 }

@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, Window, div, px,
+    Styled as _, Task, Window, div, rems,
 };
 use rust_i18n::t;
 use web_time::{Duration, Instant};
@@ -46,7 +46,7 @@ pub(super) fn open_device_dialog(
     window.open_dialog(cx, move |dialog, _, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("editor.auth_device_dialog_title").to_string())
-            .w(px(460.))
+            .w(rems(33.).to_pixels(rem))
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))
             .footer(DialogFooter::new().child(
                 DialogClose::new().trigger(|button| button.label(t!("editor.auth_authorize_cancel").to_string())),
@@ -262,9 +262,9 @@ impl Render for DeviceAuthorizeView {
                                     .test_support()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_xs()
-                                    .child(self.verification_uri.clone()),
+                                    .child(crate::views::ellipsis_text(self.verification_uri.clone())),
                             )
                             .child(
                                 Button::new("device-open-url")

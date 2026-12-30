@@ -608,7 +608,7 @@ impl Render for RequestEditor {
                                                     .id("request-path-params-hint")
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .truncate()
+                                                    .overflow_hidden()
                                                     .text_xs()
                                                     .text_color(muted)
                                                     .tooltip(move |window, cx| {
@@ -617,7 +617,7 @@ impl Render for RequestEditor {
                                                         )
                                                         .build(window, cx)
                                                     })
-                                                    .child(path_hint),
+                                                    .child(crate::views::ellipsis_text(path_hint)),
                                             ),
                                     )
                                     .child(self.path_params.clone()),

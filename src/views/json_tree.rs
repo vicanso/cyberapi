@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled, Subscription, Task, WeakEntity, Window, div, px,
+    Styled, Subscription, Task, WeakEntity, Window, div, rems,
 };
 use rust_i18n::t;
 use serde_json::Value;
@@ -29,12 +29,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Horizontal step per nesting level.
-const INDENT: f32 = 16.;
-/// Left inset of every row, chevron included.
-const ROW_INSET: f32 = 8.;
-/// Width a scalar row leaves blank where a container has its chevron.
-const CHEVRON_WIDTH: f32 = 16.;
+/// Horizontal step per nesting level (rem-scaled so indentation tracks font size).
+const INDENT_REMS: f32 = 1.15;
+/// Left inset of every row in rem, chevron included.
+const ROW_INSET_REMS: f32 = 0.5;
+/// Width of the leading chevron slot in rem so containers and scalars align.
+const CHEVRON_REMS: f32 = 1.1;
 /// PERF-3b: JSON bodies larger than this are parsed and turned into a
 /// `JsonTreeNode` on a background thread so multi-megabyte responses never
 /// stall the main thread when switching to the Tree view.
@@ -546,12 +546,18 @@ fn render_row(ix: usize, entry: &TreeEntry, rows: &HashMap<SharedString, Row>, c
             .min_w_0()
             .gap_1()
             .items_center()
-            .pl(px(INDENT * entry.depth() as f32 + ROW_INSET))
+            .pl(rems(INDENT_REMS * entry.depth() as f32 + ROW_INSET_REMS))
             .font_family(theme.mono_font_family.clone())
             .text_xs()
             .child(match chevron {
-                Some(icon) => Icon::new(icon).xsmall().text_color(muted).into_any_element(),
-                None => div().w(px(CHEVRON_WIDTH)).flex_shrink_0().into_any_element(),
+                Some(icon) => div()
+                    .w(rems(CHEVRON_REMS))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(Icon::new(icon).xsmall().text_color(muted))
+                    .into_any_element(),
+                None => div().w(rems(CHEVRON_REMS)).flex_shrink_0().into_any_element(),
             })
             .child(div().text_color(theme.foreground).whitespace_nowrap().child(name))
             .when(scalar, |this| this.child(div().text_color(muted).child(":")))
@@ -560,9 +566,9 @@ fn render_row(ix: usize, entry: &TreeEntry, rows: &HashMap<SharedString, Row>, c
                     div()
                         .min_w_0()
                         .flex_1()
-                        .truncate()
+                        .overflow_hidden()
                         .text_color(detail_color)
-                        .child(detail),
+                        .child(crate::views::ellipsis_text(detail)),
                 )
             }),
     )

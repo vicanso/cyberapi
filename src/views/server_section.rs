@@ -115,7 +115,7 @@ impl ServerSection {
             setting_row(
                 t!("server.password").to_string(),
                 None,
-                Input::new(&self.password).small(),
+                Input::new(&self.password).small().mask_toggle(),
                 cx,
             ),
             buttons

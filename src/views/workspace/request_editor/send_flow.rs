@@ -268,11 +268,11 @@ impl RequestEditor {
                     .id("unresolved-variables-list")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
                     .text_xs()
                     .text_color(muted)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(message),
+                    .child(crate::views::ellipsis_text(message)),
             )
             .child(
                 Button::new("open-unresolved-variables")
@@ -296,12 +296,13 @@ impl RequestEditor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted, warning) = (theme.border, theme.muted_foreground, theme.warning);
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let hairline = crate::views::design::subtle_hairline(cx);
         let workspace = self.workspace.read(cx);
         v_flex()
             .flex_none()
             .border_b_1()
-            .border_color(border)
+            .border_color(hairline)
             .bg(warning.opacity(0.06))
             .children(missing.iter().take(3).enumerate().map(|(index, item)| {
                 let producer_id = item.producer_id.clone();
@@ -321,16 +322,18 @@ impl RequestEditor {
                     .px_3()
                     .gap_2()
                     .items_center()
-                    .when(index > 0, |row| row.border_t_1().border_color(border.opacity(0.6)))
+                    .when(index > 0, |row| row.border_t_1().border_color(hairline))
                     .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warning))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_xs()
                             .text_color(muted)
-                            .child(t!("editor.missing_extraction", vars = vars_text, api = producer_name).to_string()),
+                            .child(crate::views::ellipsis_text(
+                                t!("editor.missing_extraction", vars = vars_text, api = producer_name).to_string(),
+                            )),
                     )
                     .child(
                         Button::new(("send-producer", index))

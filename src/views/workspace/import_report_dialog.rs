@@ -259,10 +259,10 @@ impl ImportReportView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_xs()
                             .font_semibold()
-                            .child(label),
+                            .child(crate::views::ellipsis_text(label)),
                     )
                     .child(
                         div()

@@ -428,10 +428,10 @@ impl RunRecordsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
                     .text_sm()
                     .font_medium()
-                    .child(title_text),
+                    .child(crate::views::ellipsis_text(title_text)),
             )
             .child(compare_btn)
             .when(!comparing && has_record, |bar| {

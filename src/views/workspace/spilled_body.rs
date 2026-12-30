@@ -7,7 +7,7 @@ use cyberapi_core::response::{HttpResponse, RESPONSE_LIMIT, format_size};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, Context, Entity, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{AnyElement, Context, Entity, IntoElement, ParentElement as _, Styled as _, div, rems};
 use rust_i18n::t;
 
 /// Renders a card describing a response body streamed directly to disk with
@@ -44,7 +44,7 @@ pub(super) fn render_spilled_body(
         .p_6()
         .child(
             v_flex()
-                .max_w(px(460.))
+                .max_w(rems(33.))
                 .w_full()
                 .gap_3()
                 .p_5()
@@ -61,20 +61,21 @@ pub(super) fn render_spilled_body(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
                                 .text_sm()
                                 .font_semibold()
-                                .child(t!("response.spilled_title").to_string()),
+                                .child(crate::views::ellipsis_text(t!("response.spilled_title").to_string())),
                         ),
                 )
                 .child(div().text_sm().text_color(muted).child(desc))
                 .child(
                     div()
+                        .min_w_0()
+                        .overflow_hidden()
                         .text_xs()
                         .text_color(muted)
-                        .truncate()
                         .font_features(design::tabular_nums())
-                        .child(format!("{file_name} ({disk_name})")),
+                        .child(crate::views::ellipsis_text(format!("{file_name} ({disk_name})"))),
                 )
                 .child(
                     h_flex()
@@ -129,7 +130,7 @@ mod tests {
     use cyberapi_store::{MemoryStore, NewCollection};
     use gpui_kit::component::{Root, Theme, ThemeMode};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, size};
+    use gpui_kit::{AppContext as _, TestAppContext, px, size};
     use std::path::PathBuf;
     use std::sync::Arc;
 

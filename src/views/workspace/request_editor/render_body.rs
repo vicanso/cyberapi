@@ -120,10 +120,10 @@ impl RequestEditor {
                 this.child(
                     div()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .text_color(muted)
-                        .child(t!("editor.ws_message_hint").to_string()),
+                        .child(crate::views::ellipsis_text(t!("editor.ws_message_hint").to_string())),
                 )
             });
         v_flex()
@@ -259,7 +259,12 @@ impl RequestEditor {
                             .text_xs()
                             .text_color(warning)
                             .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warning))
-                            .child(div().min_w_0().truncate().child(message)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(message)),
+                            ),
                     )
                 },
             );
@@ -391,10 +396,12 @@ impl RequestEditor {
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_sm()
                         .text_color(foreground)
-                        .child(t!("editor.page_file", name = name).to_string()),
+                        .child(crate::views::ellipsis_text(
+                            t!("editor.page_file", name = name).to_string(),
+                        )),
                 )
                 .into_any_element()
         } else {
@@ -513,7 +520,8 @@ impl RequestEditor {
         let theme = cx.theme();
         h_flex()
             .flex_none()
-            .h(px(28.))
+            .min_h(px(28.))
+            .py_0p5()
             .px_3()
             .gap_2()
             .items_center()
@@ -524,8 +532,8 @@ impl RequestEditor {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
-                    .child(t!("workspace.scratch_hint").to_string()),
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(t!("workspace.scratch_hint").to_string())),
             )
             .when(editable, |row| {
                 row.child(

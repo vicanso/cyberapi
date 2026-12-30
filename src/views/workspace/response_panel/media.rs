@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ImageFormat, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px, rems,
 };
 use rust_i18n::t;
 
@@ -53,8 +53,7 @@ impl super::ResponsePanel {
                 .child(fill(self.render_editor()))
                 .into_any_element();
         }
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
         let kind = response.image_type().unwrap_or(ImageType::Other);
         let size = response.image_size();
         let about = match size {
@@ -115,16 +114,23 @@ impl super::ResponsePanel {
             .size_full()
             .child(
                 h_flex()
-                    .h(px(32.))
+                    .min_h(px(34.))
+                    .h(rems(2.4))
                     .px_3()
                     .gap_2()
                     .items_center()
                     .flex_none()
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(crate::views::design::subtle_hairline(cx))
                     .text_xs()
                     .text_color(muted)
-                    .child(div().flex_1().min_w_0().truncate().child(about))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::views::ellipsis_text(about)),
+                    )
                     // Its own size is what a scale is of: without it, fitted only.
                     .children(size.map(|_| self.render_zoom(cx))),
             )

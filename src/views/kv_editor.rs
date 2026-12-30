@@ -825,7 +825,7 @@ impl KvEditor {
                             .overflow_hidden()
                             .when(layout.tight, |el| el.px_1())
                             .when(!layout.tight, |el| el.px_2())
-                            .child(div().min_w_0().truncate().child(key_label)),
+                            .child(div().min_w_0().overflow_hidden().child(super::ellipsis_text(key_label))),
                     )
                     .child(
                         cell()
@@ -837,7 +837,12 @@ impl KvEditor {
                             .when(layout.desc_ratio.is_some(), |cell| {
                                 cell.when(layout.tight, |c| c.pr_1()).when(!layout.tight, |c| c.pr_2())
                             })
-                            .child(div().min_w_0().truncate().child(value_label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(super::ellipsis_text(value_label)),
+                            )
                             .when(layout.desc_ratio.is_none(), |cell| {
                                 cell.pr_0p5().justify_between().gap_0p5().child(
                                     Button::new("kv-toggle-desc")
@@ -862,7 +867,12 @@ impl KvEditor {
                                 .pr_0p5()
                                 .justify_between()
                                 .gap_0p5()
-                                .child(div().min_w_0().truncate().child(description_label))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(super::ellipsis_text(description_label)),
+                                )
                                 .child(
                                     Button::new("kv-toggle-desc")
                                         .ghost()

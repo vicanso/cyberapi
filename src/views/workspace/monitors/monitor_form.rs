@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Styl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div, px, relative, rems,
 };
 use rust_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
@@ -509,11 +509,14 @@ fn render_credentials_section(
                     .items_center()
                     .child(
                         div()
-                            .w(px(150.))
-                            .truncate()
+                            .w(rems(10.5))
+                            .max_w(relative(0.35))
+                            .min_w_0()
+                            .flex_none()
+                            .overflow_hidden()
                             .text_xs()
                             .font_medium()
-                            .child(var.name.clone()),
+                            .child(crate::views::ellipsis_text(var.name.clone())),
                     )
                     .child(
                         div().flex_1().child(

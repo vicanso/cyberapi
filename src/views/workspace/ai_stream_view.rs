@@ -65,8 +65,7 @@ pub(super) fn render_toolbar(
     on_mode: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
+    let muted = cx.theme().muted_foreground;
     let mode_switch = [t!("response.ai_view"), t!("response.events")]
         .into_iter()
         .enumerate()
@@ -86,12 +85,13 @@ pub(super) fn render_toolbar(
     let metrics_text = metrics.join(" · ");
 
     h_flex()
-        .h(px(34.))
+        .min_h(px(34.))
+        .h(rems(2.4))
         .px_3()
         .gap_2()
         .items_center()
         .border_b_1()
-        .border_color(border)
+        .border_color(crate::views::design::subtle_hairline(cx))
         .child(div().flex_none().child(mode_switch))
         .child(
             h_flex()
@@ -104,11 +104,11 @@ pub(super) fn render_toolbar(
                     this.child(
                         div()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_xs()
                             .text_color(muted)
                             .font_features(crate::views::design::tabular_nums())
-                            .child(metrics_text),
+                            .child(crate::views::ellipsis_text(metrics_text)),
                     )
                 }),
         )
@@ -182,7 +182,14 @@ fn render_reasoning(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (border, muted, bg) = (theme.border, theme.muted_foreground, theme.muted.opacity(0.45));
+    let (border, muted, hover, radius, bg) = (
+        theme.border,
+        theme.muted_foreground,
+        theme.accent,
+        theme.radius,
+        theme.muted.opacity(0.45),
+    );
+    let wash = crate::views::design::active_wash(cx);
     let full = reasoning.to_string();
     let (shown, clipped) = clip_preview(reasoning);
     let chevron = if open {
@@ -198,8 +205,8 @@ fn render_reasoning(
         .bg(bg)
         .child(
             h_flex()
-                .px_2p5()
-                .py_1p5()
+                .px_1p5()
+                .py_1()
                 .gap_2()
                 .items_center()
                 .child(
@@ -210,11 +217,17 @@ fn render_reasoning(
                         .min_w_0()
                         .overflow_hidden()
                         .gap_1p5()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(radius)
                         .items_center()
+                        .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(wash))
                         .on_click(on_toggle)
                         .child(Icon::new(chevron).xsmall().text_color(muted))
                         .child(
                             div()
+                                .flex_none()
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(muted)
@@ -222,11 +235,12 @@ fn render_reasoning(
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .text_xs()
                                 .text_color(muted)
-                                .truncate()
                                 .font_features(crate::views::design::tabular_nums())
-                                .child(format_size(reasoning.len() as u64)),
+                                .child(crate::views::ellipsis_text(format_size(reasoning.len() as u64))),
                         ),
                 )
                 .child(
@@ -290,20 +304,24 @@ fn render_tool_calls(calls: &[AiToolCall], cx: &App) -> AnyElement {
                                 .items_center()
                                 .child(
                                     div()
+                                        .flex_initial()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .text_xs()
                                         .font_family(mono.clone())
                                         .font_semibold()
-                                        .truncate()
-                                        .child(tc.name.clone()),
+                                        .child(crate::views::ellipsis_text(tc.name.clone())),
                                 )
                                 .when(!tc.id.is_empty(), |this| {
                                     this.child(
                                         div()
+                                            .flex_initial()
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .text_xs()
                                             .font_family(mono.clone())
                                             .text_color(muted)
-                                            .truncate()
-                                            .child(tc.id.clone()),
+                                            .child(crate::views::ellipsis_text(tc.id.clone())),
                                     )
                                 }),
                         )

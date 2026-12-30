@@ -385,9 +385,10 @@ impl TeamsEditor {
             Some(input) => div().flex_1().child(Input::new(input).small()).into_any_element(),
             None => div()
                 .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .font_semibold()
-                .truncate()
-                .child(team.name.clone())
+                .child(crate::views::ellipsis_text(team.name.clone()))
                 .into_any_element(),
         };
         let (leave_name, delete_name) = (team.name.clone(), team.name.clone());

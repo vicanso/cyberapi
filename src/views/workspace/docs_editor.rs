@@ -3,20 +3,20 @@
 //! Schema assertion, both editable right here), and the answers kept as
 //! examples of what it returns.
 
+use super::docs_fields;
 use crate::states::{ApiEvent, ApiState};
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::assertions::Subject;
-use cyberapi_core::model::{ContentType, Example, HttpRequest, KvParam};
+use cyberapi_core::model::{ContentType, Example, HttpRequest};
 use cyberapi_core::response::{StatusLevel, format_size, status_level};
-use cyberapi_core::schema_docs::{self, SchemaField};
-use cyberapi_core::send::{self, form_fields};
+use cyberapi_core::schema_docs;
+use cyberapi_core::send;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -33,17 +33,6 @@ const SHOWN: usize = 64 * 1024;
 
 /// A starter JSON Schema when there is no JSON body or response to infer from.
 const SCHEMA_EXAMPLE: &str = "{\n    \"type\": \"object\",\n    \"required\": [\"id\"],\n    \"properties\": {\n        \"id\": {\n            \"type\": \"integer\",\n            \"description\": \"\"\n        }\n    }\n}\n";
-
-/// A page-picked file shows its name. The stored marker stays on the request.
-fn shown_file(kv: &KvParam) -> KvParam {
-    match send::page_file(&kv.value) {
-        Some((_, name)) => KvParam {
-            value: name.to_string(),
-            ..kv.clone()
-        },
-        None => kv.clone(),
-    }
-}
 
 fn example_shown(body: &str) -> &str {
     &body[..body.floor_char_boundary(SHOWN)]
@@ -336,7 +325,7 @@ impl DocsEditor {
 
             crate::views::design::standard_dialog(dialog, cx)
                 .title(title.clone())
-                .w(px(640.))
+                .w(rems(45.7).to_pixels(cx.theme().font_size))
                 .child(crate::views::dialog_body(
                     v_flex()
                         .gap_2()
@@ -435,187 +424,6 @@ impl DocsEditor {
         });
     }
 
-    fn render_flat_param(
-        index: usize,
-        place: &'static str,
-        param: &KvParam,
-        fallback_desc: Option<&str>,
-        from_source_row: bool,
-        cx: &App,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, fg, muted, warning, mono) = (
-            theme.border,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.warning,
-            theme.mono_font_family.clone(),
-        );
-        let own = param.description.trim();
-        let (desc, from_source) = if !own.is_empty() {
-            (own.to_string(), from_source_row)
-        } else if let Some(matched) = fallback_desc.map(str::trim).filter(|text| !text.is_empty()) {
-            (matched.to_string(), true)
-        } else if place == "file" {
-            (param.value.clone(), from_source_row)
-        } else {
-            (String::new(), from_source_row)
-        };
-        h_flex()
-            .id(("docs-param", index))
-            .gap_3()
-            .items_center()
-            .py_1()
-            .border_t_1()
-            .border_color(border)
-            .when(!param.enabled, |this| this.opacity(0.5))
-            .child(
-                div()
-                    .w(px(190.))
-                    .flex_none()
-                    .truncate()
-                    .text_xs()
-                    .font_family(mono.clone())
-                    .text_color(fg)
-                    .child(param.key.trim().to_string()),
-            )
-            .child(
-                div()
-                    .w(px(72.))
-                    .flex_none()
-                    .truncate()
-                    .text_xs()
-                    .font_family(mono.clone())
-                    .text_color(muted)
-                    .child(place),
-            )
-            .when(matches!(place, "path" | "query" | "header"), |row| {
-                let fact = |slot: u8, text: String, hint: String, color: gpui_kit::Hsla| {
-                    div()
-                        .id(("docs-fact", index * 4 + usize::from(slot)))
-                        .w(px(0.))
-                        .flex_1()
-                        .max_w(px(160.))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .truncate()
-                        .text_xs()
-                        .font_family(mono.clone())
-                        .text_color(color)
-                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                        .child(text)
-                };
-                let mut row = row;
-                if !param.schema_type.is_empty() {
-                    row = row.child(fact(0, param.schema_type.clone(), t!("docs.type").to_string(), muted));
-                }
-                if let Some(required) = param.required {
-                    let (text, color) = if required {
-                        (t!("docs.required").to_string(), warning)
-                    } else {
-                        (t!("docs.optional").to_string(), muted)
-                    };
-                    row = row.child(fact(1, text, t!("docs.required").to_string(), color));
-                }
-                if !param.format.is_empty() {
-                    row = row.child(fact(2, param.format.clone(), t!("docs.format").to_string(), muted));
-                }
-                if !param.schema_enum.is_empty() {
-                    row = row.child(fact(3, param.enum_text(), t!("docs.enum").to_string(), muted));
-                }
-                row
-            })
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(if desc.is_empty() { muted } else { fg })
-                            .child(desc),
-                    )
-                    .when(from_source, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(format!("({})", t!("docs.from_source"))),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_schema_field(id_prefix: &'static str, index: usize, field: &SchemaField, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let (border, fg, muted, warning, mono) = (
-            theme.border,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.warning,
-            theme.mono_font_family.clone(),
-        );
-        let indent = px((field.depth.min(8) as f32) * 14.0);
-        h_flex()
-            .id((id_prefix, index))
-            .gap_3()
-            .items_center()
-            .py_1()
-            .border_t_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .w(px(190.))
-                    .flex_none()
-                    .gap_1p5()
-                    .items_center()
-                    .pl(indent)
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(fg)
-                            .child(field.name.clone()),
-                    )
-                    .when(field.required, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(warning)
-                                .child(t!("docs.required").to_string()),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(110.))
-                    .flex_none()
-                    .truncate()
-                    .text_xs()
-                    .font_family(mono)
-                    .text_color(muted)
-                    .child(field.kind.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(if field.description.is_empty() { muted } else { fg })
-                    .child(field.description.clone()),
-            )
-            .into_any_element()
-    }
-
     fn matched_source(&self, cx: &App) -> Option<HttpRequest> {
         let api = self.api.read(cx);
         let workspace = api.workspace().upgrade()?;
@@ -626,156 +434,14 @@ impl DocsEditor {
     }
 
     fn render_inputs(&self, matched: Option<&HttpRequest>, editable: bool, cx: &mut Context<Self>) -> AnyElement {
-        fn find_source_param<'a>(list: &'a [KvParam], key: &str, ignore_case: bool) -> Option<&'a KvParam> {
-            list.iter().find(|kv| {
-                if ignore_case {
-                    kv.key.trim().eq_ignore_ascii_case(key.trim())
-                } else {
-                    kv.key.trim() == key.trim()
-                }
-            })
-        }
-
-        fn with_source_facts<'a>(own: &KvParam, source: Option<&'a KvParam>) -> (KvParam, Option<&'a str>) {
-            let mut kv = own.clone();
-            if let Some(src) = source {
-                if kv.schema_type.is_empty() {
-                    kv.schema_type = src.schema_type.clone();
-                }
-                if kv.required.is_none() {
-                    kv.required = src.required;
-                }
-                if kv.format.is_empty() {
-                    kv.format = src.format.clone();
-                }
-                if kv.schema_enum.is_empty() {
-                    kv.schema_enum = src.schema_enum.clone();
-                }
-            }
-            let fallback = source
-                .map(|src| src.description.as_str())
-                .filter(|desc| !desc.trim().is_empty());
-            (kv, fallback)
-        }
-
         let theme = cx.theme();
         let (border, muted, warning) = (theme.border, theme.muted_foreground, theme.warning);
         let request = self.api.read(cx).request().clone();
-
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut flat_idx = 0usize;
-        let path_names = cyberapi_core::model::path_param_names(&request.uri);
-        for name in &path_names {
-            let kv = request
-                .variables
-                .iter()
-                .find(|kv| kv.key.trim() == name)
-                .cloned()
-                .unwrap_or_else(|| KvParam {
-                    key: name.clone(),
-                    enabled: true,
-                    ..Default::default()
-                });
-            let source = matched.and_then(|m| find_source_param(&m.variables, name, false));
-            let (kv, fallback) = with_source_facts(&kv, source);
-            rows.push(Self::render_flat_param(flat_idx, "path", &kv, fallback, false, cx));
-            flat_idx += 1;
-        }
-        for kv in request.query.iter().filter(|kv| !kv.key.trim().is_empty()) {
-            let source = matched.and_then(|m| find_source_param(&m.query, &kv.key, false));
-            let (kv, fallback) = with_source_facts(kv, source);
-            rows.push(Self::render_flat_param(flat_idx, "query", &kv, fallback, false, cx));
-            flat_idx += 1;
-        }
-        if let Some(m) = matched {
-            for kv in m
-                .query
-                .iter()
-                .filter(|kv| !kv.key.trim().is_empty() && (!kv.description.trim().is_empty() || kv.schema_recorded()))
-            {
-                if !request.query.iter().any(|own| own.key.trim() == kv.key.trim()) {
-                    rows.push(Self::render_flat_param(flat_idx, "query", kv, None, true, cx));
-                    flat_idx += 1;
-                }
-            }
-        }
-        for kv in request.headers.iter().filter(|kv| !kv.key.trim().is_empty()) {
-            let source = matched.and_then(|m| find_source_param(&m.headers, &kv.key, true));
-            let (kv, fallback) = with_source_facts(kv, source);
-            rows.push(Self::render_flat_param(flat_idx, "header", &kv, fallback, false, cx));
-            flat_idx += 1;
-        }
-        if let Some(m) = matched {
-            for kv in m
-                .headers
-                .iter()
-                .filter(|kv| !kv.key.trim().is_empty() && (!kv.description.trim().is_empty() || kv.schema_recorded()))
-            {
-                if !request
-                    .headers
-                    .iter()
-                    .any(|own| own.key.trim().eq_ignore_ascii_case(kv.key.trim()))
-                {
-                    rows.push(Self::render_flat_param(flat_idx, "header", kv, None, true, cx));
-                    flat_idx += 1;
-                }
-            }
-        }
-        let matched_form = matched
-            .filter(|m| m.content_type.is_key_value())
-            .map(|m| form_fields(&m.body))
-            .unwrap_or_default();
-        if request.content_type.is_key_value() {
-            let multipart = request.content_type == ContentType::Multipart;
-            let own_form = form_fields(&request.body);
-            for kv in own_form.iter().filter(|kv| !kv.key.trim().is_empty()) {
-                let place = if multipart && send::is_file_value(&kv.value) {
-                    "file"
-                } else {
-                    "form"
-                };
-                let fallback = find_source_param(&matched_form, &kv.key, false)
-                    .map(|src| src.description.as_str())
-                    .filter(|desc| !desc.trim().is_empty());
-                let shown = shown_file(kv);
-                rows.push(Self::render_flat_param(flat_idx, place, &shown, fallback, false, cx));
-                flat_idx += 1;
-            }
-            for kv in matched_form
-                .iter()
-                .filter(|kv| !kv.key.trim().is_empty() && !kv.description.trim().is_empty())
-            {
-                if !own_form.iter().any(|own| own.key.trim() == kv.key.trim()) {
-                    let place = if multipart && send::is_file_value(&kv.value) {
-                        "file"
-                    } else {
-                        "form"
-                    };
-                    let shown = shown_file(kv);
-                    rows.push(Self::render_flat_param(flat_idx, place, &shown, None, true, cx));
-                    flat_idx += 1;
-                }
-            }
-        }
-
         let (active_schema, schema_from_source) = match &request.request_schema {
             Some(schema) => (Some(schema.as_str()), false),
             None => (matched.and_then(|m| m.request_schema.as_deref()), true),
         };
-        let mut schema_problem: Option<String> = None;
-        if let Some(schema) = active_schema {
-            match schema_docs::fields_of_schema(schema) {
-                Ok(fields) => {
-                    for (index, field) in fields.iter().enumerate() {
-                        rows.push(Self::render_schema_field("docs-in-schema", index, field, cx));
-                    }
-                }
-                Err(why) => {
-                    schema_problem = Some(t!("docs.bad_schema", why = why).to_string());
-                }
-            }
-        }
-
+        let (rows, schema_problem) = docs_fields::collect_input_rows(&request, matched, active_schema, cx);
         let empty = rows.is_empty() && schema_problem.is_none();
         v_flex()
             .pt_2()
@@ -855,7 +521,7 @@ impl DocsEditor {
             match schema_docs::fields_of_schema(schema) {
                 Ok(fields) => {
                     for (index, field) in fields.iter().enumerate() {
-                        rows.push(Self::render_schema_field("docs-out-schema", index, field, cx));
+                        rows.push(docs_fields::render_schema_field("docs-out-schema", index, field, cx));
                     }
                 }
                 Err(why) => {
@@ -1173,7 +839,7 @@ mod tests {
     use super::*;
     use crate::Extras;
     use crate::states::{AppStore, WorkspaceState};
-    use cyberapi_core::model::HttpMethod;
+    use cyberapi_core::model::{HttpMethod, KvParam};
     use cyberapi_core::prefs::{AppPrefs, SendPrefs, Timeouts};
     use cyberapi_core::template::NoFiles;
     use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
@@ -1414,5 +1080,52 @@ mod tests {
             assert!(!copied.contains("super-secret-token-value"));
         })
         .expect("copy markdown");
+    }
+
+    #[gpui_kit::test]
+    async fn docs_fields_render_narrow_and_18px_without_panics(cx: &mut TestAppContext) {
+        let request = HttpRequest {
+            method: HttpMethod::Post,
+            uri: "https://api.example.com/orders/:order_id".into(),
+            variables: vec![KvParam {
+                key: "order_id".into(),
+                schema_type: "string".into(),
+                required: Some(true),
+                format: "uuid".into(),
+                description: "订单唯一编号".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            query: vec![KvParam {
+                key: "status".into(),
+                value: "paid".into(),
+                schema_type: "string".into(),
+                required: Some(false),
+                schema_enum: vec!["pending".into(), "paid".into(), "shipped".into()],
+                description: "订单状态筛选条件".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            headers: vec![KvParam {
+                key: "X-Trace-Id".into(),
+                value: "abc".into(),
+                schema_type: "string".into(),
+                required: Some(true),
+                description: "链路追踪标识".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            request_schema: Some(
+                r#"{"type":"object","required":["customerId"],"properties":{"customerId":{"type":"string","description":"客户编号"},"items":{"type":"array","description":"商品明细列表"}}}"#.into(),
+            ),
+            ..Default::default()
+        };
+        let (_workspace, _api, _docs, window) = setup_docs_editor(request, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(460.), px(600.)));
+            window.set_rem_size(px(18.));
+            window.render_frame(cx);
+        })
+        .expect("render docs fields at 18px in narrow window");
     }
 }

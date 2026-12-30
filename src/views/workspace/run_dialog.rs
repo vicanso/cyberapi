@@ -310,7 +310,14 @@ impl RunView {
                                 .child(crate::views::ellipsis_text(name.clone())),
                         ),
                 )
-                .child(div().text_xs().truncate().text_color(danger).child(why.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_xs()
+                        .text_color(danger)
+                        .child(crate::views::ellipsis_text(why.clone())),
+                )
                 .into_any_element(),
         };
         let open = result.response.as_ref().ok().map(|response| response.id.clone());
@@ -323,7 +330,13 @@ impl RunView {
         } else {
             notes
                 .into_iter()
-                .map(|(text, color)| div().min_w_0().truncate().text_color(color).child(text))
+                .map(|(text, color)| {
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(color)
+                        .child(crate::views::ellipsis_text(text))
+                })
                 .collect()
         };
         h_flex()
@@ -484,11 +497,11 @@ impl Render for RunView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_sm()
                                     .text_color(muted)
                                     .font_features(crate::views::design::tabular_nums())
-                                    .child(summary),
+                                    .child(crate::views::ellipsis_text(summary)),
                             )
                             .when(!running && count > 0, |row| {
                                 row.child(

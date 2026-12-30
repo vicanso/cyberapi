@@ -70,7 +70,14 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
                 .into_any_element()
         };
 
-        let text_val = |value: SharedString| div().font_medium().truncate().child(value).into_any_element();
+        let text_val = |value: SharedString| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .font_medium()
+                .child(super::ellipsis_text(value))
+                .into_any_element()
+        };
 
         let mut rows: Vec<AnyElement> = vec![row(
             t!("about.version").to_string(),
@@ -158,7 +165,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
 
         super::design::standard_dialog(dialog, cx)
             .title(t!("about.title").to_string())
-            .w(px(420.))
+            .w(rems(30.).to_pixels(theme.font_size))
             .child(super::dialog_body(
                 v_flex().gap_3().child(header).child(card).child(links),
             ))
