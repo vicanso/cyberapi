@@ -78,7 +78,7 @@ pub(super) fn render_runtime_vars_section<V: gpui_kit::Render>(
                     actions.child(
                         Button::new("runtime-reveal-toggle")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(icon)
                             .tooltip(tip)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -89,7 +89,7 @@ pub(super) fn render_runtime_vars_section<V: gpui_kit::Render>(
                 .child(
                     Button::new("clear-runtime-vars")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(t!("variables.clear_runtime").to_string())
                         .on_click(move |_, _, cx| {
                             ws_for_clear.update(cx, |ws, cx| ws.clear_runtime_vars(cx));
@@ -127,7 +127,7 @@ pub(super) fn render_runtime_vars_section<V: gpui_kit::Render>(
             .child(
                 Button::new(("runtime-var-delete", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Close)
                     .tooltip(t!("common.delete").to_string())
                     .on_click(move |_, _, cx| {

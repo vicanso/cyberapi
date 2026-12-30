@@ -53,7 +53,12 @@ impl Render for DraggedPin {
                     .text_color(method_color(self.method, cx))
                     .child(method_label(self.method)),
             )
-            .child(div().max_w(px(180.)).truncate().child(self.name.clone()));
+            .child(
+                div()
+                    .max_w(px(180.))
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(self.name.clone())),
+            );
         // Sit slightly below the top-bar pin row so the preview never clips at y=0
         // or obscures the pin strip's drop line and parting neighbor gap.
         let x = (self.grab_offset.x - px(140.)).max(px(0.));
@@ -303,7 +308,12 @@ impl Render for PinsBar {
                                     .text_color(method_color(method, cx))
                                     .child(method_label(method)),
                             )
-                            .child(div().min_w_0().truncate().child(name)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(name)),
+                            ),
                     )
                     .child(
                         div()
@@ -449,7 +459,12 @@ impl PinsBar {
                                         .text_color(method_color(method, cx))
                                         .child(method_label(method)),
                                 )
-                                .child(div().min_w_0().truncate().child(name.clone()))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(crate::views::ellipsis_text(name.clone())),
+                                )
                         })
                         .accessibility_label(a11y_label);
                         menu.item(item.checked(checked).on_click(move |_, _, cx| {

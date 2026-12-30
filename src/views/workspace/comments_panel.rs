@@ -485,7 +485,6 @@ impl CommentsPanel {
                         .gap_2()
                         .items_center()
                         .rounded_sm()
-                        .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.insert_mention(&picked, window, cx);
@@ -581,7 +580,7 @@ impl CommentsPanel {
         };
         h_flex()
             .flex_none()
-            .h(px(30.))
+            .h(px(34.))
             .px_3()
             .border_b_1()
             .border_color(border)
@@ -591,7 +590,7 @@ impl CommentsPanel {
             .child(
                 Button::new("comments-refresh")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(Icons::RefreshCw)
                     .loading(self.loading)
                     .tooltip(t!("comments.refresh").to_string())

@@ -138,7 +138,7 @@ pub(super) fn render_pre_script_error(
                             actions.child(
                                 Button::new(id)
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(gpui_kit::assets::IconName::WandSparkles)
                                     .label(t!("ai.explain_error").to_string())
                                     .on_click(move |_, window, cx| on_click(window, cx)),
@@ -148,7 +148,7 @@ pub(super) fn render_pre_script_error(
                             actions.child(
                                 Button::new(id)
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(t!("console.open_logs").to_string())
                                     .on_click(move |_, window, cx| on_click(window, cx)),
                             )
@@ -199,7 +199,7 @@ impl Render for ConsolePanel {
                     .items_center()
                     .child(
                         Button::new("console-filter-all")
-                            .xsmall()
+                            .small()
                             .when(!self.issues_only, |button| button.primary())
                             .when(self.issues_only, |button| button.ghost())
                             .label(t!("console.filter_all").to_string())
@@ -210,7 +210,7 @@ impl Render for ConsolePanel {
                     )
                     .child(
                         Button::new("console-filter-issues")
-                            .xsmall()
+                            .small()
                             .when(self.issues_only, |button| button.primary())
                             .when(!self.issues_only, |button| button.ghost())
                             .label(t!("console.filter_issues").to_string())
@@ -227,7 +227,7 @@ impl Render for ConsolePanel {
                     .child(
                         Button::new("console-copy-all")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Copy)
                             .label(t!("console.copy_all").to_string())
                             .disabled(visible.is_empty())
@@ -239,7 +239,7 @@ impl Render for ConsolePanel {
                     .child(
                         Button::new("console-clear")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(gpui_kit::assets::IconName::Trash)
                             .label(t!("console.clear").to_string())
                             .disabled(!has_any)

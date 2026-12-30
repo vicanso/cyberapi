@@ -114,7 +114,6 @@ impl DocsEditor {
                 .soft_wrap(true)
                 .placeholder(t!("docs.placeholder").to_string());
             editor.set_value(text, window, cx);
-            crate::views::fix_editor_search(cx);
             editor
         });
         let mut subscriptions = vec![
@@ -294,7 +293,6 @@ impl DocsEditor {
             },
         };
         let editor = cx.new(|cx| {
-            crate::views::fix_editor_search(cx);
             EditorState::new(window, cx)
                 .language("json")
                 .line_number(true)
@@ -361,24 +359,22 @@ impl DocsEditor {
                                         .when_some(sample_for_btn, |this, sample_val| {
                                             let label = infer_label.clone();
                                             this.child(
-                                                Button::new("docs-schema-infer")
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .label(label)
-                                                    .on_click(move |_, window, cx| {
+                                                Button::new("docs-schema-infer").ghost().small().label(label).on_click(
+                                                    move |_, window, cx| {
                                                         let text = cyberapi_core::format::json(
                                                             &schema_docs::infer_schema(&sample_val),
                                                         );
                                                         editor_for_infer.update(cx, |state, cx| {
                                                             state.set_value(text, window, cx);
                                                         });
-                                                    }),
+                                                    },
+                                                ),
                                             )
                                         })
                                         .child(
                                             Button::new("docs-schema-format")
                                                 .ghost()
-                                                .xsmall()
+                                                .small()
                                                 .label(t!("editor.format").to_string())
                                                 .on_click(move |_, window, cx| {
                                                     let raw = editor_for_fmt.read(cx).value().to_string();
@@ -806,7 +802,7 @@ impl DocsEditor {
                         this.child(
                             Button::new("docs-edit-request-schema")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(t!("docs.edit_request_schema").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.edit_schema(true, window, cx);
@@ -894,7 +890,7 @@ impl DocsEditor {
                         this.child(
                             Button::new("docs-edit-response-schema")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(t!("docs.edit_response_schema").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.edit_schema(false, window, cx);
@@ -971,7 +967,6 @@ impl DocsEditor {
                             .overflow_hidden()
                             .gap_3()
                             .items_center()
-                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| this.toggle_example(at, window, cx)))
                             .child(
                                 div()
@@ -1000,7 +995,7 @@ impl DocsEditor {
                             .child(
                                 Button::new(("example-copy", at))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(IconName::Copy)
                                     .tooltip(SharedString::from(t!("common.copy").to_string()))
                                     .disabled(body_empty)
@@ -1010,7 +1005,7 @@ impl DocsEditor {
                                 this.child(
                                     Button::new(("example-remove", at))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::Close)
                                         .tooltip(SharedString::from(t!("common.delete").to_string()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1102,7 +1097,7 @@ impl Render for DocsEditor {
                             .child(
                                 Button::new("docs-copy-markdown")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(IconName::Copy)
                                     .label(t!("docs.copy_markdown").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.copy_markdown(window, cx))),
@@ -1116,7 +1111,7 @@ impl Render for DocsEditor {
                                 this.child(
                                     Button::new("docs-toggle-markdown")
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(label)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.editing_description = !this.editing_description;

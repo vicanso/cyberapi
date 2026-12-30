@@ -404,7 +404,6 @@ fn render_card_title(
         .id(toggle_id)
         .flex_1()
         .min_w_0()
-        .cursor_pointer()
         .on_click(move |_, _, cx| state.update(cx, |s, cx| s.toggle_expand(index, cx)))
         .child(
             h_flex()

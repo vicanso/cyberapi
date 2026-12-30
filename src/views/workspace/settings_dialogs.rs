@@ -164,7 +164,7 @@ impl FolderSettingsView {
                                             let chosen = sync_interval == mins;
                                             let label = t!("source.interval_minutes", minutes = mins).to_string();
                                             Button::new(("folder-source-interval", mins as usize))
-                                                .xsmall()
+                                                .small()
                                                 .when(chosen, |b| b.primary())
                                                 .when(!chosen, |b| b.outline())
                                                 .label(label)
@@ -401,7 +401,6 @@ fn new_folder_settings_view(
             .soft_wrap(true)
             .placeholder(t!("docs.placeholder").to_string());
         editor.set_value(folder.settings.description.clone(), window, cx);
-        crate::views::fix_editor_search(cx);
         editor
     });
     let source = cx.new(|cx| {

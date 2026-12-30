@@ -121,7 +121,7 @@ impl MockView {
                     .child(
                         Button::new("mock-copy")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Copy)
                             .tooltip(t!("mock.copy").to_string())
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
@@ -189,7 +189,7 @@ fn render_server_url_card(url: String, cx: &App) -> AnyElement {
                 .child(
                     Button::new("mock-copy-server")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Copy)
                         .tooltip(t!("mock.copy").to_string())
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),

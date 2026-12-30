@@ -176,10 +176,10 @@ impl ProjectTitle {
         let name = div()
             .flex_none()
             .max_w(px(240.))
-            .truncate()
+            .overflow_hidden()
             .text_sm()
             .font_medium()
-            .child(state.collection().name.clone());
+            .child(crate::views::ellipsis_text(state.collection().name.clone()));
         // A viewer may change a request to send it, but nothing is kept:
         // said beside the name, where it stays in sight.
         if !state.editable() {

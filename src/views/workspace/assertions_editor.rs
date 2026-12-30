@@ -24,9 +24,25 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
+
+const STACK_ALL_REMS: f32 = 28.0;
+const STACK_DUAL_REMS: f32 = 38.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AssertionLayout {
+    stack_all: bool,
+    stack_dual: bool,
+}
+
+fn assertion_layout_for(width_rems: f32) -> AssertionLayout {
+    AssertionLayout {
+        stack_all: width_rems < STACK_ALL_REMS,
+        stack_dual: width_rems < STACK_DUAL_REMS,
+    }
+}
 
 type Choices = Entity<SelectState<Vec<Choice>>>;
 
@@ -142,6 +158,7 @@ pub struct AssertionsEditor {
     rows: Vec<Row>,
     takes: Vec<Take>,
     next: usize,
+    width_px: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,6 +196,7 @@ impl AssertionsEditor {
             rows: Vec::new(),
             takes: Vec::new(),
             next: 0,
+            width_px: None,
             _subscriptions: subscriptions,
         };
         for assertion in &assertions {
@@ -289,7 +307,7 @@ impl AssertionsEditor {
         }
     }
 
-    fn render_takes(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_takes(&self, layout: AssertionLayout, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (border, muted, warning) = (theme.border, theme.muted_foreground, theme.warning);
         let rows: Vec<AnyElement> = self
@@ -298,59 +316,76 @@ impl AssertionsEditor {
             .map(|take| {
                 let id = take.id;
                 let taken = self.taken(take, cx);
+                let has_target = take.subject.has_target();
+                let stacked = layout.stack_all && has_target;
+                let checkbox = Checkbox::new(("extraction-enabled", id))
+                    .checked(take.enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(take) = this.takes.iter_mut().find(|take| take.id == id) {
+                            take.enabled = !take.enabled;
+                        }
+                        this.write_takes(cx);
+                    }));
+                let remove = Button::new(("extraction-remove", id))
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .tooltip(SharedString::from(t!("common.delete").to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.takes.retain(|take| take.id != id);
+                        this.write_takes(cx);
+                    }));
+                let line1 = h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(checkbox)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .when(!take.enabled, |this| this.opacity(0.45))
+                            .child(
+                                div()
+                                    .when(stacked, |el| el.flex_1().min_w_0())
+                                    .when(!stacked, |el| el.w(rems(9.25)).flex_none())
+                                    .child(Input::new(&take.name).small()),
+                            )
+                            .child(
+                                div()
+                                    .w(if stacked { rems(7.5) } else { rems(8.5) })
+                                    .flex_none()
+                                    .child(Select::new(&take.subjects).small()),
+                            )
+                            .when(!stacked && has_target, |this| {
+                                this.child(div().flex_1().min_w_0().child(Input::new(&take.target).small()))
+                            })
+                            .when(!has_target, |this| this.child(div().flex_1())),
+                    )
+                    .child(remove);
                 v_flex()
                     .id(("extraction", id))
                     .py_1()
                     .gap_0p5()
                     .border_t_1()
                     .border_color(border)
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Checkbox::new(("extraction-enabled", id))
-                                    .checked(take.enabled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(take) = this.takes.iter_mut().find(|take| take.id == id) {
-                                            take.enabled = !take.enabled;
-                                        }
-                                        this.write_takes(cx);
-                                    })),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1p5()
-                                    .when(!take.enabled, |this| this.opacity(0.45))
-                                    .child(div().w(px(130.)).flex_none().child(Input::new(&take.name).small()))
-                                    .child(div().w(px(120.)).flex_none().child(Select::new(&take.subjects).small()))
-                                    .when(take.subject.has_target(), |this| {
-                                        this.child(div().flex_1().min_w_0().child(Input::new(&take.target).small()))
-                                    })
-                                    .when(!take.subject.has_target(), |this| this.child(div().flex_1())),
-                            )
-                            .child(
-                                Button::new(("extraction-remove", id))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .tooltip(SharedString::from(t!("common.delete").to_string()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.takes.retain(|take| take.id != id);
-                                        this.write_takes(cx);
-                                    })),
-                            ),
-                    )
+                    .child(line1)
+                    .when(stacked, |this| {
+                        this.child(
+                            div()
+                                .pl_6()
+                                .when(!take.enabled, |el| el.opacity(0.45))
+                                .child(Input::new(&take.target).small()),
+                        )
+                    })
                     .when_some(taken, |this, (text, found)| {
                         this.child(
                             div()
                                 .pl_7()
                                 .text_xs()
-                                .truncate()
+                                .overflow_hidden()
                                 .text_color(if found { muted } else { warning })
-                                .child(text),
+                                .child(crate::views::ellipsis_text(text)),
                         )
                     })
                     .into_any_element()
@@ -506,7 +541,6 @@ impl AssertionsEditor {
             _ => row.schema.clone(),
         };
         let editor = cx.new(|cx| {
-            crate::views::fix_editor_search(cx);
             EditorState::new(window, cx)
                 .language("json")
                 .line_number(true)
@@ -725,124 +759,232 @@ impl AssertionsEditor {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .into_any_element()
     }
+
+    fn render_schema_controls(
+        &self,
+        id: usize,
+        row: &Row,
+        muted: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = if row.schema.trim().is_empty() {
+            t!("assertions.schema_write")
+        } else {
+            t!("assertions.schema_edit")
+        };
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1p5()
+            .items_center()
+            .child(
+                Button::new(("assertion-schema", id))
+                    .outline()
+                    .small()
+                    .label(label.to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_schema(id, window, cx))),
+            )
+            .when(row.imported, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t!("assertions.from_import").to_string()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_assertion_fields(
+        &self,
+        row: &Row,
+        layout: AssertionLayout,
+        muted: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> (gpui_kit::Div, Option<gpui_kit::Div>) {
+        let id = row.id;
+        let has_target = row.subject.has_target();
+        let has_op = row.subject != Subject::Snapshot;
+        let is_schema = row.subject == Subject::Schema;
+        let takes_expected = row.subject == Subject::Snapshot || (!is_schema && row.op.takes_value());
+        let stack_all = layout.stack_all && (has_target || is_schema || takes_expected);
+        let stack_dual =
+            !layout.stack_all && layout.stack_dual && has_target && has_op && (takes_expected || is_schema);
+
+        if stack_all {
+            let f1 = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .when(!row.enabled, |el| el.opacity(0.45))
+                .child(div().flex_1().min_w_0().child(Select::new(&row.subjects).small()))
+                .when(has_op, |el| {
+                    el.child(div().flex_1().min_w_0().child(Select::new(&row.ops).small()))
+                });
+            let f2 = h_flex()
+                .pl_6()
+                .gap_1p5()
+                .items_center()
+                .when(!row.enabled, |el| el.opacity(0.45))
+                .when(has_target, |el| {
+                    el.child(div().flex_1().min_w_0().child(Input::new(&row.target).small()))
+                })
+                .when(is_schema, |el| {
+                    el.child(self.render_schema_controls(id, row, muted, cx))
+                })
+                .when(takes_expected, |el| {
+                    el.child(div().flex_1().min_w_0().child(Input::new(&row.expected).small()))
+                });
+            return (f1, Some(f2));
+        }
+
+        if stack_dual {
+            let f1 = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .when(!row.enabled, |el| el.opacity(0.45))
+                .child(div().w(rems(8.5)).flex_none().child(Select::new(&row.subjects).small()))
+                .child(div().flex_1().min_w_0().child(Input::new(&row.target).small()));
+            let second_right = if is_schema {
+                self.render_schema_controls(id, row, muted, cx)
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&row.expected).small())
+                    .into_any_element()
+            };
+            let f2 = h_flex()
+                .pl_6()
+                .pr(rems(2.75))
+                .gap_1p5()
+                .items_center()
+                .when(!row.enabled, |el| el.opacity(0.45))
+                .child(div().w(rems(8.5)).flex_none().child(Select::new(&row.ops).small()))
+                .child(second_right);
+            return (f1, Some(f2));
+        }
+
+        let f1 = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1p5()
+            .when(!row.enabled, |el| el.opacity(0.45))
+            .child(div().w(rems(8.5)).flex_none().child(Select::new(&row.subjects).small()))
+            .when(has_target, |el| {
+                el.child(div().flex_1().min_w_0().child(Input::new(&row.target).small()))
+            })
+            .when(has_op, |el| {
+                el.child(div().w(rems(7.85)).flex_none().child(Select::new(&row.ops).small()))
+            })
+            .when(is_schema, |el| {
+                el.child(self.render_schema_controls(id, row, muted, cx))
+            })
+            .when(takes_expected, |el| {
+                el.child(div().flex_1().min_w_0().child(Input::new(&row.expected).small()))
+            })
+            .when(!has_target && !takes_expected, |el| el.child(div().flex_1()));
+        (f1, None)
+    }
+
+    fn render_assertion_row(
+        &self,
+        index: usize,
+        row: &Row,
+        layout: AssertionLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, muted, danger, warning) = (theme.border, theme.muted_foreground, theme.danger, theme.warning);
+        let id = row.id;
+        let outcome = self.outcome(index, row, cx);
+        let said = match &outcome {
+            Some(Ok(checked)) if !checked.passed => Some((actual_text(checked), danger)),
+            Some(Err(problem)) => Some((problem_text(problem), warning)),
+            _ => None,
+        };
+        let checkbox = Checkbox::new(("assertion-enabled", id))
+            .checked(row.enabled)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)));
+        let mark_slot = div()
+            .w(px(16.))
+            .flex_none()
+            .children(outcome.as_ref().map(|outcome| Self::mark(index, outcome, cx)));
+        let remove = Button::new(("assertion-remove", id))
+            .ghost()
+            .small()
+            .icon(IconName::Close)
+            .tooltip(SharedString::from(t!("common.delete").to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)));
+        let (line1_fields, line2) = self.render_assertion_fields(row, layout, muted, cx);
+
+        v_flex()
+            .id(("assertion", id))
+            .py_1()
+            .gap_1()
+            .border_t_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(checkbox)
+                    .child(line1_fields)
+                    .child(mark_slot)
+                    .child(remove),
+            )
+            .children(line2)
+            .when_some(said, |this, (text, color)| {
+                this.child(div().pl_7().text_xs().text_color(color).child(text))
+            })
+            .into_any_element()
+    }
 }
 
 impl Render for AssertionsEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let (border, muted, green, danger) = (theme.border, theme.muted_foreground, theme.green, theme.danger);
+        let rem = f32::from(window.rem_size()).max(1.0);
+        let layout = assertion_layout_for(self.width_px.map_or(36.0, |w| w / rem));
+        let editor_entity = cx.entity().downgrade();
+        let width_probe = gpui_kit::canvas(
+            move |bounds, window, cx| {
+                let width_px = f32::from(bounds.size.width);
+                if width_px <= 0.0 {
+                    return;
+                }
+                let rem = f32::from(window.rem_size()).max(1.0);
+                let _ = editor_entity.update(cx, |this, cx| {
+                    let prev_layout = this.width_px.map(|w| assertion_layout_for(w / rem));
+                    let next_layout = assertion_layout_for(width_px / rem);
+                    if this.width_px.is_none_or(|prev| (prev - width_px).abs() > 0.5) {
+                        this.width_px = Some(width_px);
+                        if prev_layout != Some(next_layout) {
+                            cx.notify();
+                        }
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h_0();
         let rows: Vec<AnyElement> = self
             .rows
             .iter()
             .enumerate()
-            .map(|(index, row)| {
-                let id = row.id;
-                let outcome = self.outcome(index, row, cx);
-                // A failed one says what was there under it, and one that
-                // could not be checked why.
-                let said = match &outcome {
-                    Some(Ok(checked)) if !checked.passed => Some((actual_text(checked), cx.theme().danger)),
-                    Some(Err(problem)) => Some((problem_text(problem), cx.theme().warning)),
-                    _ => None,
-                };
-                let controls = h_flex()
-                    .gap_1p5()
-                    .items_center()
-                    .child(
-                        Checkbox::new(("assertion-enabled", id))
-                            .checked(row.enabled)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx))),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1p5()
-                            .when(!row.enabled, |this| this.opacity(0.45))
-                            .child(div().w(px(120.)).flex_none().child(Select::new(&row.subjects).small()))
-                            .when(row.subject.has_target(), |this| {
-                                this.child(div().flex_1().min_w_0().child(Input::new(&row.target).small()))
-                            })
-                            // A snapshot names an example; it has one comparison.
-                            .when(row.subject != Subject::Snapshot, |this| {
-                                this.child(div().w(px(110.)).flex_none().child(Select::new(&row.ops).small()))
-                            })
-                            // A6: the schema opens in a dialog.
-                            .when(row.subject == Subject::Schema, |this| {
-                                let label = match row.schema.trim().is_empty() {
-                                    true => t!("assertions.schema_write"),
-                                    false => t!("assertions.schema_edit"),
-                                };
-                                this.child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .child(
-                                            Button::new(("assertion-schema", id))
-                                                .outline()
-                                                .xsmall()
-                                                .label(label.to_string())
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.edit_schema(id, window, cx)
-                                                })),
-                                        )
-                                        .when(row.imported, |this| {
-                                            this.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(t!("assertions.from_import").to_string()),
-                                            )
-                                        }),
-                                )
-                            })
-                            .when(
-                                row.subject == Subject::Snapshot
-                                    || (row.subject != Subject::Schema && row.op.takes_value()),
-                                |this| this.child(div().flex_1().min_w_0().child(Input::new(&row.expected).small())),
-                            )
-                            // Room for the inputs left by what a row has not.
-                            .when(!row.subject.has_target() && !row.op.takes_value(), |this| {
-                                this.child(div().flex_1())
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .flex_none()
-                            .children(outcome.as_ref().map(|outcome| Self::mark(index, outcome, cx))),
-                    )
-                    .child(
-                        Button::new(("assertion-remove", id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip(SharedString::from(t!("common.delete").to_string()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),
-                    );
-                v_flex()
-                    .id(("assertion", id))
-                    .py_1()
-                    .gap_0p5()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(controls)
-                    .when_some(said, |this, (text, color)| {
-                        this.child(div().pl_7().text_xs().text_color(color).child(text))
-                    })
-                    .into_any_element()
-            })
+            .map(|(index, row)| self.render_assertion_row(index, row, layout, cx))
             .collect();
         let empty = rows.is_empty();
         let script_tests = self.api.read(cx).script_tests().to_vec();
         let script_rows = (!script_tests.is_empty()).then(|| {
             let items = script_tests.into_iter().enumerate().map(|(index, test)| {
                 let (icon, color) = if test.passed {
-                    (IconName::CircleCheck, theme.green)
+                    (IconName::CircleCheck, green)
                 } else {
-                    (IconName::CircleX, theme.danger)
+                    (IconName::CircleX, danger)
                 };
                 v_flex()
                     .id(("script-test-row", index))
@@ -856,11 +998,17 @@ impl Render for AssertionsEditor {
                             .items_center()
                             .text_xs()
                             .child(Icon::new(icon).small().text_color(color))
-                            .child(div().flex_1().min_w_0().truncate().child(test.name))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::views::ellipsis_text(test.name)),
+                            )
                             .child(div().flex_none().text_color(muted).child(scope_label(&test.scope))),
                     )
                     .when_some(test.error, |row, why| {
-                        row.child(div().pl_6().text_xs().text_color(theme.danger).child(why))
+                        row.child(div().pl_6().text_xs().text_color(danger).child(why))
                     })
             });
             v_flex()
@@ -888,6 +1036,7 @@ impl Render for AssertionsEditor {
             .px_3()
             .py_2()
             .gap_2()
+            .child(width_probe)
             .child(
                 div()
                     .text_xs()
@@ -931,6 +1080,36 @@ impl Render for AssertionsEditor {
                     }),
             )
             .children(script_rows)
-            .child(self.render_takes(cx))
+            .child(self.render_takes(layout, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assertion_layout_thresholds_cover_narrow_medium_and_wide() {
+        assert_eq!(
+            assertion_layout_for(17.5),
+            AssertionLayout {
+                stack_all: true,
+                stack_dual: true,
+            }
+        );
+        assert_eq!(
+            assertion_layout_for(32.0),
+            AssertionLayout {
+                stack_all: false,
+                stack_dual: true,
+            }
+        );
+        assert_eq!(
+            assertion_layout_for(40.0),
+            AssertionLayout {
+                stack_all: false,
+                stack_dual: false,
+            }
+        );
     }
 }

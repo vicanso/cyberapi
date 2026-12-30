@@ -84,7 +84,12 @@ impl Render for DraggedTab {
                     .text_color(method_color(self.method, cx))
                     .child(method_label(self.method)),
             )
-            .child(div().max_w(TAB_TITLE_MAX_WIDTH).truncate().child(self.name.clone()));
+            .child(
+                div()
+                    .max_w(TAB_TITLE_MAX_WIDTH)
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(self.name.clone())),
+            );
         // Keep 1:1 horizontal tracking inside the pill while lifting slightly so the
         // target tab label, drop indicator, and parted neighbor gap remain legible.
         let x = (self.grab_offset.x - px(140.)).max(px(0.));
@@ -210,16 +215,21 @@ impl TabsBar {
                                             .text_color(method_color(method, cx))
                                             .child(method_label(method)),
                                     )
-                                    .child(div().min_w_0().truncate().child(name.clone()))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(crate::views::ellipsis_text(name.clone())),
+                                    )
                                     .when_some(disambiguate.clone(), |row, folder| {
                                         row.child(
                                             div()
                                                 .flex_none()
                                                 .max_w(px(80.))
-                                                .truncate()
+                                                .overflow_hidden()
                                                 .text_size(rems(0.68))
                                                 .text_color(muted)
-                                                .child(folder),
+                                                .child(crate::views::ellipsis_text(folder)),
                                         )
                                     })
                             })
@@ -508,20 +518,20 @@ impl Render for TabsBar {
                             div()
                                 .max_w(TAB_TITLE_MAX_WIDTH)
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
                                 .text_color(label_color)
                                 .when(active, |this| this.font_semibold())
-                                .child(name.clone()),
+                                .child(crate::views::ellipsis_text(name.clone())),
                         )
                         .when_some(disambiguate, |tab, folder| {
                             tab.child(
                                 div()
                                     .flex_none()
                                     .max_w(px(64.))
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_size(rems(0.68))
                                     .text_color(muted.opacity(0.75))
-                                    .child(folder),
+                                    .child(crate::views::ellipsis_text(folder)),
                             )
                         })
                         .when(sending, |tab| {

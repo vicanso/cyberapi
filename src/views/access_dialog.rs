@@ -167,7 +167,7 @@ impl AccessEditor {
             .child(
                 Button::new(("grant-remove", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Close)
                     .tooltip(t!("common.delete").to_string())
                     .on_click(move |_, _, cx| {

@@ -245,7 +245,7 @@ impl ScriptFields {
             cx.theme().primary
         };
         Button::new(id)
-            .xsmall()
+            .small()
             .when(selected, |button| button.primary())
             .when(!selected, |button| button.ghost())
             .child(h_flex().gap_1p5().items_center().child(label).when(has_code, |row| {
@@ -322,7 +322,7 @@ impl Render for ScriptFields {
                         row.child(
                             Button::new("script-ai-write")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(gpui_kit::assets::IconName::WandSparkles)
                                 .label(t!("ai.write_script").to_string())
                                 .on_click(move |_, window, cx| {
@@ -355,7 +355,7 @@ impl Render for ScriptFields {
                         row.child(
                             Button::new("script-snippets")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(t!("scripts.snippets").to_string())
                                 .icon(IconName::ChevronDown)
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

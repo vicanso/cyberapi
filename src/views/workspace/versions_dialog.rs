@@ -176,7 +176,7 @@ impl VersionsView {
             .child(
                 Button::new("versions-back")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::ChevronLeft)
                     .label(t!("versions.back").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -196,7 +196,7 @@ impl VersionsView {
                     .enumerate()
                     .filter(|(index, _)| *index == 0 || has_next)
                     .fold(
-                        ButtonGroup::new("versions-against").compact().xsmall().outline(),
+                        ButtonGroup::new("versions-against").compact().small().outline(),
                         |group, (index, label)| {
                             group.child(
                                 Button::new(("versions-against", index))
@@ -329,7 +329,7 @@ impl Render for VersionsView {
                                 .child(
                                     Button::new(("version-compare", at))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(t!("versions.compare").to_string())
                                         .on_click({
                                             let id = id.clone();
@@ -341,7 +341,7 @@ impl Render for VersionsView {
                                     row.child(
                                         Button::new(("version-restore", at))
                                             .ghost()
-                                            .xsmall()
+                                            .small()
                                             .label(t!("versions.restore").to_string())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.confirming = Some(id.clone());
@@ -408,7 +408,7 @@ impl Render for VersionsView {
                         row.child(
                             Button::new("versions-open-channels")
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .icon(Icons::Send)
                                 .label(t!("versions.channels_button").to_string())
                                 .on_click(move |_, window, cx| {

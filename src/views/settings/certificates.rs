@@ -55,7 +55,7 @@ fn entry(label: String, description: String, control: impl IntoElement, cx: &App
 fn remove_button(id: (&'static str, usize), remove: impl Fn(&mut App) + 'static) -> Button {
     Button::new(id)
         .ghost()
-        .xsmall()
+        .small()
         .icon(IconName::Trash)
         .tooltip(SharedString::from(t!("settings.certificate_remove").to_string()))
         .on_click(move |_, _, cx| remove(cx))
@@ -82,7 +82,7 @@ pub(super) fn rows(prefs: &CertificatePrefs, cx: &mut Context<SettingsView>) -> 
             .child(
                 Button::new(("certificate-edit", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Pencil)
                     .tooltip(SharedString::from(t!("settings.certificate_edit").to_string()))
                     .on_click(move |_, window, cx| open_client_dialog(Some(index), window, cx)),

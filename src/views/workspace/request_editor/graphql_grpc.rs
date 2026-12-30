@@ -49,7 +49,6 @@ pub(super) fn grpc_message_state(
             .tab_size(crate::views::json_tab())
             .default_value(message);
         template_hints::complete_in(&mut editor, hints);
-        crate::views::fix_editor_search(cx);
         editor
     })
 }
@@ -91,7 +90,6 @@ pub(super) fn graphql_fields(
             } else {
                 template_hints::complete_in(&mut editor, hints);
             }
-            crate::views::fix_editor_search(cx);
             editor
         })
     };

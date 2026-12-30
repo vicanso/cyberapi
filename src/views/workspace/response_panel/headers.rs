@@ -53,7 +53,7 @@ impl super::ResponsePanel {
                     .child(
                         div().flex_1().max_w(px(260.)).child(
                             Input::new(&self.header_filter)
-                                .xsmall()
+                                .small()
                                 .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
                                 .cleanable(true),
                         ),
@@ -61,7 +61,7 @@ impl super::ResponsePanel {
                     .child(
                         Button::new(SharedString::from(format!("{id}-copy-all")))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Copy)
                             .label(t!("response.copy_all").to_string())
                             .disabled(filtered.is_empty())
@@ -112,7 +112,7 @@ pub(super) fn sent_rows(rows: Vec<(String, String, String)>, cx: &App) -> impl I
                         .child(
                             Button::new(("response-sent-copy", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Copy)
                                 .tooltip(t!("common.copy").to_string())
                                 .on_click(move |_, window, cx| copy(copied.clone(), window, cx)),
@@ -149,7 +149,7 @@ pub(super) fn field_rows(id: &'static str, rows: Vec<(String, String)>, cx: &App
                         .child(
                             Button::new((id, index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Copy)
                                 .tooltip(t!("common.copy").to_string())
                                 .on_click(move |_, window, cx| copy(copied.clone(), window, cx)),

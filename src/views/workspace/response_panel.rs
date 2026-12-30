@@ -373,7 +373,7 @@ impl ResponsePanel {
         };
         Button::new(id)
             .ghost()
-            .xsmall()
+            .small()
             .icon(icon)
             .label(label.to_string())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -443,7 +443,7 @@ fn copy(text: String, window: &mut Window, cx: &mut App) {
 fn viewed_outside(text: String, cx: &mut Context<ResponsePanel>) -> AnyElement {
     let view = Button::new("response-view")
         .outline()
-        .xsmall()
+        .small()
         .label(t!("response.view_outside").to_string())
         .on_click(cx.listener(|this, _, _, cx| {
             this.api.update(cx, |api, cx| api.view_body(cx));
@@ -455,7 +455,7 @@ fn viewed_outside(text: String, cx: &mut Context<ResponsePanel>) -> AnyElement {
 fn save_button(cx: &mut Context<ResponsePanel>) -> Button {
     Button::new("response-save")
         .outline()
-        .xsmall()
+        .small()
         .label(t!("response.save_body").to_string())
         .on_click(cx.listener(|this, _, _, cx| {
             this.api.update(cx, |api, cx| api.save_body(cx));

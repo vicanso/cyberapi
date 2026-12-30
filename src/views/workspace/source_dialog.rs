@@ -572,7 +572,7 @@ impl Render for SourceView {
                                             let chosen = sync_interval == mins;
                                             let label = t!("source.interval_minutes", minutes = mins).to_string();
                                             Button::new(("source-interval", mins as usize))
-                                                .xsmall()
+                                                .small()
                                                 .when(chosen, |b| b.primary())
                                                 .when(!chosen, |b| b.outline())
                                                 .label(label)
@@ -700,7 +700,7 @@ impl Render for SourceView {
                             this.child(
                                 Button::new("source-save-only")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(t!("source.save_only").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.save_only(window, cx))),
                             )
@@ -709,7 +709,7 @@ impl Render for SourceView {
                             this.child(
                                 Button::new("source-forget")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(t!("source.forget").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.forget(window, cx))),
                             )

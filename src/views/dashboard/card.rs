@@ -4,7 +4,6 @@ use super::DashboardView;
 use crate::i18n;
 use crate::states::{AppStore, DashboardState, ServerStatus};
 use crate::views::design;
-use crate::views::marked::marked;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::format::{Ago, ago};
 use cyberapi_core::model::Collection;
@@ -143,11 +142,11 @@ impl DashboardView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
                     .text_base()
                     .font_semibold()
                     .line_height(rems(1.3))
-                    .child(marked(&collection.name, keyword, cx)),
+                    .child(crate::views::ellipsis_marked(&collection.name, keyword, cx)),
             )
             .children(self.render_card_source_icon(collection, key, cx))
             .children(self.render_card_cloud_icon(collection, key, cx))
@@ -241,11 +240,18 @@ fn render_card_footer(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .child(updated_label(updated_at, now)),
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(updated_label(updated_at, now))),
         )
         .children(sync)
-        .when_some(place, |this, place| this.child(div().min_w_0().truncate().child(place)))
+        .when_some(place, |this, place| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(place)),
+            )
+        })
         .when_some(api_count, |this, count| {
             this.child(
                 div()
@@ -437,7 +443,6 @@ fn card_menu(menu: PopupMenu, actions: &CardActions) -> PopupMenu {
 /// hover. The line stays present when empty so cards share a steady rhythm.
 fn description_line(key: &str, description: &str, muted: Hsla) -> impl IntoElement {
     let description = SharedString::from(description.trim().to_string());
-    let painted = description.clone();
     div()
         .id(SharedString::from(format!("collection-description-{key}")))
         .h(rems(1.3))
@@ -445,36 +450,8 @@ fn description_line(key: &str, description: &str, muted: Hsla) -> impl IntoEleme
         .text_color(muted)
         .overflow_hidden()
         .when(!description.is_empty(), |this| {
-            this.child(
-                gpui_kit::canvas(
-                    move |bounds, window, _cx| {
-                        let rem = window.rem_size();
-                        let font_size = rem * 0.75;
-                        let line_height = window.pixel_snap(rem * 1.3);
-                        let shown = gpui_kit::base::plot::label::truncate_text_to_width(
-                            &painted,
-                            font_size,
-                            bounds.size.width.as_f32(),
-                            window,
-                        );
-                        let run = gpui_kit::TextRun {
-                            len: shown.len(),
-                            font: window.text_style().font(),
-                            color: muted,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window.text_system().shape_line(shown, font_size, &[run], None);
-                        (line, line_height)
-                    },
-                    move |bounds, (line, line_height), window, cx| {
-                        let _ = line.paint(bounds.origin, line_height, gpui_kit::TextAlign::Left, None, window, cx);
-                    },
-                )
-                .size_full(),
-            )
-            .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+            this.child(crate::views::ellipsis_text(description.clone()))
+                .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
         })
 }
 

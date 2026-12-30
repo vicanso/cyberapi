@@ -89,7 +89,6 @@ impl AiActionDialog {
                     .py_1p5()
                     .gap_1p5()
                     .items_center()
-                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.preview_open = !this.preview_open;
                         cx.notify();

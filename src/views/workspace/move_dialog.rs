@@ -90,7 +90,6 @@ pub fn open_move_dialog(
                     .items_center()
                     .rounded(theme.radius)
                     .text_sm()
-                    .cursor_pointer()
                     .when(here, |this| this.bg(active))
                     .hover(move |style| style.bg(hover))
                     .child(
@@ -205,7 +204,6 @@ pub fn open_save_scratch_dialog(
                     .items_center()
                     .rounded(theme.radius)
                     .text_sm()
-                    .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .child(
                         Icon::new(if folder.is_some() {

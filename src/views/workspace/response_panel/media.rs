@@ -152,7 +152,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-zoom-out")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Minus)
                     .tooltip(t!("response.zoom_out").to_string())
                     .disabled(self.zoom.is_some() && scale <= smallest)
@@ -164,7 +164,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-zoom")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(label)
                     .tooltip(tooltip)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -178,7 +178,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-zoom-in")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Plus)
                     .tooltip(t!("response.zoom_in").to_string())
                     .disabled(scale >= largest)

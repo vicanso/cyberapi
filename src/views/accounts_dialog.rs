@@ -145,7 +145,7 @@ impl Render for AccountsEditor {
             .child(div().w(px(110.)).child(t!("accounts.admin").to_string()))
             .child(div().w(px(80.)).child(t!("accounts.demo").to_string()))
             .child(div().w(px(80.)).child(t!("accounts.disabled").to_string()))
-            .child(div().w(px(130.)));
+            .child(div().w(gpui_kit::rems(9.5)));
         let rows = accounts.into_iter().enumerate().map(|(index, account)| {
             let yourself = me.as_ref() == Some(&account.id);
             let (for_admin, for_demo, for_disabled, for_reset) =
@@ -200,10 +200,10 @@ impl Render for AccountsEditor {
                     ),
                 )
                 .child(
-                    div().w(px(130.)).child(
+                    div().w(gpui_kit::rems(9.5)).child(
                         Button::new(("account-reset", index))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(t!("accounts.reset_password").to_string())
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.start_reset(for_reset.clone(), window, cx)),

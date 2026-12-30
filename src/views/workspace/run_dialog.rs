@@ -98,7 +98,6 @@ impl RunView {
             })
             .collect();
         let data = cx.new(|cx| {
-            crate::views::fix_editor_search(cx);
             EditorState::new(window, cx)
                 .soft_wrap(false)
                 .placeholder(t!("run.data_placeholder").to_string())
@@ -342,14 +341,12 @@ impl RunView {
             )
             // Picked once the run is over: closing the dialog would stop it.
             .when(!running && open.is_some(), |row| {
-                row.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(move |_, window, cx| {
-                        if let (Some(api), Some(id)) = (&api, &open) {
-                            workspace.update(cx, |workspace, cx| workspace.open_response(api, id, cx));
-                            window.close_dialog(cx);
-                        }
-                    })
+                row.hover(move |style| style.bg(hover)).on_click(move |_, window, cx| {
+                    if let (Some(api), Some(id)) = (&api, &open) {
+                        workspace.update(cx, |workspace, cx| workspace.open_response(api, id, cx));
+                        window.close_dialog(cx);
+                    }
+                })
             })
             .into_any_element()
     }
@@ -412,7 +409,7 @@ impl Render for RunView {
                                 this.child(
                                     Button::new("run-pick")
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(t!("import.choose_file").to_string())
                                         .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
                                 )
@@ -482,7 +479,7 @@ impl Render for RunView {
                                 row.child(
                                     Button::new("run-open-records")
                                         .outline()
-                                        .xsmall()
+                                        .small()
                                         .label(t!("run_records.open").to_string())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let id = this.run.read(cx).saved_record_id().map(str::to_string);
@@ -496,7 +493,7 @@ impl Render for RunView {
                                 .child(
                                     Button::new("run-export-junit")
                                         .outline()
-                                        .xsmall()
+                                        .small()
                                         .label(t!("run.export_junit").to_string())
                                         .on_click(
                                             cx.listener(|this, _, window, cx| this.export_report(false, window, cx)),
@@ -505,7 +502,7 @@ impl Render for RunView {
                                 .child(
                                     Button::new("run-export-html")
                                         .outline()
-                                        .xsmall()
+                                        .small()
                                         .label(t!("run.export_html").to_string())
                                         .on_click(
                                             cx.listener(|this, _, window, cx| this.export_report(true, window, cx)),

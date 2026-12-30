@@ -77,7 +77,6 @@ pub(super) fn body_state(
             .tab_size(crate::views::json_tab())
             .default_value(text);
         template_hints::complete_in(&mut body, hints);
-        crate::views::fix_editor_search(cx);
         body
     })
 }

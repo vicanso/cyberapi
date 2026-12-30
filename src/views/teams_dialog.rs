@@ -276,7 +276,6 @@ impl TeamsEditor {
                             .py_1p5()
                             .gap_2()
                             .rounded(cx.theme().radius)
-                            .cursor_pointer()
                             .when(selected.as_ref() == Some(&team.id), |this| this.bg(active))
                             .hover(|style| style.bg(active))
                             .on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx)))
@@ -337,7 +336,7 @@ impl TeamsEditor {
             .child(
                 Button::new(("member-remove", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Close)
                     .tooltip(t!("teams.remove").to_string())
                     .disabled(!changeable)
@@ -391,7 +390,7 @@ impl TeamsEditor {
                         this.child(
                             Button::new("team-leave")
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .label(t!("teams.leave").to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let (team, me) = (leave_team.clone(), me.clone());
@@ -410,7 +409,7 @@ impl TeamsEditor {
                         this.child(
                             Button::new("team-delete")
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .label(t!("teams.delete").to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let team = delete_team.clone();

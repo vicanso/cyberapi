@@ -71,7 +71,7 @@ pub(super) fn render_toolbar(
         .into_iter()
         .enumerate()
         .fold(
-            ButtonGroup::new("event-stream-mode").compact().xsmall().outline(),
+            ButtonGroup::new("event-stream-mode").compact().small().outline(),
             |group, (index, label)| {
                 group.child(
                     Button::new(("event-stream-mode", index))
@@ -115,7 +115,7 @@ pub(super) fn render_toolbar(
         .child(
             Button::new("ai-stream-copy")
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(IconName::Copy)
                 .tooltip(t!("response.ai_copy").to_string())
                 .disabled(copy_empty)
@@ -211,7 +211,6 @@ fn render_reasoning(
                         .overflow_hidden()
                         .gap_1p5()
                         .items_center()
-                        .cursor_pointer()
                         .on_click(on_toggle)
                         .child(Icon::new(chevron).xsmall().text_color(muted))
                         .child(
@@ -233,7 +232,7 @@ fn render_reasoning(
                 .child(
                     Button::new("ai-reasoning-copy")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Copy)
                         .tooltip(t!("response.ai_copy_reasoning").to_string())
                         .on_click(move |_, window, cx| copy_with_toast(full.clone(), window, cx)),
@@ -311,7 +310,7 @@ fn render_tool_calls(calls: &[AiToolCall], cx: &App) -> AnyElement {
                         .child(
                             Button::new(("ai-tool-copy", idx))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Copy)
                                 .tooltip(SharedString::from(t!("common.copy").to_string()))
                                 .disabled(copied.is_empty())

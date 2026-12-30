@@ -337,7 +337,6 @@ impl ImportView {
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| {
-            crate::views::fix_editor_search(cx);
             EditorState::new(window, cx)
                 .language("json")
                 .line_number(true)

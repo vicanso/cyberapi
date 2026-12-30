@@ -159,7 +159,6 @@ fn render_summary_row(
         .border_1()
         .border_color(if selected { accent } else { border.opacity(0.6) })
         .when(selected, |row| row.bg(accent))
-        .cursor_pointer()
         .hover(move |style| style.bg(accent))
         .active({
             let wash = design::active_wash(cx);
@@ -265,8 +264,7 @@ fn render_step_row(
         .border_color(border)
         .when(can_open, |row| {
             let wash = design::active_wash(cx);
-            row.cursor_pointer()
-                .hover(move |style| style.bg(accent))
+            row.hover(move |style| style.bg(accent))
                 .active(move |style| style.bg(wash))
                 .on_click(move |_, window, cx| {
                     ws.update(cx, |workspace, cx| workspace.select(&api_id, cx));
@@ -392,14 +390,14 @@ impl RunRecordsView {
         let compare_btn = if comparing {
             Button::new("run-records-back")
                 .outline()
-                .xsmall()
+                .small()
                 .icon(IconName::ChevronLeft)
                 .label(t!("run_records.back_to_steps").to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_compare(cx))))
         } else {
             Button::new("run-records-compare")
                 .outline()
-                .xsmall()
+                .small()
                 .disabled(!has_prev)
                 .label(t!("run_records.compare_previous").to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_compare_previous(cx))))
@@ -425,14 +423,14 @@ impl RunRecordsView {
                 bar.child(
                     Button::new("run-records-junit")
                         .outline()
-                        .xsmall()
+                        .small()
                         .label(t!("run.export_junit").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.export_selected(false, window, cx))),
                 )
                 .child(
                     Button::new("run-records-html")
                         .outline()
-                        .xsmall()
+                        .small()
                         .label(t!("run.export_html").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.export_selected(true, window, cx))),
                 )
@@ -544,7 +542,7 @@ impl Render for RunRecordsView {
                         .child(
                             Button::new("run-records-show-all")
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .label(t!("run_records.show_all").to_string())
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, |s, cx| s.clear_monitor_filter(cx));

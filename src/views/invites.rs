@@ -53,7 +53,7 @@ pub fn invites_section(state: &Entity<DirectoryState>, team: Option<&TeamId>, cx
             .child(
                 Button::new(("invite-revoke", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(t!("invites.revoke").to_string())
                     .on_click(move |_, _, cx| {
                         let id = id.clone();
@@ -85,7 +85,7 @@ pub fn invites_section(state: &Entity<DirectoryState>, team: Option<&TeamId>, cx
                     .child(
                         Button::new("invite-copy")
                             .outline()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Copy)
                             .label(t!("common.copy").to_string())
                             .on_click(move |_, window, cx| copy_link(&copied, window, cx)),

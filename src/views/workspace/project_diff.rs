@@ -160,7 +160,6 @@ impl ProjectDiffView {
         v_flex()
             .child(
                 line.id(("diff-item", index))
-                    .cursor_pointer()
                     .hover(|row| row.bg(theme.accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_request(id.clone(), cx))),
             )

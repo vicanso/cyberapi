@@ -424,7 +424,12 @@ impl Render for ApartView {
                         .items_center()
                         .gap_2()
                         .text_sm()
-                        .child(div().min_w_0().truncate().child(name))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(crate::views::ellipsis_text(name)),
+                        )
                         .child(div().flex_none().child(crate::views::stop_titlebar_drag(
                             "apart-env-container",
                             self.environment_switch(cx),

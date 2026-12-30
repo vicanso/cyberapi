@@ -8,6 +8,7 @@ mod ai_section;
 mod cookies_dialog;
 mod dashboard;
 pub(crate) mod design;
+mod ellipsis_text;
 mod env_color;
 mod fixed_rem;
 mod global_history_dialog;
@@ -56,6 +57,7 @@ pub use accounts_dialog::open_accounts_dialog;
 pub use cookies_dialog::open_cookies_dialog;
 pub use dashboard::DashboardView;
 pub use dashboard::{bind_keys as bind_dashboard_keys, bind_mac_page_keys as bind_dashboard_mac_page_keys};
+pub(crate) use ellipsis_text::{ellipsis_marked, ellipsis_text};
 pub use global_history_dialog::open_global_history_dialog;
 pub use mcp_dialog::open_mcp_dialog;
 pub use mentions_popover::mentions_chip;
@@ -127,21 +129,6 @@ fn json_tab() -> TabSize {
         tab_size: JSON_INDENT,
         hard_tabs: false,
     }
-}
-
-/// Work around gpui-base 0.8.1's `set_search_query` setting `anchor_offset` on
-/// every query change, which makes `gpui-component`'s built-in search overlay
-/// re-select the query field after the first character typed
-/// (`longbridge/gpui-kit#3747`, #63). Remove once `gpui-kit` fixes `#3747`.
-pub(crate) fn fix_editor_search(cx: &mut gpui_kit::Context<gpui_kit::component::input::EditorState>) {
-    cx.observe_self(|editor, cx| {
-        if editor.search_session().anchor_offset.is_some() {
-            let query = editor.search_session().query.clone();
-            let case_insensitive = editor.search_session().case_insensitive;
-            editor.set_search_query(query, case_insensitive, cx);
-        }
-    })
-    .detach();
 }
 
 /// The word that a project has changes the server has not had

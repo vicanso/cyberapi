@@ -249,7 +249,7 @@ impl super::ResponsePanel {
         };
         let copy_to = Button::new("response-copy-location")
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::Copy)
             .label(t!("response.copy_location").to_string())
             .on_click(move |_, window, cx| copy(to.clone(), window, cx));
@@ -259,7 +259,7 @@ impl super::ResponsePanel {
             buttons.push(
                 Button::new("response-open-settings")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(t!("response.open_api_settings").to_string())
                     .on_click(move |_, _, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
@@ -406,7 +406,7 @@ impl super::ResponsePanel {
                 );
                 Button::new("response-error-ai-explain")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::WandSparkles)
                     .label(t!("ai.explain_error").to_string())
                     .on_click(move |_, window, cx| {
@@ -431,7 +431,7 @@ impl super::ResponsePanel {
                 h_flex().justify_end().gap_2().children(explain).child(
                     Button::new("response-copy-error")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Copy)
                         .label(t!("common.copy").to_string())
                         .on_click(move |_, window, cx| copy(copied.clone(), window, cx)),

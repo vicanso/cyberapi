@@ -140,7 +140,7 @@ impl MonitorsView {
                         row.child(
                             Button::new("monitor-new")
                                 .primary()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Plus)
                                 .label(t!("monitors.new_monitor").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -261,7 +261,7 @@ impl MonitorsView {
                     .child(
                         Button::new(runs_btn_id)
                             .outline()
-                            .xsmall()
+                            .small()
                             .icon(Icons::ListTree)
                             .label(t!("monitors.view_runs").to_string())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -273,7 +273,7 @@ impl MonitorsView {
                         row.child(
                             Button::new(trig_btn_id)
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .disabled(running_now)
                                 .icon(Icons::Play)
                                 .label(if running_now {
@@ -294,7 +294,7 @@ impl MonitorsView {
                         .child(
                             Button::new(edit_btn_id)
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .icon(Icons::Pencil)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.deleting_monitor = None;
@@ -306,7 +306,7 @@ impl MonitorsView {
                         .child(
                             Button::new(del_btn_id)
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .icon(Icons::Trash)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.deleting_monitor = Some(id_del_req.clone());
@@ -391,7 +391,7 @@ impl Render for MonitorsView {
             .border_color(border)
             .child(
                 Button::new("tab-monitors")
-                    .xsmall()
+                    .small()
                     .when(tab == MonitorsTab::Monitors, |b| b.primary())
                     .when(tab != MonitorsTab::Monitors, |b| b.outline())
                     .label(t!("monitors.tab_monitors").to_string())
@@ -402,7 +402,7 @@ impl Render for MonitorsView {
             )
             .child(
                 Button::new("tab-channels")
-                    .xsmall()
+                    .small()
                     .when(tab == MonitorsTab::Channels, |b| b.primary())
                     .when(tab != MonitorsTab::Channels, |b| b.outline())
                     .label(t!("monitors.tab_channels").to_string())

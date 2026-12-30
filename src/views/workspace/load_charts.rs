@@ -119,7 +119,7 @@ where
         .into_iter()
         .enumerate()
         .fold(
-            ButtonGroup::new("load-chart-metric").compact().xsmall().outline(),
+            ButtonGroup::new("load-chart-metric").compact().small().outline(),
             |group, (idx, label)| {
                 let selected =
                     (idx == 0 && metric == TimelineMetric::Rps) || (idx == 1 && metric == TimelineMetric::Latency);

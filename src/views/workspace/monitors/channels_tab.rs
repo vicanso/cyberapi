@@ -116,7 +116,7 @@ pub(super) fn render_channels_tab(
                     row.child(
                         Button::new("channel-new")
                             .primary()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Plus)
                             .label(t!("monitors.new_channel").to_string())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -191,7 +191,7 @@ fn render_channel_row(
                     row.child(
                         Button::new(edit_id)
                             .outline()
-                            .xsmall()
+                            .small()
                             .icon(Icons::Pencil)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.deleting_channel = None;
@@ -202,7 +202,7 @@ fn render_channel_row(
                     .child(
                         Button::new(del_id)
                             .outline()
-                            .xsmall()
+                            .small()
                             .icon(Icons::Trash)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.deleting_channel = Some(ch_del_req.clone());
@@ -266,7 +266,7 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
                 .child(
                     Button::new("channel-form-back")
                         .outline()
-                        .xsmall()
+                        .small()
                         .label(t!("common.cancel").to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.channel_form = None;

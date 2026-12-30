@@ -130,7 +130,6 @@ impl ImportReportView {
                                     .min_w_0()
                                     .gap_1p5()
                                     .items_center()
-                                    .cursor_pointer()
                                     .rounded(radius)
                                     .hover(move |this| this.bg(accent))
                                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)))
@@ -154,7 +153,7 @@ impl ImportReportView {
                             .child(
                                 Button::new(("import-report-copy", group_idx * 10_000 + item_idx))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(Icon::new(IconName::Copy))
                                     .tooltip(t!("common.copy").to_string())
                                     .on_click(move |_, window, cx| {

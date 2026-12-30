@@ -237,7 +237,6 @@ impl TransferView {
                     .items_center()
                     .rounded(radius)
                     .text_sm()
-                    .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .child(div().flex_none().child(marked(&project.name, keyword, cx)))
                     .when(!project.description.trim().is_empty(), |this| {
@@ -293,7 +292,6 @@ impl TransferView {
                     .items_center()
                     .rounded(radius)
                     .text_sm()
-                    .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .child(Icon::new(icon).small().text_color(muted))
                     .child(div().flex_none().child(marked(&name, keyword, cx)))
@@ -324,7 +322,7 @@ impl Render for TransferView {
                     .child(
                         Button::new("transfer-back")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::ChevronLeft)
                             .label(t!("transfer.back").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),

@@ -227,7 +227,7 @@ impl Render for DeviceAuthorizeView {
                             .child(
                                 Button::new("device-copy-code")
                                     .outline()
-                                    .xsmall()
+                                    .small()
                                     .icon(Icon::new(if copied { IconName::Check } else { IconName::Copy }))
                                     .label(t!("common.copy").to_string())
                                     .on_click(cx.listener(move |this, _, window, cx| {

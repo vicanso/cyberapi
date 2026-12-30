@@ -12,7 +12,6 @@ use super::{
 };
 use crate::states::{AppStore, Load, WorkspaceState};
 use crate::this_build;
-use crate::views::marked::marked;
 use cyberapi_core::ItemId;
 use cyberapi_core::code::CodeTarget;
 use cyberapi_core::export::ExportFormat;
@@ -140,7 +139,13 @@ impl Render for DraggedItem {
             .text_sm()
             .shadow_lg()
             .child(lead)
-            .child(div().max_w(px(220.)).truncate().font_medium().child(self.name.clone()));
+            .child(
+                div()
+                    .max_w(px(220.))
+                    .overflow_hidden()
+                    .font_medium()
+                    .child(crate::views::ellipsis_text(self.name.clone())),
+            );
         // Offset upper-right from the pointer so full-width row grabs never cover
         // the blue drop dot, horizontal insertion bar, or target row label.
         div().child(
@@ -667,14 +672,14 @@ impl TreePanel {
                         this.cancel_rename(cx);
                     }
                 }))
-                .child(Input::new(&renaming.input).xsmall())
+                .child(Input::new(&renaming.input).small())
                 .into_any_element(),
             _ => div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .overflow_hidden()
                 .when(selected, |this| this.font_medium())
-                .child(marked(&name, state.keyword(), cx))
+                .child(crate::views::ellipsis_marked(&name, state.keyword(), cx))
                 .into_any_element(),
         };
 

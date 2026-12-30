@@ -132,7 +132,7 @@ fn render_comment_header(
                 row.child(
                     Button::new(SharedString::from(format!("comment-del-{}", comment.id)))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(Icons::Trash)
                         .tooltip(t!("comments.delete").to_string())
                         .on_click(move |_, window, cx| on_click(window, cx)),
@@ -163,14 +163,14 @@ fn render_delete_confirm(comment_id: &str, on_cancel: CardAction, on_confirm: Ca
         .child(
             Button::new(SharedString::from(format!("comment-cancel-{comment_id}")))
                 .ghost()
-                .xsmall()
+                .small()
                 .label(t!("common.cancel").to_string())
                 .on_click(move |_, window, cx| on_cancel(window, cx)),
         )
         .child(
             Button::new(SharedString::from(format!("comment-confirm-{comment_id}")))
                 .with_variant(ButtonVariant::Danger)
-                .xsmall()
+                .small()
                 .label(t!("common.delete").to_string())
                 .on_click(move |_, window, cx| on_confirm(window, cx)),
         )

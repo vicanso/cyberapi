@@ -480,18 +480,29 @@ impl PaletteView {
                 .gap_2()
                 .items_center()
                 .overflow_hidden()
-                .child(div().flex_none().max_w(px(240.)).truncate().child(title))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(240.))
+                        .overflow_hidden()
+                        .child(crate::views::ellipsis_text(title)),
+                )
                 .child(
                     div()
                         .w(px(0.))
                         .flex_1()
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .text_color(muted)
-                        .child(path),
+                        .child(crate::views::ellipsis_text(path)),
                 )
                 .into_any_element(),
-            None => div().w(px(0.)).flex_1().truncate().child(title).into_any_element(),
+            None => div()
+                .w(px(0.))
+                .flex_1()
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(title))
+                .into_any_element(),
         };
         h_flex()
             .id(("palette-row", at))
@@ -515,10 +526,10 @@ impl PaletteView {
                     div()
                         .flex_none()
                         .max_w(px(200.))
-                        .truncate()
+                        .overflow_hidden()
                         .text_xs()
                         .text_color(muted)
-                        .child(note),
+                        .child(crate::views::ellipsis_text(note)),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))

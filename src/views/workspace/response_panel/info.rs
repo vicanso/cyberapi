@@ -216,7 +216,7 @@ impl super::ResponsePanel {
                                 this.child(
                                     div().w(px(180.)).child(
                                         Input::new(&self.header_filter)
-                                            .xsmall()
+                                            .small()
                                             .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
                                             .cleanable(true),
                                     ),
@@ -224,7 +224,7 @@ impl super::ResponsePanel {
                                 .child(
                                     Button::new("response-sent-copy-all")
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::Copy)
                                         .label(t!("response.copy_all").to_string())
                                         .disabled(rows.is_empty())
@@ -297,7 +297,7 @@ fn render_sent_body(sent: &SentRequest, cx: &App) -> Option<AnyElement> {
                         this.child(
                             Button::new("response-sent-body-copy")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Copy)
                                 .tooltip(t!("common.copy").to_string())
                                 .on_click(move |_, window, cx| copy(copied_body.clone(), window, cx)),

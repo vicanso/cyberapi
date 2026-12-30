@@ -165,8 +165,8 @@ fn kv_actions_width(layout: KvActionsLayout) -> Rems {
     if icon_slots == 0 && !layout.show_undo {
         return rems(0.);
     }
-    let icons_rem = (icon_slots as f32) * 1.25 + (icon_slots.saturating_sub(1) as f32) * 0.125;
-    let undo_rem = if layout.show_undo { 3.85 } else { 0.0 };
+    let icons_rem = (icon_slots as f32) * 1.5 + (icon_slots.saturating_sub(1) as f32) * 0.125;
+    let undo_rem = if layout.show_undo { 4.25 } else { 0.0 };
     let undo_gap = if layout.show_undo && icon_slots > 0 { 0.125 } else { 0.0 };
     rems(icons_rem + undo_rem + undo_gap + 0.35)
 }
@@ -635,7 +635,6 @@ impl KvEditor {
             if let Some(source) = &hints {
                 template_hints::complete_in(&mut text, source);
             }
-            crate::views::fix_editor_search(cx);
             text
         });
         text.update(cx, |text, cx| text.focus(window, cx));
@@ -758,7 +757,7 @@ impl KvEditor {
         let undo = (!fixed_keys && self.last_removed.is_some()).then(|| {
             Button::new("kv-undo")
                 .ghost()
-                .xsmall()
+                .small()
                 .compact()
                 .icon(gpui_kit::assets::IconName::Undo2)
                 .label(t!("undo.undo").to_string())
@@ -769,7 +768,7 @@ impl KvEditor {
             let (view, presets) = (cx.entity().downgrade(), self.options.presets);
             Button::new("kv-presets")
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(gpui_kit::assets::IconName::ListPlus)
                 .tooltip(t!("editor.common_headers").to_string())
                 .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
@@ -802,8 +801,8 @@ impl KvEditor {
         let (border, muted) = (theme.border, theme.muted_foreground);
         let cell = move || div().h_full().flex().items_center().border_l_1().border_color(border);
         h_flex()
-            .min_h(px(26.))
-            .h(rems(1.86))
+            .min_h(px(28.))
+            .h(rems(2.0))
             .bg(theme.muted)
             .text_xs()
             .text_color(muted)
@@ -843,7 +842,7 @@ impl KvEditor {
                                 cell.pr_0p5().justify_between().gap_0p5().child(
                                     Button::new("kv-toggle-desc")
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::PanelRightOpen)
                                         .tooltip(t!("editor.show_description").to_string())
                                         .on_click(
@@ -867,7 +866,7 @@ impl KvEditor {
                                 .child(
                                     Button::new("kv-toggle-desc")
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::PanelRightClose)
                                         .tooltip(t!("editor.hide_description").to_string())
                                         .on_click(
@@ -911,8 +910,7 @@ impl KvEditor {
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(if is_required { warning } else { muted.opacity(0.35) })
             .when(!fixed_keys, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.text_color(if is_required { warning } else { muted.opacity(0.8) }))
+                el.hover(|s| s.text_color(if is_required { warning } else { muted.opacity(0.8) }))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_required(index, cx)))
             })
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(req_tip.clone()).build(window, cx))
@@ -1027,7 +1025,7 @@ impl KvEditor {
         });
         let remove = Button::new(("kv-remove", index))
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::Close)
             .tooltip(SharedString::from(t!("common.delete").to_string()))
             .on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx)));
@@ -1082,7 +1080,7 @@ impl KvEditor {
                             this.child(
                                 Button::new(("kv-file", index))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(gpui_kit::assets::IconName::Paperclip)
                                     .selected(file_value.is_some())
                                     .tooltip(tip)
@@ -1102,7 +1100,7 @@ impl Render for KvEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toggle = Button::new("kv-bulk")
             .ghost()
-            .xsmall()
+            .small()
             .icon(if self.bulk.is_some() {
                 gpui_kit::assets::IconName::Table
             } else {
@@ -1296,6 +1294,41 @@ mod tests {
         assert!(!list[0].enabled && list[1].enabled);
     }
 
+    #[gpui_kit::test]
+    async fn bulk_editor_search_appends_typed_characters_without_reselecting(cx: &mut TestAppContext) {
+        let initial = [
+            KvParam {
+                key: "X-A".into(),
+                value: "1".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            KvParam {
+                key: "X-B".into(),
+                value: "2".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+        let (window, editor) = open_kv(cx, &initial, 800., 16., false);
+
+        let bulk_text = cx
+            .update_window(window, |_, window, cx| {
+                editor.update(cx, |kv, cx| kv.toggle_bulk(window, cx));
+                window.render_frame(cx);
+                let bulk_text = editor.read(cx).bulk.as_ref().expect("bulk mode").text.clone();
+                let bulk_id = ("input", bulk_text.entity_id());
+                bulk_text.update(cx, |input, cx| input.open_search(false, cx));
+                window.render_frame(cx);
+                window.click_at(bulk_id, gpui_kit::point(px(40.), px(20.)), cx);
+                window.input("X-", cx);
+                bulk_text
+            })
+            .expect("window open");
+
+        assert_eq!(cx.read(|cx| bulk_text.read(cx).search_session().query.clone()), "X-");
+    }
+
     #[test]
     fn restore_row_index_clamps_to_data_rows() {
         assert_eq!(restore_row_index(0, 2), 0);
@@ -1328,7 +1361,7 @@ mod tests {
                 fixed_keys: false,
                 ..base
             }),
-            rems(1.6)
+            rems(1.85)
         );
         assert_eq!(
             kv_actions_width(KvActionsLayout {
@@ -1336,7 +1369,7 @@ mod tests {
                 has_presets: true,
                 ..base
             }),
-            rems(2.975)
+            rems(3.475)
         );
         assert!(
             kv_actions_width(KvActionsLayout {

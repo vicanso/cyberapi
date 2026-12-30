@@ -475,7 +475,7 @@ impl Render for LoadView {
                                 row.child(
                                     Button::new("load-export-json")
                                         .outline()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::Download)
                                         .label(t!("load.export_json").to_string())
                                         .on_click(
@@ -485,7 +485,7 @@ impl Render for LoadView {
                                 .child(
                                     Button::new("load-export-html")
                                         .outline()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::Download)
                                         .label(t!("load.export_html").to_string())
                                         .on_click(

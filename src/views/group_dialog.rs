@@ -41,7 +41,7 @@ pub fn open_group_dialog(
             let (name, on_ok) = (name.clone(), on_ok.clone());
             Button::new(("group-pick", index))
                 .outline()
-                .xsmall()
+                .small()
                 .label(name.clone())
                 .on_click(move |_, window, cx| {
                     on_ok(name.clone(), cx);

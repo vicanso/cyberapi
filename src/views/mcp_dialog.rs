@@ -282,7 +282,7 @@ impl McpTokens {
                             .child(
                                 Button::new("mcp-local-copy-token")
                                     .outline()
-                                    .xsmall()
+                                    .small()
                                     .icon(IconName::Copy)
                                     .label(t!("common.copy").to_string())
                                     .on_click(move |_, window, cx| copy(&secret_copy, window, cx)),
@@ -290,7 +290,7 @@ impl McpTokens {
                             .child(
                                 Button::new("mcp-local-rotate-token")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(t!("mcp.local_rotate").to_string())
                                     .on_click(move |_, _, cx| {
                                         local_rotate.update(cx, |local, cx| local.rotate_token(cx));
@@ -314,7 +314,7 @@ impl McpTokens {
                             .child(
                                 Button::new("mcp-local-copy-command")
                                     .outline()
-                                    .xsmall()
+                                    .small()
                                     .icon(IconName::Copy)
                                     .label(t!("common.copy").to_string())
                                     .on_click(move |_, window, cx| copy(&command_copy, window, cx)),
@@ -463,7 +463,7 @@ impl McpTokens {
                 .child(
                     Button::new(id)
                         .outline()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Copy)
                         .label(t!("common.copy").to_string())
                         .on_click(move |_, window, cx| copy(&copied, window, cx)),
@@ -511,7 +511,7 @@ impl McpTokens {
             .child(
                 Button::new(("mcp-revoke", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(t!("mcp.revoke").to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.revoking = Some(id.clone());

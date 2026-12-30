@@ -21,7 +21,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px,
+    Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -831,9 +831,18 @@ impl Render for VariablesEditor {
                     // The request's key / value table (`KvEditor`): fields in
                     // its cells without frames, the lines drawing the grid.
                     let cell = move || div().h_full().flex().items_center().border_l_1().border_color(border);
-                    let actions = move || h_flex().w(px(56.)).flex_none().justify_end().pr_0p5();
+                    let actions = move || {
+                        h_flex()
+                            .w(rems(3.5))
+                            .flex_none()
+                            .justify_end()
+                            .items_center()
+                            .gap_0p5()
+                            .pr_0p5()
+                    };
                     let header = h_flex()
-                        .h(px(26.))
+                        .min_h(px(28.))
+                        .h(rems(2.0))
                         .bg(theme.muted)
                         .text_xs()
                         .text_color(muted)
@@ -861,7 +870,8 @@ impl Render for VariablesEditor {
                             Some(
                                 h_flex()
                                     .id(("variable", index))
-                                    .h(px(30.))
+                                    .min_h(px(30.))
+                                    .h(rems(2.14))
                                     .items_center()
                                     .border_t_1()
                                     .border_color(border)
@@ -900,7 +910,7 @@ impl Render for VariablesEditor {
                                             actions()
                                                 .child(
                                                     Button::new(("variable-secret", index))
-                                                        .xsmall()
+                                                        .small()
                                                         .ghost()
                                                         .icon(match secret {
                                                             true => gpui_kit::assets::IconName::Lock,
@@ -918,7 +928,7 @@ impl Render for VariablesEditor {
                                                 )
                                                 .child(
                                                     Button::new(("variable-delete", index))
-                                                        .xsmall()
+                                                        .small()
                                                         .ghost()
                                                         .icon(IconName::Close)
                                                         .tooltip(t!("common.delete").to_string())

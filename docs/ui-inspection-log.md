@@ -17,7 +17,7 @@
 | AT-3 | 响应面板保留自定义查找栏 | 响应编辑器保持 `.searchable(false)` + 自定义搜索栏（配合 `shown_filter` / JSONPath 提示），不启用组件库内置悬浮查找框。 | [response_panel.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/response_panel.rs) |
 | AT-4 | 弹窗内二次确认用内联确认 | 虽 `gpui-kit 0.11.0` 已支持叠层弹窗，为避免视觉遮罩过重与焦点链混乱，弹窗内危险操作仍优先使用 `inline_confirm`。 | [inline_confirm.rs](file:///Users/tree/github/cyberapi-gpui/src/views/inline_confirm.rs) |
 | AT-5 | 网页端桌面专属能力隐藏/禁发 | 网页版因浏览器限制与安全边界，对 Mock、压测、独立窗口、客户端证书、本地文件/`env(...)`、WebSocket 与 gRPC 双向流等能力通过 `this_build::*` 诚实隐藏或提示不可用。 | [this_build.rs](file:///Users/tree/github/cyberapi-gpui/src/this_build.rs) |
-| AT-6 | `views::fix_editor_search` 历史规避待清理 | `gpui-kit 0.11.0` 已在 `overlay.rs` 修复 `anchor_offset` 回显全选问题；旧调用点暂保留，待实机验证后统一清理。 | [views.rs](file:///Users/tree/github/cyberapi-gpui/src/views.rs#L123-L132) |
+| AT-6 | `views::fix_editor_search` 历史规避已清理 | `gpui-kit 1.2.0` 已在 `overlay.rs` 修复 `anchor_offset` 回显全选问题；Round 7 已移除 `views::fix_editor_search` 全部 12 处调用并在 `kv_editor.rs` 补入连续输入查找词的回归测试。 | [kv_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/kv_editor.rs#L1301-L1330) |
 
 ---
 
@@ -25,6 +25,7 @@
 
 | 轮次 | 日期 | Commit | 覆盖范围 | P0 / P1 / P2 | 结论 |
 | --- | --- | --- | --- | --- | --- |
+| Round 7 | 2026-12-31 | 次级面板、弹窗、统一省略号与 `AT-6` 清理第二轮打磨（基线 `b563061`） | 桌面端首页（长标题/长描述浅深色）、工作区次级标签页（`Params`/`KvEditor`、`Assertions`、`Scripts`、`Docs` 浅深色）、`900×600` + `18px` 中英文极值窄窗（`Query` & `Assertions`）、Retina 真窗 8+3 场景与单测回归 | 0 / 2 / 1（3/3 已验证） | 完成次级编辑器与弹窗控件从 `.xsmall()` 升级 `.small()`、标题栏徽章 `26px` 对齐、断言行中/窄窗响应式两行折叠、`EllipsisText` 统一下沉、非链接 `.cursor_pointer()` 清理与 `AT-6` 规避移除，全部 11 张真窗截图复验通过 |
 | Round 6 | 2026-12-31 | Apple Design & GPUI Kit Design Guides UI/UX 总体优化（基线 `d3ac0a5`） | 桌面端首页（空态 / 浅色 / 深色 / `900×600` + `18px`）、工作区（HTTP 浅深 / GraphQL 深色 / `900×600` + `18px` `en` 浅色与 `zh-CN` 深色）、Retina 真窗 9 场景与局部裁剪复验 | 0 / 2 / 1（3/3 已验证） | 参照 `apple-design` 与 GPUI Kit Design Guides 完成首页按钮热区、标题栏与选择器可点击性、卡片对齐脊线与长描述省略号、工作区同心圆角/子工具栏字阶与深色表面阴影校准及 `dashboard.rs` 拆分，9 场景实机复验通过 |
 | Round 5 | 2026-12-18 | Apple Design 全量 UI 操作巡检（基线 `77e20df`） | 桌面端空态/首页（浅深 + 右键菜单 + 离线云标）、工作区（半透明浅深 + 实色回退）、拖拽中途帧（标签栏/接口树）、抽屉（`Recent`/`Shortcuts`）、`⌘K` 命令面板、居中弹窗（变量/生产环境确认）、设置窗（外观/本地数据 `inline_confirm`）、独立窗口、`900×600` + `18px`（`en`/`zh-CN`）及配套 Web HTML（登录页/导出文档窄宽屏） | 0 / 5 / 7（12/12 已验证） | 基于 `apple-design` 16 项准则实机截图沉淀 5 项 P1 与 7 项 P2 优化点已全部修复并在隔离真窗口与浏览器复验通过 |
 | Round 4 | 2026-12-12 | 发版前全量 QA 与窄窗 `18px` 修复（基线 `44fa612`） | 桌面端空态/首页（浅深）/空工作区/HTTP（浅深）/GraphQL/gRPC/WS/SSE/Scratch + `900×600` 窄窗与 `18px` 最大字号（`en` / `zh-CN`）+ `F6`/`F18` + `bridge` 9 矩阵 + CLI E2E | 0 / 0 / 2（2/2 已验证） | 2 个极端窄窗 `900×600` + `18px` 自适应排版问题已修复并在隔离真窗口复验通过，`1280×820` 常规布局无回归 |
@@ -54,6 +55,23 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R1-01 | P1 | 视觉与布局 | 示例：描述具体现象与触发步骤 | `src/views/...:123` | `01-shot.png` -> `01-fixed.png` | 待修复 / 已验证 |
 ```
+
+---
+
+### Round 7 — 2026-12-31（次级面板、弹窗、统一省略号与 `AT-6` 清理第二轮打磨，基线 `b563061`）
+
+- **环境**：macOS / Desktop Debug（`CYBERAPI_DATA_DIR=/tmp/cyberapi-inspect-r7-*`，隔离 `CYBERAPI_LEGACY_DIR=.../no-legacy`）；全部临时目录与进程已按规范清理，未触及用户运行中的 `/Applications/CyberAPI.app`。
+- **覆盖矩阵**（Retina 真窗口 8 场景首轮 + 3 场景响应式断言复验）：
+  - 首页（展开折叠组以核对超长中英文标题/描述截断）：`01-dashboard-light-14px.png`、`02-dashboard-dark-14px.png`
+  - 工作区次级标签页（`1280×820` `14px`）：`03-workspace-kv-light-14px.png`（`Query` `KvEditor` + 置顶超长名称截断 + 左侧树超长目录/接口截断）、`04-workspace-assertions-dark-14px.png` -> 复验 `04-workspace-assertions-dark-14px-fixed.png`、`05-workspace-scripts-light-14px.png`、`06-workspace-docs-dark-14px.png`
+  - 极值窄窗（`900×600` + `18px`）：`07-workspace-narrow-zh-18px-dark.png`（`zh-CN` `Query`）、`08-workspace-narrow-en-18px-light.png` -> 复验 `08-workspace-narrow-en-18px-light-fixed.png`、`09-workspace-narrow-zh-18px-assertions-dark.png`
+- **日志健康**：`stderr-*.log` 均为空，`logs/cyberapi-dev.log.*` 内 **0 panic、0 `ERROR`**（仅含组件库初始化探针 `"gpui-kit-font-that-is-not-installed"` 一条预期 `WARN`）。
+
+| ID | 级别 | 维度 | 优化内容、实测发现与复验结论 | 源码位置 | 截图 / 复验 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| R7-01 | P1 | 次级编辑器/弹窗热区升级与断言行响应式折叠 | 标题栏 `mentions-chip` 与 `title-update` 统一对齐 `TITLEBAR_CONTROL_HEIGHT`（`26px`）；全量审计并将工作区次级标签页（`KvEditor`、`AssertionsEditor`、`ScriptFields`、`SharedScriptEditor`、`DocsEditor`、内联重命名、`ResponsePanel`/`Body`/`Headers`/`Info`/`Media`、`ConsolePanel`、`AiStreamView`、`CommentsPanel`/`Card`）及管理弹窗（`Variables`、`RuntimeVars`、`Run`/`RunRecords`、`Load`/`Charts`、`Monitors`/`Channels`/`Form`、`Versions`、`Source`/`Settings`/`ImportReport`/`Mock`/`Transfer`/`Device`/`Mcp`/`Teams`/`Access`/`Accounts`/`SelfCheck`/`About`/`Group`/`Invites`/`Certificates`）中非徽章/非紧凑内置关闭钮的 `.xsmall()` 控件统一升级至 `.small()`（`KvEditor` 表头同步升至 `28px`、`AccountsEditor` 尾列改用 `rems(9.5)`）；实拍 `04` 与 `08` 发现 `AssertionsEditor` 在 `.small()` 控件下固定列宽会把中/窄分栏里的路径与期望值输入框挤至 `0px`，遂补充宽度探测与 `<28rem`/`<38rem` 两级响应式两行折叠布局及提取行堆叠并复验通过。 | [assertions_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/assertions_editor.rs), [kv_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/kv_editor.rs), [scripts_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/scripts_editor.rs), [shared_script_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/shared_script_editor.rs), [docs_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/docs_editor.rs), [console_panel.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/console_panel.rs), [mentions_popover.rs](file:///Users/tree/github/cyberapi-gpui/src/views/mentions_popover.rs), [update_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/update_dialog.rs), [accounts_dialog.rs](file:///Users/tree/github/cyberapi-gpui/src/views/accounts_dialog.rs) | `03`、`05`、`06`、`07`、`04` -> `04-workspace-assertions-dark-14px-fixed.png`、`08` -> `08-workspace-narrow-en-18px-light-fixed.png`、`09-workspace-narrow-zh-18px-assertions-dark.png` | 已验证 |
+| R7-02 | P1 | 共享 `EllipsisText` 单行省略号与搜索高亮下沉 | 新建共享 `Element` 组件 `EllipsisText`（`ellipsis_text` / `ellipsis_marked`），先折叠换行再用 `TextSystem::shape_line` 与 `truncate_text_to_width` 按真实字形宽度计算并在可见前缀内精确切分搜索高亮 `TextRun`；替换首页卡片标题/描述/页脚、左侧接口树行与拖拽浮层、标签栏/置顶栏与其全量菜单与拖拽浮层、`⌘K` 命令面板及项目/分离窗口标题栏共 8 处模块中的 `.truncate()` 与手写 `canvas`，并补充单元测试与 GPUI 渲染测试。 | [ellipsis_text.rs](file:///Users/tree/github/cyberapi-gpui/src/views/ellipsis_text.rs), [views.rs](file:///Users/tree/github/cyberapi-gpui/src/views.rs), [card.rs](file:///Users/tree/github/cyberapi-gpui/src/views/dashboard/card.rs), [tree_panel.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/tree_panel.rs), [tabs.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/tabs.rs), [pins.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/pins.rs), [palette.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/palette.rs), [project_title.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/project_title.rs), [apart_window.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/apart_window.rs) | `01`–`09` 全场景中文/混排标签稳定显示 `…` 与高光 | 已验证 |
+| R7-03 | P2 | 次级弹窗指针规范统一与 `AT-6` 规避清理 | 移除 18 个次级面板与弹窗中 21 处非链接行、折叠头与开关按钮上的 `.cursor_pointer()`（仅保留 [schema_browser.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/schema_browser.rs) 两处带下划线文本跳转链接）；确认 `gpui-kit 1.2.0` 已修复 `overlay.rs` 查找回显重选缺陷后，删除 `views::fix_editor_search` 定义及全部 12 处调用点，并在 `kv_editor.rs` 新增批量编辑器查找框连续输入 `"X-"` 不被全选覆盖的 GPUI 集成测试。 | [views.rs](file:///Users/tree/github/cyberapi-gpui/src/views.rs), [kv_editor.rs](file:///Users/tree/github/cyberapi-gpui/src/views/kv_editor.rs#L1301-L1330), [schema_browser.rs](file:///Users/tree/github/cyberapi-gpui/src/views/workspace/schema_browser.rs#L200-L260) | `cargo test --all` 与 `make lint-fast` 回归通过 | 已验证 |
 
 ---
 

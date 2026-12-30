@@ -34,6 +34,9 @@ pub fn mentions_chip(cx: &App) -> Option<AnyElement> {
     let mut trigger = Button::new("title-mentions")
         .ghost()
         .small()
+        .min_w(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+        .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+        .h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
         .icon(icon)
         .tooltip(t!("comments.mentions_tooltip").to_string());
     if count > 0 {
@@ -88,7 +91,7 @@ fn render_popover_header(mentions: &Entity<UnreadMentionsState>, loading: bool, 
                 .child(
                     Button::new("mentions-refresh")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(Icons::RefreshCw)
                         .loading(loading)
                         .tooltip(t!("comments.refresh").to_string())
@@ -97,7 +100,7 @@ fn render_popover_header(mentions: &Entity<UnreadMentionsState>, loading: bool, 
                 .child(
                     Button::new("mentions-mark-all")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(t!("comments.mark_all_read").to_string())
                         .disabled(empty)
                         .on_click(move |_, _, cx| mark_all_entity.update(cx, |m, cx| m.mark_all_read(cx))),
@@ -180,7 +183,6 @@ fn render_mention_row(mention: CommentMention, popover: WeakEntity<PopoverState>
         .rounded_md()
         .border_1()
         .border_color(border)
-        .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(move |_, window, cx| {
             let _ = popover.update(cx, |pop, cx| pop.dismiss(window, cx));

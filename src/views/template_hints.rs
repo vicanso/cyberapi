@@ -474,7 +474,6 @@ impl FieldHints {
                 .gap_3()
                 .rounded(radius)
                 .text_sm()
-                .cursor_pointer()
                 .when(index == self.selected, |row| row.bg(marked))
                 .hover(|style| style.bg(marked))
                 // Down, not up: the field keeps its focus, and the list

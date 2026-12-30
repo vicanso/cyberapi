@@ -170,7 +170,6 @@ impl SchemaBrowser {
             .gap_2()
             .items_center()
             .rounded(theme.radius)
-            .cursor_pointer()
             .when(picked, |this| this.bg(theme.accent))
             .hover(|this| this.bg(theme.accent))
             .active({

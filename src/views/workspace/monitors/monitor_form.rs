@@ -227,7 +227,7 @@ fn render_form_header(editing: bool, cx: &mut Context<super::MonitorsView>) -> A
         .child(
             Button::new("monitor-form-back")
                 .outline()
-                .xsmall()
+                .small()
                 .label(t!("common.cancel").to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.monitor_form = None;
@@ -390,7 +390,7 @@ fn render_cron_section(
         let input = form.cron.clone();
         Button::new(SharedString::from(format!("cron-preset-{label}")))
             .outline()
-            .xsmall()
+            .small()
             .label(label)
             .on_click(move |_, window, cx| {
                 input.update(cx, |s, cx| s.set_value(expr, window, cx));

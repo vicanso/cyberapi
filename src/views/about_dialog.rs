@@ -92,7 +92,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
                 .child(
                     Button::new("about-copy-commit")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(Icon::new(if is_copied { IconName::Check } else { IconName::Copy }))
                         .tooltip(copy_tip)
                         .on_click(move |_, window, cx| {
