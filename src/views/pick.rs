@@ -3,8 +3,8 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, h_flex};
-use gpui_kit::{Anchor, App, ElementId, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::{Anchor, App, ElementId, IntoElement, Styled as _, Window, rems};
 use std::rc::Rc;
 
 pub fn pick<T: PartialEq + Clone + 'static>(
@@ -18,14 +18,11 @@ pub fn pick<T: PartialEq + Clone + 'static>(
     let on_choose = Rc::new(on_choose);
     Button::new(id)
         .outline()
-        .xsmall()
-        .child(
-            h_flex()
-                .gap_1()
-                .items_center()
-                .child(label)
-                .child(Icon::new(IconName::ChevronDown).xsmall()),
-        )
+        .small()
+        .min_h(rems(1.85))
+        .px_2p5()
+        .label(label)
+        .dropdown_caret(true)
         .disabled(disabled)
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
             options.iter().fold(menu, |menu, (value, text)| {

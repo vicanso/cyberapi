@@ -111,7 +111,7 @@ fn header_toggle_button(
     hairline: Hsla,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let slot = h_flex().flex_none().h_full().px_1().items_center().border_b_1();
+    let slot = h_flex().flex_none().h_full().px_1p5().items_center().border_b_1();
     let slot = if border_left {
         slot.border_l_1()
     } else {
@@ -121,8 +121,9 @@ fn header_toggle_button(
         .child(
             Button::new(id)
                 .ghost()
-                .xsmall()
-                .compact()
+                .small()
+                .min_w(gpui_kit::px(28.))
+                .min_h(gpui_kit::px(28.))
                 .icon(icon)
                 .tooltip(tip.clone())
                 .accessibility_label(tip)

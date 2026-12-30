@@ -125,7 +125,7 @@ impl super::ResponsePanel {
                 this.child(
                     Button::new("response-open-page")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::ExternalLink)
                         .tooltip(t!("response.open_page").to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -136,7 +136,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-copy-body")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Copy)
                     .tooltip(t!("response.copy_body").to_string())
                     // The body as text, whole: the editor may
@@ -180,7 +180,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-open-image")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::ExternalLink)
                     .tooltip(t!("response.open_image").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -190,7 +190,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-save-image")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::Download)
                     .tooltip(t!("response.save_body").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -218,7 +218,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-copy-wire")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Copy)
                     .tooltip(t!("response.copy_wire").to_string())
                     // Whole, and masked as it is shown.

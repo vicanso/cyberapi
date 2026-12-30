@@ -287,7 +287,10 @@ impl ApartView {
         let api_handle = self.api.downgrade();
         let workspace = self.workspace.downgrade();
         style_env_button(Button::new("apart-environment-switch"), explicit, production, cx)
-            .xsmall()
+            .small()
+            .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+            .px_2()
+            .dropdown_caret(true)
             .when_some(explicit, |button, color| button.child(env_dot(color, false, cx)))
             .when(explicit.is_none(), |button| button.icon(Icons::Globe))
             .label(label)

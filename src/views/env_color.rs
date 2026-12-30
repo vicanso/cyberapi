@@ -59,7 +59,7 @@ pub fn style_env_button(button: Button, explicit: Option<EnvironmentColor>, prod
     } else if production {
         button.danger()
     } else {
-        button.ghost()
+        button.outline()
     }
 }
 
@@ -93,6 +93,7 @@ pub fn color_picker(
     let is_dark = theme.mode.is_dark();
     let (primary, muted, border, transparent) =
         (theme.primary, theme.muted_foreground, theme.border, theme.transparent);
+    let wash = crate::views::design::active_wash(cx);
     let mut row = h_flex().gap_1().items_center().mr_2().child(
         div()
             .text_xs()
@@ -108,19 +109,25 @@ pub fn color_picker(
         let tip = color_label(choice);
         let pick = on_pick.clone();
         let inner = match choice {
-            Some(color) => div().size(px(12.)).rounded_full().bg(dot_hsla(color, is_dark)),
-            None => div().size(px(12.)).rounded_full().border_1().border_color(muted),
+            Some(color) => div()
+                .size(gpui_kit::rems(0.95))
+                .rounded_full()
+                .bg(dot_hsla(color, is_dark)),
+            None => div()
+                .size(gpui_kit::rems(0.95))
+                .rounded_full()
+                .border_1()
+                .border_color(muted),
         };
         row = row.child(
             div()
                 .id(("env-color-swatch", index))
                 .flex_none()
-                .size(px(18.))
+                .size(gpui_kit::rems(1.57))
                 .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
                 .border_1()
                 .border_color(if selected {
                     primary
@@ -130,6 +137,7 @@ pub fn color_picker(
                     border.opacity(0.45)
                 })
                 .when(selected, |el| el.bg(primary.opacity(0.14)))
+                .active(move |style| style.bg(wash))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(move |_, window, cx| pick(choice, window, cx))
                 .child(inner),

@@ -408,7 +408,7 @@ impl VariablesEditor {
                     .child(
                         Button::new("environment-rename")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(gpui_kit::assets::IconName::Pencil)
                             .label(t!("variables.rename_environment").to_string())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -418,7 +418,7 @@ impl VariablesEditor {
                     .child(
                         Button::new("environment-delete")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(gpui_kit::assets::IconName::Trash)
                             .label(t!("variables.delete_environment").to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {

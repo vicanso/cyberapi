@@ -15,7 +15,7 @@ use crate::views::{open_project_auth, open_variables_dialog};
 use cyberapi_core::environments::EnvironmentColor;
 use cyberapi_core::model::VariableCategory;
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
@@ -86,7 +86,10 @@ impl ProjectTitle {
         let workspace = self.state.downgrade();
         let button = Button::new("environment-switch");
         style_env_button(button, explicit, production, cx)
-            .xsmall()
+            .small()
+            .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+            .px_2()
+            .dropdown_caret(true)
             .when_some(explicit, |button, color| button.child(env_dot(color, false, cx)))
             .when(explicit.is_none(), |button| button.icon(Icons::Globe))
             .label(label)
@@ -241,8 +244,10 @@ impl ProjectTitle {
                 None => crate::views::stop_titlebar_drag(
                     "sync-push-container",
                     Button::new("sync-push")
-                        .ghost()
-                        .xsmall()
+                        .outline()
+                        .small()
+                        .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+                        .px_2()
                         .icon(gpui_kit::assets::IconName::CloudUpload)
                         .label(t!("sync.sync").to_string())
                         .loading(syncing)

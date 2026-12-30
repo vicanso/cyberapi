@@ -546,6 +546,7 @@ impl TreePanel {
                     .child(
                         Input::new(&self.search)
                             .small()
+                            .min_h(crate::views::design::COMPACT_ACTION_MIN)
                             .w_full()
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).text_color(muted)),
@@ -555,6 +556,8 @@ impl TreePanel {
                 Button::new("tree-new")
                     .ghost()
                     .small()
+                    .min_w(crate::views::design::COMPACT_ACTION_MIN)
+                    .min_h(crate::views::design::COMPACT_ACTION_MIN)
                     .icon(IconName::Plus)
                     .tooltip(t!("workspace.new").to_string())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -565,6 +568,8 @@ impl TreePanel {
                 Button::new("tree-more")
                     .ghost()
                     .small()
+                    .min_w(crate::views::design::COMPACT_ACTION_MIN)
+                    .min_h(crate::views::design::COMPACT_ACTION_MIN)
                     .icon(IconName::Ellipsis)
                     .tooltip(t!("workspace.more").to_string())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
@@ -575,6 +580,8 @@ impl TreePanel {
                 Button::new("tree-collapse")
                     .ghost()
                     .small()
+                    .min_w(crate::views::design::COMPACT_ACTION_MIN)
+                    .min_h(crate::views::design::COMPACT_ACTION_MIN)
                     .disabled(!has_open_folder)
                     // Drawing in, as collapsing does; up-and-down reads as
                     // a picker.
@@ -708,7 +715,6 @@ impl TreePanel {
             .rounded(theme.radius)
             .text_sm()
             .when(is_dragging, |this| this.opacity(0.45))
-            .cursor_pointer()
             .when(selected, |this| {
                 let selected_active = crate::views::design::active_selected_bg(cx);
                 this.bg(theme.list_active)
@@ -825,6 +831,8 @@ impl TreePanel {
                                 .ghost()
                                 .xsmall()
                                 .compact()
+                                .min_w(px(22.))
+                                .min_h(px(22.))
                                 .tooltip(tip.clone())
                                 .accessibility_label(tip)
                                 .on_click(cx.listener(move |this, _, _, cx| {

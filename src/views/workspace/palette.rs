@@ -502,7 +502,6 @@ impl PaletteView {
             .items_center()
             .rounded_md()
             .text_sm()
-            .cursor_pointer()
             .when(at == self.chosen, |row| row.bg(accent))
             .hover(move |style| style.bg(accent))
             .active({

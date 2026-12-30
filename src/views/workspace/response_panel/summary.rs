@@ -239,7 +239,6 @@ impl super::ResponsePanel {
             .min_w_0()
             .overflow_hidden()
             .rounded_full()
-            .cursor_pointer()
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .active({
                 let wash = crate::views::design::active_wash(cx);
@@ -263,7 +262,6 @@ impl super::ResponsePanel {
         let sending = api.sending_since().is_some();
         let editable = api.editable();
         let can_restore = !sending && api.can_restore_shown_request();
-        let action_size = layout.action_size();
         let filterable = !sending
             && response.is_some_and(|response| !shows_events(response))
             && self.shown_json(cx)
@@ -275,12 +273,13 @@ impl super::ResponsePanel {
         // tab bar has no room left.
         h_flex()
             .flex_none()
-            .gap_0p5()
+            .when(layout.tight_bar, |row| row.gap_0p5())
+            .when(!layout.tight_bar, |row| row.gap_1())
             .items_center()
             .when(can_restore, |this| {
                 let button = Button::new("response-restore")
                     .secondary()
-                    .xsmall()
+                    .small()
                     .compact()
                     .icon(gpui_kit::assets::IconName::Undo2)
                     .tooltip(t!("response.restore_request_tooltip").to_string())
@@ -295,9 +294,7 @@ impl super::ResponsePanel {
             })
             .when(searchable, |this| {
                 this.child(
-                    Button::new("response-search")
-                        .ghost()
-                        .with_size(action_size)
+                    action_button("response-search", layout)
                         .icon(IconName::Search)
                         .selected(self.searching)
                         .tooltip_with_action(
@@ -310,9 +307,7 @@ impl super::ResponsePanel {
             })
             .when(filterable, |this| {
                 this.child(
-                    Button::new("response-filter")
-                        .ghost()
-                        .with_size(action_size)
+                    action_button("response-filter", layout)
                         .icon(gpui_kit::assets::IconName::Funnel)
                         .selected(self.filtering)
                         .tooltip(t!("response.filter").to_string())
@@ -320,9 +315,7 @@ impl super::ResponsePanel {
                 )
             })
             .child(
-                Button::new("response-copy-markdown")
-                    .ghost()
-                    .with_size(action_size)
+                action_button("response-copy-markdown", layout)
                     .icon(gpui_kit::assets::IconName::BookOpen)
                     .tooltip(t!("docs.copy_markdown").to_string())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -334,17 +327,14 @@ impl super::ResponsePanel {
                         window.push_notification(Notification::success(t!("docs.markdown_copied").to_string()), cx);
                     })),
             )
-            .child(self.render_code_copy_button(action_size, cx))
-            .children(self.render_ai_button(sending, editable, action_size, cx))
-            .child(self.render_history_button(response, editable, can_restore, action_size, cx))
+            .child(self.render_code_copy_button(layout, cx))
+            .children(self.render_ai_button(sending, editable, layout, cx))
+            .child(self.render_history_button(response, editable, can_restore, layout, cx))
             .into_any_element()
     }
 
-    fn render_code_copy_button(&self, action_size: Size, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("response-curl")
-            .ghost()
-            .with_size(action_size)
-            .icon(gpui_kit::assets::IconName::Terminal);
+    fn render_code_copy_button(&self, layout: SummaryLayout, cx: &mut Context<Self>) -> AnyElement {
+        let button = action_button("response-curl", layout).icon(gpui_kit::assets::IconName::Terminal);
         // A gRPC call is a grpcurl command; any other request is
         // offered in every client's code (#69).
         if self.api.read(cx).request().method == HttpMethod::Grpc {
@@ -368,7 +358,7 @@ impl super::ResponsePanel {
         response: Option<&HttpResponse>,
         editable: bool,
         can_restore: bool,
-        action_size: Size,
+        layout: SummaryLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let api = self.api.read(cx);
@@ -384,9 +374,7 @@ impl super::ResponsePanel {
         let history_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             build_history_menu(this.clone(), &entries, shown_id.as_deref(), editable, can_restore, menu)
         };
-        Button::new("response-history")
-            .ghost()
-            .with_size(action_size)
+        action_button("response-history", layout)
             .icon(gpui_kit::assets::IconName::Clock)
             .tooltip(t!("response.history").to_string())
             .disabled(history_empty)
@@ -394,7 +382,7 @@ impl super::ResponsePanel {
             .into_any_element()
     }
 
-    fn render_ai_button(&self, sending: bool, editable: bool, action_size: Size, cx: &App) -> Option<AnyElement> {
+    fn render_ai_button(&self, sending: bool, editable: bool, layout: SummaryLayout, cx: &App) -> Option<AnyElement> {
         if sending {
             return None;
         }
@@ -406,16 +394,11 @@ impl super::ResponsePanel {
             || shown.grpc_status().is_some_and(|g| g.code != 0);
         let has_status = shown.status.is_some();
 
-        let base = |id: &'static str, size: Size| {
-            Button::new(id)
-                .ghost()
-                .with_size(size)
-                .icon(gpui_kit::assets::IconName::WandSparkles)
-        };
+        let base = |id: &'static str| action_button(id, layout).icon(gpui_kit::assets::IconName::WandSparkles);
         if is_error && editable && has_status {
             let (ws, api) = (self.workspace.clone(), self.api.clone());
             Some(
-                base("response-ai", action_size)
+                base("response-ai")
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                         let (ws1, api1, resp1) = (ws.clone(), api.clone(), shown.clone());
                         let (ws2, api2, resp2) = (ws.clone(), api.clone(), shown.clone());
@@ -450,7 +433,7 @@ impl super::ResponsePanel {
         } else if is_error {
             let (ws, api, resp) = (self.workspace.clone(), self.api.clone(), shown);
             Some(
-                base("response-ai-explain", action_size)
+                base("response-ai-explain")
                     .tooltip(t!("ai.explain_error").to_string())
                     .on_click(move |_, window, cx| {
                         super::super::ai_actions::open_explain_error(
@@ -467,7 +450,7 @@ impl super::ResponsePanel {
         } else if editable && has_status {
             let (ws, api, resp) = (self.workspace.clone(), self.api.clone(), shown);
             Some(
-                base("response-ai-assert", action_size)
+                base("response-ai-assert")
                     .tooltip(t!("ai.generate_assertions").to_string())
                     .on_click(move |_, window, cx| {
                         super::super::ai_actions::open_generate_assertions(
@@ -546,6 +529,16 @@ pub(super) fn status_badge_content(response: &HttpResponse, compact: bool, cx: &
     }
 }
 
+fn action_button(id: &'static str, layout: SummaryLayout) -> Button {
+    Button::new(id)
+        .ghost()
+        .with_size(layout.action_size())
+        .when(!layout.tight_bar, |btn| {
+            btn.min_w(crate::views::design::COMPACT_ACTION_MIN)
+                .min_h(crate::views::design::COMPACT_ACTION_MIN)
+        })
+}
+
 /// A status badge in its colour; truncates cleanly rather than slicing mid-glyph
 /// when ultra-narrow.
 fn status_pill(id: &'static str, text: String, tooltip: Option<String>, color: Hsla) -> AnyElement {
@@ -554,8 +547,8 @@ fn status_pill(id: &'static str, text: String, tooltip: Option<String>, color: H
         .flex_none()
         .max_w_full()
         .overflow_hidden()
-        .min_h(px(22.))
-        .h(rems(1.57))
+        .min_h(px(24.))
+        .h(rems(1.65))
         .px_2()
         .items_center()
         .rounded_full()
@@ -581,8 +574,8 @@ fn assertion_pill(passed: usize, total: usize, label: String, compact: bool, col
         .min_w_0()
         .max_w_full()
         .overflow_hidden()
-        .min_h(px(22.))
-        .h(rems(1.57))
+        .min_h(px(24.))
+        .h(rems(1.65))
         .when(compact, |el| {
             el.px_1p5()
                 .gap_1()

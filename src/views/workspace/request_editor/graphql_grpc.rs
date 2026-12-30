@@ -301,15 +301,18 @@ impl RequestEditor {
             None => t!("editor.grpc_no_source").to_string(),
         };
         let toolbar = h_flex()
+            .min_h(px(34.))
             .gap_2()
-            .px_2()
+            .px_3()
             .py_1()
             .items_center()
             .overflow_hidden()
+            .border_b_1()
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 Button::new("grpc-method")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .when(!body.service.is_empty(), |this| this.tooltip(body.path()))
                     .child(
                         h_flex()
@@ -328,7 +331,7 @@ impl RequestEditor {
             .child(
                 Button::new("grpc-reflect")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::ListTree)
                     .label(t!("editor.grpc_reflect").to_string())
                     .loading(loading)
@@ -343,7 +346,7 @@ impl RequestEditor {
                 this.child(
                     Button::new("grpc-import")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(gpui_kit::assets::IconName::FileCode)
                         .label(t!("editor.grpc_import").to_string())
                         .disabled(loading)
@@ -353,7 +356,7 @@ impl RequestEditor {
             .child(
                 Button::new("grpc-example")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::Braces)
                     .tooltip(t!("editor.grpc_example").to_string())
                     .disabled(body.service.is_empty())
@@ -366,7 +369,7 @@ impl RequestEditor {
             .child(
                 Button::new("grpc-format")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::WandSparkles)
                     .tooltip(t!("editor.format").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.format_grpc_message(window, cx))),
@@ -375,7 +378,7 @@ impl RequestEditor {
                 this.child(
                     Button::new("grpc-send-message")
                         .primary()
-                        .xsmall()
+                        .small()
                         .icon(gpui_kit::assets::IconName::Send)
                         .label(t!("editor.ws_send_message").to_string())
                         .disabled(!open || finished)
@@ -386,7 +389,7 @@ impl RequestEditor {
                     this.child(
                         Button::new("grpc-end-send")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(t!("editor.grpc_end_send").to_string())
                             .disabled(!open || finished)
                             .tooltip(t!("editor.grpc_end_send_about").to_string())
@@ -524,9 +527,9 @@ impl RequestEditor {
             .child(div().flex_1().min_h_0().relative().child(editor(&self.graphql.query)))
             .child(
                 h_flex()
-                    .min_h(px(28.))
-                    .h(rems(2.0))
-                    .px_2()
+                    .min_h(px(32.))
+                    .h(rems(2.15))
+                    .px_3()
                     .gap_2()
                     .items_center()
                     .overflow_hidden()
@@ -559,7 +562,7 @@ impl RequestEditor {
                                     .w(rems(12.86))
                                     .min_w(rems(5.))
                                     .flex_initial()
-                                    .child(Input::new(&self.graphql.operation).xsmall()),
+                                    .child(Input::new(&self.graphql.operation).small()),
                             ),
                     ),
             )

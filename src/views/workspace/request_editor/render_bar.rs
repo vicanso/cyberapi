@@ -233,10 +233,10 @@ impl RequestEditor {
             .flex_basis(px(0.))
             .min_w_0()
             .overflow_hidden()
-            .min_h(px(30.))
-            .h(rems(2.14))
+            .min_h(px(32.))
+            .h(rems(2.28))
             .items_center()
-            .rounded(theme.radius)
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.input)
             .bg(theme.background)
@@ -245,6 +245,8 @@ impl RequestEditor {
                     .ghost()
                     .small()
                     .compact()
+                    .min_h(px(26.))
+                    .when(!compact_bar, |btn| btn.px_2())
                     .flex_none()
                     .child(
                         h_flex()
@@ -269,7 +271,9 @@ impl RequestEditor {
             .child(
                 Button::new("request-env")
                     .ghost()
-                    .xsmall()
+                    .small()
+                    .compact()
+                    .min_h(px(24.))
                     .flex_none()
                     .ml_1()
                     .child(match &env {
@@ -389,8 +393,10 @@ impl RequestEditor {
                         .tooltip_with_action(t!("editor.send").to_string(), &SendAction, Some(KEY_CONTEXT))
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 }
+                .min_h(px(26.))
+                .when(!compact_send, |btn| btn.px_2p5())
                 .flex_none()
-                .mr_1(),
+                .mr(px(3.)),
             );
         let can_load = this_build::load_tests()
             && method != HttpMethod::WebSocket
@@ -409,6 +415,7 @@ impl RequestEditor {
                     Button::new("request-load-test")
                         .ghost()
                         .small()
+                        .when(!compact_bar, |btn| btn.min_w(px(28.)).min_h(px(28.)))
                         .flex_none()
                         .icon(gpui_kit::assets::IconName::Gauge)
                         .tooltip(t!("load.menu").to_string())
@@ -591,7 +598,8 @@ impl RequestEditor {
         let muted = cx.theme().muted_foreground;
         let presets = Button::new("editor-share")
             .ghost()
-            .xsmall()
+            .small()
+            .compact()
             .child(
                 h_flex()
                     .gap_1()

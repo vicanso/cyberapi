@@ -236,7 +236,7 @@ impl GlobalHistoryView {
             items.push(
                 Button::new("global-history-reset")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(t!("global_history.reset").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx)))
                     .into_any_element(),
@@ -245,7 +245,7 @@ impl GlobalHistoryView {
         items.push(
             Button::new("global-history-refresh")
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(Icons::RotateCw)
                 .tooltip(t!("global_history.refresh").to_string())
                 .disabled(loading)
@@ -314,7 +314,6 @@ impl GlobalHistoryView {
             .border_1()
             .border_color(hairline)
             .text_sm()
-            .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(wash))
             .child(

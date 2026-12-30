@@ -254,7 +254,8 @@ impl RequestEditor {
         h_flex()
             .id("unresolved-variables-banner")
             .flex_none()
-            .h(px(28.))
+            .min_h(px(32.))
+            .py_1()
             .px_3()
             .gap_2()
             .items_center()
@@ -276,7 +277,8 @@ impl RequestEditor {
             .child(
                 Button::new("open-unresolved-variables")
                     .outline()
-                    .xsmall()
+                    .small()
+                    .compact()
                     .flex_none()
                     .label(t!("editor.open_variables").to_string())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -314,7 +316,8 @@ impl RequestEditor {
                     .join(", ");
                 h_flex()
                     .id(("missing-extraction", index))
-                    .h(px(28.))
+                    .min_h(px(32.))
+                    .py_1()
                     .px_3()
                     .gap_2()
                     .items_center()
@@ -332,7 +335,8 @@ impl RequestEditor {
                     .child(
                         Button::new(("send-producer", index))
                             .outline()
-                            .xsmall()
+                            .small()
+                            .compact()
                             .flex_none()
                             .loading(sending)
                             .disabled(sending)

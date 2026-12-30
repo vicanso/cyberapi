@@ -17,6 +17,12 @@ use gpui_kit::{
 use std::sync::LazyLock;
 use std::time::Duration;
 
+/// Comfortable hit-target height for interactive controls inside the 34px window title bar.
+pub(crate) const TITLEBAR_CONTROL_HEIGHT: Pixels = px(26.);
+
+/// Minimum hit-target square for compact icon buttons in 36px/44px workspace headers.
+pub(crate) const COMPACT_ACTION_MIN: Pixels = px(26.);
+
 /// Applies restrained, developer-tool-grade critically damped motion tokens
 /// across the component library.
 pub(crate) fn apply_motion_tokens(theme: &mut Theme) {
@@ -106,11 +112,12 @@ pub(crate) fn vibrant_muted(cx: &App) -> Hsla {
 }
 
 /// Translucent-aware canvas fill for the dashboard project grid so native
-/// window vibrancy remains visible behind cards without double-blending.
+/// window vibrancy remains softly perceptible without washing out dark-mode
+/// card contrast.
 pub(crate) fn dashboard_surface(cx: &App) -> Hsla {
     let theme = cx.theme();
     if translucent_active(cx) {
-        theme.background.opacity(if theme.is_dark() { 0.64 } else { 0.72 })
+        theme.background.opacity(if theme.is_dark() { 0.94 } else { 0.90 })
     } else {
         theme.background
     }
@@ -150,19 +157,26 @@ pub(crate) fn card_border(cx: &App) -> Hsla {
     if theme.is_dark() {
         gpui_kit::white().opacity(0.09)
     } else {
-        theme.border.opacity(0.85)
+        theme.border.opacity(0.9)
     }
 }
 
-/// Layered resting shadow (and dark-mode top specular catchlight) for cards.
+/// Elevated card border on pointer hover, visually distinct from keyboard focus (`theme.ring`).
+pub(crate) fn card_hover_border(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    theme.foreground.opacity(if theme.is_dark() { 0.22 } else { 0.18 })
+}
+
+/// Layered resting shadow (and dark-mode top specular catchlight) for cards,
+/// calibrated to GPUI's gaussian sigma blur radius.
 pub(crate) fn card_shadow(cx: &App) -> Vec<BoxShadow> {
     if cx.theme().is_dark() {
         vec![
-            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.07)).inset(),
-            BoxShadow::new(px(0.), px(2.), gpui_kit::black().opacity(0.32)).blur_radius(px(8.)),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.06)).inset(),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.18)).blur_radius(px(2.)),
         ]
     } else {
-        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(3.))]
+        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.04)).blur_radius(px(1.5))]
     }
 }
 
@@ -170,11 +184,11 @@ pub(crate) fn card_shadow(cx: &App) -> Vec<BoxShadow> {
 pub(crate) fn card_hover_shadow(cx: &App) -> Vec<BoxShadow> {
     if cx.theme().is_dark() {
         vec![
-            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.11)).inset(),
-            BoxShadow::new(px(0.), px(4.), gpui_kit::black().opacity(0.42)).blur_radius(px(14.)),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.10)).inset(),
+            BoxShadow::new(px(0.), px(2.), gpui_kit::black().opacity(0.26)).blur_radius(px(4.5)),
         ]
     } else {
-        vec![BoxShadow::new(px(0.), px(3.), gpui_kit::black().opacity(0.08)).blur_radius(px(10.))]
+        vec![BoxShadow::new(px(0.), px(2.), gpui_kit::black().opacity(0.07)).blur_radius(px(4.))]
     }
 }
 

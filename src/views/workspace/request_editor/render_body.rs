@@ -90,14 +90,17 @@ impl RequestEditor {
         let open = self.api.read(cx).socket_open();
         let muted = cx.theme().muted_foreground;
         let toolbar = h_flex()
+            .min_h(px(34.))
             .gap_2()
-            .px_2()
+            .px_3()
             .py_1()
             .items_center()
+            .border_b_1()
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 Button::new("ws-send-message")
                     .primary()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::Send)
                     .label(t!("editor.ws_send_message").to_string())
                     .disabled(!open)
@@ -108,7 +111,7 @@ impl RequestEditor {
                 this.child(
                     Button::new("body-format")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(gpui_kit::assets::IconName::WandSparkles)
                         .label(t!("editor.format").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.format_json(window, cx))),
@@ -165,14 +168,17 @@ impl RequestEditor {
             })
         };
         let toolbar = h_flex()
+            .min_h(px(34.))
             .gap_2()
-            .px_2()
+            .px_3()
             .py_1()
             .items_center()
+            .border_b_1()
+            .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 Button::new("body-type")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .child(
                         h_flex()
                             .gap_1()
@@ -196,7 +202,7 @@ impl RequestEditor {
                 this.child(
                     Button::new("body-format")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(gpui_kit::assets::IconName::WandSparkles)
                         .label(t!("editor.format").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.format_json(window, cx))),
@@ -205,7 +211,7 @@ impl RequestEditor {
                     this.child(
                         Button::new("body-sample")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(gpui_kit::assets::IconName::Braces)
                             .label(t!("editor.generate_sample").to_string())
                             .tooltip(t!("editor.generate_sample_about").to_string())
@@ -216,7 +222,7 @@ impl RequestEditor {
                     this.child(
                         Button::new("body-ai-sample")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(gpui_kit::assets::IconName::WandSparkles)
                             .label(t!("ai.generate_body").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.open_ai_sample_body(window, cx))),
@@ -272,7 +278,7 @@ impl RequestEditor {
             this.child(
                 Button::new("body-format-graphql")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::WandSparkles)
                     .label(t!("editor.format").to_string())
                     .tooltip(t!("editor.format_graphql_about").to_string())
@@ -281,7 +287,7 @@ impl RequestEditor {
             .child(
                 Button::new("body-graphql-schema")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(gpui_kit::assets::IconName::ListTree)
                     .label(label)
                     .loading(asking)
@@ -304,7 +310,7 @@ impl RequestEditor {
                 this.child(
                     Button::new("body-graphql-load-sdl")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(gpui_kit::assets::IconName::FileCode)
                         .label(t!("editor.graphql_load_sdl").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.load_graphql_sdl(window, cx))),
@@ -441,7 +447,7 @@ impl RequestEditor {
                             .child(
                                 Button::new("binary-pick")
                                     .outline()
-                                    .xsmall()
+                                    .small()
                                     .icon(Icon::new(gpui_kit::assets::IconName::Paperclip))
                                     .label(t!("editor.choose_file").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.pick_binary_file(window, cx))),
@@ -450,7 +456,7 @@ impl RequestEditor {
                                 this.child(
                                     Button::new("binary-clear")
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .label(t!("editor.binary_clear").to_string())
                                         .on_click(
                                             cx.listener(|this, _, window, cx| this.clear_binary_file(window, cx)),
@@ -512,7 +518,7 @@ impl RequestEditor {
                 row.child(
                     Button::new("save-scratch")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .flex_none()
                         .label(t!("workspace.save_scratch").to_string())
                         .on_click(move |_, window, cx| {

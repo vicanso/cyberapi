@@ -352,7 +352,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-search-prev")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::ChevronUp)
                     .tooltip(t!("response.search_prev").to_string())
                     .disabled(!has_matches)
@@ -364,7 +364,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-search-next")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::ChevronDown)
                     .tooltip(t!("response.search_next").to_string())
                     .disabled(!has_matches)
@@ -376,7 +376,7 @@ impl super::ResponsePanel {
             .child(
                 Button::new("response-search-close")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Close)
                     .tooltip(t!("common.close").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),

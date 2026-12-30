@@ -144,7 +144,9 @@ impl TabsBar {
         let scroll = self.scroll.clone();
         Button::new("api-tabs-all")
             .ghost()
-            .xsmall()
+            .small()
+            .min_w(px(26.))
+            .min_h(px(26.))
             .flex_none()
             .mx_1()
             .icon(IconName::ChevronDown)
@@ -394,15 +396,14 @@ impl Render for TabsBar {
                         .h_full()
                         .ml(part_before)
                         .mr(part_after)
-                        .pl_2p5()
-                        .pr_1()
+                        .pl_3()
+                        .pr_1p5()
                         .gap_1p5()
                         .items_center()
                         .border_r_1()
                         .border_color(border)
                         .text_xs()
                         .when(is_dragging, |tab| tab.opacity(0.45))
-                        .cursor_pointer()
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .on_drag(dragged_tab, move |dragged, offset, _, cx| {
                             let _ = drag_view.update(cx, |this, cx| {
@@ -537,6 +538,8 @@ impl Render for TabsBar {
                                         .ghost()
                                         .xsmall()
                                         .compact()
+                                        .min_w(px(20.))
+                                        .min_h(px(20.))
                                         .icon(IconName::Close)
                                         .tooltip(t!("workspace.close_tab").to_string())
                                         .on_click(cx.listener(move |this, _, _, cx| {

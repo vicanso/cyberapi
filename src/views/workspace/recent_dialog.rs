@@ -71,7 +71,6 @@ impl Render for RecentList {
                             .py_1p5()
                             .rounded_md()
                             .text_sm()
-                            .cursor_pointer()
                             .hover(move |style| style.bg(hover))
                             .active({
                                 let wash = design::active_wash(cx);

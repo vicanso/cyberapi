@@ -440,12 +440,14 @@ impl CyberApi {
                 .min_w_0()
                 .overflow_hidden()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .child(crate::views::stop_titlebar_drag(
                     "title-back-container",
                     Button::new("title-back")
                         .ghost()
-                        .xsmall()
+                        .small()
+                        .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+                        .px_2()
                         .icon(IconName::ArrowLeft)
                         .label(t!("workspace.back").to_string())
                         .on_click(|_, _, cx| {
@@ -522,6 +524,8 @@ impl CyberApi {
         Button::new("title-settings")
             .ghost()
             .small()
+            .min_w(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+            .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
             .icon(IconName::Settings)
             .tooltip(t!("menu.settings").to_string())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, cx| {
