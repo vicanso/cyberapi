@@ -99,13 +99,14 @@ mod browser_worker {
     }
 
     fn worker_url() -> String {
-        let rev = match cyberapi_core::version::COMMIT {
-            Some(commit) if !cyberapi_core::version::VERSION.contains(commit) => {
-                format!("{}-{commit}", cyberapi_core::version::VERSION)
-            }
-            _ => cyberapi_core::version::VERSION.to_string(),
-        };
-        format!("./wasm/script_worker.js?v={rev}")
+        if let Some(win) = browser_window()
+            && let Ok(val) = Reflect::get(&win, &JsValue::from_str("__CYBERAPI_WORKER_URL"))
+            && let Some(url) = val.as_string()
+            && !url.trim().is_empty()
+        {
+            return url;
+        }
+        "./wasm/script_worker.js".to_string()
     }
 
     fn failure_output(

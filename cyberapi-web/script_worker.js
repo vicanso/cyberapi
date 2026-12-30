@@ -19,9 +19,6 @@
   const workerHref = scope.location && typeof scope.location.href === "string"
     ? scope.location.href
     : "";
-  const workerSearch = scope.location && typeof scope.location.search === "string"
-    ? scope.location.search
-    : "";
 
   function lockDownProperty(target, key) {
     if (!target) return;
@@ -85,19 +82,13 @@
   let modulePromise = null;
   let instance = null;
 
+  const WORKER_WASM_PATH = "./cyberapi_script_worker.wasm";
+
   function resolveWasmUrl() {
     if (!workerHref) {
-      return "./cyberapi_script_worker.wasm";
+      return WORKER_WASM_PATH;
     }
-    const baseUrl = new URL("./cyberapi_script_worker.wasm", workerHref);
-    if (workerSearch) {
-      const params = new URLSearchParams(workerSearch);
-      const rev = params.get("wasm_v") || params.get("v");
-      if (rev) {
-        baseUrl.searchParams.set("v", rev);
-      }
-    }
-    return baseUrl.href;
+    return new URL(WORKER_WASM_PATH, workerHref).href;
   }
 
   async function compileWorkerModule() {

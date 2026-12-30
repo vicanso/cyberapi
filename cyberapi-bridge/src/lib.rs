@@ -534,8 +534,27 @@ async fn from_dir(dir: &Path, request: Request, below: &str) -> Response {
         Ok(uri) => uri,
         Err(_) => return static_files::not_found(),
     };
-    match ServeDir::new(dir).try_call(Request::from_parts(parts, body)).await {
-        Ok(response) => response.map(Body::new).into_response(),
+    let mut serve_dir = ServeDir::new(dir).precompressed_br().precompressed_gzip();
+    match serve_dir.try_call(Request::from_parts(parts, body)).await {
+        Ok(response) => {
+            let mut response = response.map(Body::new).into_response();
+            if response.status().is_success()
+                && !response.headers().contains_key(header::CACHE_CONTROL)
+                && let Some(key) = static_files::key_for(below)
+                && let Ok(val) = HeaderValue::from_str(static_files::cache_control_for_key(&key))
+            {
+                response.headers_mut().insert(header::CACHE_CONTROL, val);
+            }
+            response
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            static_files::not_found()
+        }
         Err(error) => internal(error),
     }
 }
@@ -1087,14 +1106,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn static_route_forwards_version_query_for_immutable_caching() {
-        let hash = static_files::embedded_asset_map()
-            .get("fonts/IBMPlexSans.ttf")
-            .expect("font hash")
-            .clone();
+    async fn static_route_applies_immutable_caching_to_fingerprinted_filenames() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("wasm")).expect("wasm dir");
+        std::fs::write(dir.path().join("index.html"), b"<html></html>").expect("index");
+        std::fs::write(dir.path().join("wasm/cyberapi_web_bg.a1b2c3d4e5f6.wasm"), b"raw").expect("wasm");
+        std::fs::write(
+            dir.path().join("wasm/cyberapi_web_bg.a1b2c3d4e5f6.wasm.br"),
+            b"br-bytes",
+        )
+        .expect("wasm.br");
+
+        let www = Arc::new(dir.path().to_path_buf());
         let router = Router::new()
-            .fallback(|request: Request| async move {
-                static_files::serve_with_query(request.headers(), request.uri().path(), request.uri().query())
+            .fallback(move |request: Request| {
+                let www = www.clone();
+                async move {
+                    let path = request.uri().path().to_string();
+                    from_dir(&www, request, &path).await
+                }
             })
             .layer(compression_layer());
 
@@ -1103,7 +1133,8 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(format!("/fonts/IBMPlexSans.ttf?v={hash}"))
+                    .uri("/wasm/cyberapi_web_bg.a1b2c3d4e5f6.wasm")
+                    .header(header::ACCEPT_ENCODING, "gzip, deflate, br")
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -1114,18 +1145,80 @@ mod tests {
             matched.headers()[header::CACHE_CONTROL],
             "public, max-age=31536000, immutable"
         );
+        assert_eq!(matched.headers()[header::CONTENT_ENCODING], "br");
 
-        let unversioned_index = router
+        let wrong_hash = router
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(format!("/?v={hash}"))
+                    .uri("/wasm/cyberapi_web_bg.deadbeef0000.wasm")
                     .body(Body::empty())
                     .expect("request"),
             )
             .await
             .expect("response");
-        assert_eq!(unversioned_index.status(), StatusCode::OK);
-        assert_eq!(unversioned_index.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(wrong_hash.status(), StatusCode::NOT_FOUND);
+
+        let index = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(index.headers()[header::CACHE_CONTROL], "no-cache");
+    }
+
+    #[tokio::test]
+    async fn www_dir_serves_precompressed_br_and_gzip_without_recompressing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("app.wasm"), b"raw-wasm").expect("raw");
+        std::fs::write(dir.path().join("app.wasm.gz"), b"precompressed-gz").expect("gz");
+        std::fs::write(dir.path().join("app.wasm.br"), b"precompressed-br").expect("br");
+
+        let www = Arc::new(dir.path().to_path_buf());
+        let router = Router::new()
+            .fallback(move |request: Request| {
+                let www = www.clone();
+                async move {
+                    let path = request.uri().path().to_string();
+                    from_dir(&www, request, &path).await
+                }
+            })
+            .layer(compression_layer());
+
+        for (accept, expected_encoding, expected_body) in [
+            ("gzip, deflate, br, zstd", "br", b"precompressed-br".as_slice()),
+            ("gzip, deflate, br", "br", b"precompressed-br".as_slice()),
+            ("gzip, deflate", "gzip", b"precompressed-gz".as_slice()),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/app.wasm")
+                        .header(header::ACCEPT_ENCODING, accept)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_ENCODING)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_encoding)
+            );
+            let bytes = response.into_body().collect().await.expect("body").to_bytes();
+            assert_eq!(&bytes[..], expected_body);
+        }
     }
 }

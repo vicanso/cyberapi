@@ -244,12 +244,14 @@
 
   // Every address is relative to the page, so it can be served under a base
   // path. The wasm builds its own requests and the kit's icon URLs on `root`.
-  // Filled by the bridge as it serves this page (`static_files::with_asset_map`).
+  // Filled by the bridge as it serves this page (`static_files::with_asset_map`)
+  // or fetched from `wasm/asset-manifest.json` when hosted statically.
   const root = new URL(".", location.href).href.replace(/\/$/, "");
-  const ASSET_REV = /*ASSET_REV*/{}/*/ASSET_REV*/;
+  let ASSET_REV = /*ASSET_REV*/{}/*/ASSET_REV*/;
   const url = (path) => {
-    const v = ASSET_REV[path.replace(/^\//, "")];
-    return v ? `${root}${path}?v=${v}` : `${root}${path}`;
+    const clean = path.replace(/^\//, "");
+    const mapped = ASSET_REV[clean] || clean;
+    return `${root}/${mapped}`;
   };
 
   // The online docs page is not this shell. A browser that opens
@@ -612,6 +614,21 @@
       for (const id of ["login", "setup", "invite"]) $(id).remove();
       show("loading");
       setBootProgress("stage_downloading");
+      if (Object.keys(ASSET_REV).length === 0) {
+        try {
+          const manifestResp = await fetch(`${root}/wasm/asset-manifest.json`, {
+            cache: "no-cache",
+            credentials: "same-origin",
+          });
+          if (manifestResp.ok) {
+            const loaded = await manifestResp.json();
+            if (loaded && typeof loaded === "object") ASSET_REV = loaded;
+          }
+        } catch {
+          // Dev builds (`make web-bundle`) keep plain filenames and an empty manifest.
+        }
+      }
+      window.__CYBERAPI_WORKER_URL = url("/wasm/script_worker.js");
       // The UI font rides in with the call: the web text system has no fonts
       // of its own, and the first frame measures text.
       // Stream the wasm bytes to drive download progress in parallel with

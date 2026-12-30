@@ -31,7 +31,7 @@ ARG WASI_SDK_VERSION=35.0
 # gcc (from rust:1-bookworm): native QuickJS C compilation via `rquickjs-sys`.
 # python3: scripts/web-bundle.sh. curl: binaryen and wasi-sdk.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates zstd perl make pkg-config \
+    && apt-get install -y --no-install-recommends clang libclang-dev python3 curl ca-certificates brotli perl make pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 RUN arch="$(uname -m)" \

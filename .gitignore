@@ -8,6 +8,9 @@
 cyberapi-web/www/wasm/
 cyberapi-web/www/assets/
 cyberapi-web/www/fonts/JetBrainsMono-*
+cyberapi-web/www/fonts/IBMPlexSans.*.ttf
+cyberapi-web/www/fonts/*.ttf.gz
+cyberapi-web/www/fonts/*.ttf.br
 
 .DS_Store
 .gstack/

@@ -245,7 +245,7 @@ jobs:
             fi
           done
           sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev zstd
+          sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev brotli
           # From GitHub, not apt: Ubuntu's binaryen (108) is older than the
           # wasm a current rustc / wasm-bindgen emits.
           BINARYEN_VERSION=version_132

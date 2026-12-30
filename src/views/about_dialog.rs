@@ -11,24 +11,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Image, ImageFormat, ImageSource, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, img, px, rems,
+    AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, img, px,
+    rems,
 };
 use rust_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
-
-fn app_icon() -> Arc<Image> {
-    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    ICON.get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../../resources/icons/128x128@2x.png").to_vec(),
-        ))
-    })
-    .clone()
-}
 
 /// Opens the standalone About dialog when no other dialog is active on `window`.
 pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
@@ -36,7 +24,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
         return;
     }
     let copied = Rc::new(Cell::new(false));
-    let icon = app_icon();
+    let icon = this_build::app_icon();
     window.open_dialog(cx, move |dialog, _, cx| {
         let copied = copied.clone();
         let icon = icon.clone();
@@ -47,13 +35,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
         let header = h_flex()
             .gap_3()
             .items_center()
-            .child(
-                img(ImageSource::Image(icon))
-                    .w(px(52.))
-                    .h(px(52.))
-                    .rounded_lg()
-                    .flex_none(),
-            )
+            .child(img(icon).w(px(52.)).h(px(52.)).rounded_lg().flex_none())
             .child(
                 v_flex()
                     .gap_0p5()

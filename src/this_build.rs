@@ -4,6 +4,8 @@
 
 mod dir;
 pub use dir::{pick_zip_bytes, picks_directories, read_dir_yaml, write_dir_export};
+mod icon;
+pub use icon::app_icon;
 mod url;
 pub use url::{BrowserHash, DeepLink, accept_external_hash, parse_browser_hash, sync_browser_url, take_deep_link};
 

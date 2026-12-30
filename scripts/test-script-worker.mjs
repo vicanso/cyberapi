@@ -26,8 +26,21 @@ const wasmDir = process.env.CYBERAPI_WASM_DIR
   ? path.resolve(process.env.CYBERAPI_WASM_DIR)
   : path.join(repoRoot, "cyberapi-web/www/wasm");
 
-const workerJsPath = path.join(wasmDir, "script_worker.js");
-const workerWasmPath = path.join(wasmDir, "cyberapi_script_worker.wasm");
+let workerJsName = "script_worker.js";
+let workerWasmName = "cyberapi_script_worker.wasm";
+const manifestPath = path.join(wasmDir, "asset-manifest.json");
+if (fs.existsSync(manifestPath)) {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  if (typeof manifest["wasm/script_worker.js"] === "string") {
+    workerJsName = path.posix.basename(manifest["wasm/script_worker.js"]);
+  }
+  if (typeof manifest["wasm/cyberapi_script_worker.wasm"] === "string") {
+    workerWasmName = path.posix.basename(manifest["wasm/cyberapi_script_worker.wasm"]);
+  }
+}
+
+const workerJsPath = path.join(wasmDir, workerJsName);
+const workerWasmPath = path.join(wasmDir, workerWasmName);
 
 for (const file of [workerJsPath, workerWasmPath]) {
   if (!fs.existsSync(file)) {
@@ -43,13 +56,13 @@ let wasmFetchCount = 0;
 
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url, "http://127.0.0.1");
-  if (reqUrl.pathname === "/sub/wasm/script_worker.js") {
+  if (reqUrl.pathname === `/sub/wasm/${workerJsName}`) {
     jsFetchCount += 1;
     res.writeHead(200, { "content-type": "application/javascript" });
     res.end(workerJsSource);
     return;
   }
-  if (reqUrl.pathname === "/sub/wasm/cyberapi_script_worker.wasm") {
+  if (reqUrl.pathname === `/sub/wasm/${workerWasmName}`) {
     wasmFetchCount += 1;
     res.writeHead(200, { "content-type": "application/wasm" });
     res.end(workerWasmBytes);
@@ -147,7 +160,7 @@ class TestWorkerHarness {
       await this.readyPromise;
       return;
     }
-    const scriptUrl = new URL("./wasm/script_worker.js?v=e2e", `${baseOrigin}/`).href;
+    const scriptUrl = new URL(`./wasm/${workerJsName}`, `${baseOrigin}/`).href;
     const worker = new Worker(WORKER_BOOTSTRAP, {
       eval: true,
       workerData: { scriptUrl },
