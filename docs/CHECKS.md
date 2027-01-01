@@ -96,12 +96,14 @@ cyberapi-cli run --server https://cyberapi.example.com --token "$CYBERAPI_TOKEN"
 
 ## Load test
 
-On the desktop, open **Load test…** from the address bar gauge icon next to **Send**, an API's context menu, an open tab's menu, or the command palette (`⌘/Ctrl-K`) to send that one API over and over (*0.4.1*).
+On the desktop, open **Load test…** from the address bar gauge icon next to **Send**, an API's context menu, an open tab's menu, the **Run…** dialog (**Load test this plan…** when a **Run plan** is selected), or the command palette (`⌘/Ctrl-K`) to load-test either that single API or any saved **Run plan** (*0.4.1*).
 
-- 1 to 50 senders at once. A number of times, up to 100,000, or a duration, up to 10 minutes.
-- As it goes: sends per second, the error rate, the mean, the fastest and the slowest, P50 / P90 / P95 / P99, a live latency distribution histogram and RPS / P95 trend chart, and how many of each status and error. No answer, or an error status, is a failure. Assertions are not checked.
-- Export results as a JSON report or a self-contained HTML report with SVG charts.
-- Variables, cookies and the token are read once at the start. When pre-request scripts exist on the API or its ancestors, each virtual send executes pre-request scripts against a read-only clone of initial session runtime values (never writing back to storage and without running post-response scripts). `{{uuid()}}`, `{{random(…)}}`, `{{randomString(…)}}`, `{{cnName()}}`, `{{cnPhone()}}`, `{{cnIdCard()}}`, `{{now(…)}}`, `{{timestamp()}}` and `{{$random*}}` draw a new value on every send.
+- 1 to 200 senders at once (values above 50 display a non-blocking warning about local file descriptors/ephemeral ports and target server load). Run for a number of sends (up to 100,000) or a duration (up to 10 minutes), with an optional linear **Ramp-up** duration (0–600 seconds; `0` starts all senders immediately).
+- Choose **Target** to switch between the active API and any saved **Run plan** in the project. In scenario mode, each virtual worker runs enabled steps sequentially per iteration using an isolated copy of session runtime values — honoring `StepCondition` skip rules, declarative extractions, and pre/post scripts without ever writing to API history, persisted runtime variables, or cookies.
+- Optional **Assertions** sampling (`None`, `1%`, `10%`, `100%`) evaluates declarative assertions on sampled responses (skipping JSON parsing when unneeded). No answer, an HTTP/gRPC error status, or a failed sampled assertion counts as a failure, and **Assertion pass rate** appears when assertions are checked.
+- As it goes: sends per second, error rate, mean, fastest and slowest, P50 / P90 / P95 / P99, a live latency distribution histogram and RPS / P95 trend chart, and outcome counts.
+- Export raw samples as RFC 4180 **CSV** (with formula-injection protection) or export summary reports as **JSON** or a self-contained **HTML** report with SVG charts.
+- Variables, cookies and tokens are read once at the start. When pre-request scripts exist on the API or its ancestors, each virtual send executes pre-request scripts against a read-only clone of initial session runtime values (never writing back to storage). `{{uuid()}}`, `{{random(…)}}`, `{{randomString(…)}}`, `{{cnName()}}`, `{{cnPhone()}}`, `{{cnIdCard()}}`, `{{now(…)}}`, `{{timestamp()}}` and `{{$random*}}` draw a new value on every send.
 - Redirects are not followed. A Digest challenge is not answered. Nothing is written to the history, and cookies the answers set are not kept.
 - In an environment marked as production, it asks first.
 - The web version has none of this. Its sends go through the server, and an account may have only so many at once.

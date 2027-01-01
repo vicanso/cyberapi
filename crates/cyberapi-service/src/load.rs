@@ -1,32 +1,67 @@
-//! A7 / A7b: a load test of one API (`cyberapi_core::load`): its variables,
-//! the jar's cookies and its token are gathered once, then sent over and over
-//! by the plan's senders at once, each send told as it ends. Dynamic template
-//! functions (`uuid`, `random`, `randomString`, `now`, `timestamp`) are
-//! evaluated afresh for each send when present. What is measured is the one
-//! request: a redirect is not followed and a Digest challenge not answered.
-//! Nothing goes into the history, and no cookie the answers set is kept.
-//! Dropping the future stops it.
+//! A7 / A7b: a load test of one API or a saved `RunPlan` scenario
+//! (`cyberapi_core::load`): its variables, the jar's cookies and its token
+//! are gathered once, then sent over and over by the plan's senders at once
+//! (optionally staggered across `ramp_up_secs`), each send told as it ends.
+//! Dynamic template functions (`uuid`, `random`, `randomString`, `now`,
+//! `timestamp`) are evaluated afresh for each send when present. Nothing goes
+//! into the history, nothing mutates `PrefStore::runtime_values`, and no cookie
+//! the answers set is kept. Dropping the future stops it cleanly.
 
+pub use crate::load_scenario::LoadScenarioStep;
+use crate::load_scenario::run_scenario_load;
 use crate::oauth;
+use crate::run::SleepFn;
 use crate::send::{SendFailure, Sender, add_cookies, boundary, now, prepare_load};
 use crate::send_scripts::{self, PrePhaseArgs, SendMeta, load_variables, merge_variables, runtime_from_pairs};
-use cyberapi_core::cookie::cookie_header;
+use cyberapi_core::assertions::{self, Assertion};
+use cyberapi_core::cookie::{Cookie, cookie_header};
 use cyberapi_core::grpc::{GrpcBody, GrpcStatus};
-use cyberapi_core::load::{Plan, Sample};
+use cyberapi_core::load::{AssertionSample, Limit, Plan, Sample};
 use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest, Variable};
+use cyberapi_core::response::HttpResponse;
 use cyberapi_core::script::{RuntimeValues, ScriptLayer};
-use cyberapi_core::secrets;
+use cyberapi_core::secrets::{self, SecretValues};
 use cyberapi_core::send::{self, PreparedRequest};
 use cyberapi_core::template::{Answers, Draws, Env, Inputs, Op};
 use cyberapi_core::{CollectionId, ItemId, graphql_ws};
+use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Runs `plan` on `request`, the API's as the editor holds it, telling
-/// `report` of each send. `answers` are the reader's to its `prompt`s.
-/// `Err` says why nothing was sent.
+/// A single-API load test target.
+#[derive(Clone, Debug, Default)]
+pub struct LoadSingle {
+    pub request: HttpRequest,
+}
+
+/// What a load test runs: either one API repeatedly or a saved `RunPlan` scenario.
+#[derive(Clone, Debug)]
+pub enum LoadTarget {
+    Single(Box<LoadSingle>),
+    Scenario(Vec<LoadScenarioStep>),
+}
+
+impl LoadTarget {
+    /// Builds a single-API load target.
+    pub fn single(request: HttpRequest) -> Self {
+        Self::Single(Box::new(LoadSingle { request }))
+    }
+}
+
+/// Execution configuration for [`load_with`].
+pub struct LoadExecution {
+    pub collection: CollectionId,
+    pub target: LoadTarget,
+    pub answers: Answers,
+    pub plan: Plan,
+    pub sleep: SleepFn,
+    pub report: Arc<dyn Fn(Sample) + Send + Sync>,
+}
+
+/// Runs `plan` on a single `request`, telling `report` of each send.
+/// Dropping the future stops it. `Err` says why nothing was sent.
 pub async fn load(
     sender: Sender,
     collection: CollectionId,
@@ -35,6 +70,212 @@ pub async fn load(
     plan: Plan,
     report: Arc<dyn Fn(Sample) + Send + Sync>,
 ) -> Result<(), String> {
+    load_with(
+        sender,
+        LoadExecution {
+            collection,
+            target: LoadTarget::single(request),
+            answers,
+            plan,
+            sleep: Arc::new(default_sleep),
+            report,
+        },
+    )
+    .await
+}
+
+/// Runs `exec` against either a single API or a multi-step `RunPlan` scenario,
+/// honoring `plan.worker_delay`, `plan.assertion_sample`, and clean cancellation.
+pub async fn load_with(sender: Sender, mut exec: LoadExecution) -> Result<(), String> {
+    let target = std::mem::replace(&mut exec.target, LoadTarget::Scenario(Vec::new()));
+    match target {
+        LoadTarget::Single(single) => run_single_load(sender, exec, single.request).await,
+        LoadTarget::Scenario(steps) => {
+            run_scenario_load(
+                sender,
+                exec.collection,
+                steps,
+                exec.answers,
+                exec.plan,
+                exec.sleep,
+                exec.report,
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn default_sleep(duration: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    if duration.is_zero() {
+        return Box::pin(async {});
+    }
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        let _ = tx.send(());
+    });
+    Box::pin(async move {
+        let _ = rx.await;
+    })
+}
+
+#[cfg(target_family = "wasm")]
+fn default_sleep(_duration: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async {})
+}
+
+#[derive(Default)]
+pub(crate) struct StopWaiters {
+    stopped: AtomicBool,
+    waiters: Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
+}
+
+impl StopWaiters {
+    pub(crate) fn notify_all(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.waiters.lock() {
+            for tx in guard.drain(..) {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    /// Sleeps for `delay` unless another worker finishes the plan or the timed
+    /// window has already expired. Returns `false` when the worker should exit.
+    pub(crate) async fn wait_or_stop(&self, delay: Duration, sleep: &SleepFn, begun: Instant, plan: &Plan) -> bool {
+        if delay.is_zero() {
+            return !self.stopped.load(Ordering::Acquire);
+        }
+        if let Limit::Seconds(seconds) = plan.limit {
+            let limit = Duration::from_secs(u64::from(seconds));
+            if begun.elapsed() >= limit || delay >= limit {
+                return false;
+            }
+        }
+        let rx = {
+            let Ok(mut guard) = self.waiters.lock() else {
+                return !self.stopped.load(Ordering::Acquire);
+            };
+            if self.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            let (tx, rx) = futures::channel::oneshot::channel();
+            guard.push(tx);
+            rx
+        };
+        let sleep_fut = std::pin::pin!((sleep)(delay));
+        let stop_fut = std::pin::pin!(rx);
+        match futures::future::select(sleep_fut, stop_fut).await {
+            futures::future::Either::Left(((), _)) => !self.stopped.load(Ordering::Acquire),
+            futures::future::Either::Right((_, _)) => false,
+        }
+    }
+}
+
+pub(crate) fn exchange_to_response(
+    request: &HttpRequest,
+    exchange: cyberapi_http::Exchange,
+    took: Duration,
+    url: String,
+) -> HttpResponse {
+    let mut headers = exchange.headers;
+    headers.extend(exchange.trailers);
+    let body = if request.method == HttpMethod::Grpc {
+        let call = GrpcBody::read(&request.body);
+        if call.server_streams() {
+            call.stream_reply(&exchange.body, exchange.stream.as_ref())
+                .map(|(b, _)| b)
+                .unwrap_or(exchange.body)
+        } else {
+            call.reply(&exchange.body)
+                .ok()
+                .flatten()
+                .map(String::into_bytes)
+                .unwrap_or(exchange.body)
+        }
+    } else {
+        exchange.body
+    };
+    HttpResponse {
+        request: request.clone(),
+        url,
+        status: Some(exchange.status),
+        headers,
+        body,
+        body_size: exchange.body_size,
+        latency: took,
+        stream: exchange.stream,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn check_exchange_assertions(
+    request: &HttpRequest,
+    exchange: cyberapi_http::Exchange,
+    took: Duration,
+    sample_mode: AssertionSample,
+    seq: &AtomicU32,
+) -> (bool, bool) {
+    if !request.assertions.iter().any(Assertion::is_active) {
+        return (false, false);
+    }
+    let idx = seq.fetch_add(1, Ordering::Relaxed);
+    if !sample_mode.should_check(idx) {
+        return (false, false);
+    }
+    let response = exchange_to_response(request, exchange, took, String::new());
+    let json = assertions::reads_json(&request.assertions)
+        .then(|| response.body_json())
+        .flatten();
+    let outcomes = assertions::check_all(&request.assertions, &response, json.as_ref(), &request.examples);
+    let (passed, total) = assertions::tally(&outcomes);
+    (true, passed < total)
+}
+
+fn sample_from_exchange(
+    request: &HttpRequest,
+    answered: Result<cyberapi_http::Exchange, cyberapi_http::SendError>,
+    took: Duration,
+    begun: Instant,
+    plan: &Plan,
+    assertion_seq: &AtomicU32,
+    effective_secrets: &cyberapi_core::secrets::SecretValues,
+) -> Sample {
+    match answered {
+        Ok(exchange) => {
+            let status = exchange.status;
+            let grpc_status = (request.method == HttpMethod::Grpc).then(|| grpc_code(&exchange));
+            let size = exchange.body_size;
+            let (assertion_checked, assertion_failed) =
+                check_exchange_assertions(request, exchange, took, plan.assertion_sample, assertion_seq);
+            Sample {
+                at: begun.elapsed(),
+                took,
+                status: Some(status),
+                grpc: grpc_status,
+                error: None,
+                size,
+                step: None,
+                assertion_checked,
+                assertion_failed,
+            }
+        }
+        Err(error) => Sample {
+            at: begun.elapsed(),
+            took,
+            status: None,
+            grpc: None,
+            error: Some(secrets::mask(&error.to_string(), effective_secrets)),
+            size: 0,
+            step: None,
+            assertion_checked: false,
+            assertion_failed: false,
+        },
+    }
+}
+
+async fn run_single_load(sender: Sender, exec: LoadExecution, request: HttpRequest) -> Result<(), String> {
     let refused = match request.method {
         HttpMethod::WebSocket => Some(SendFailure::WebSocket),
         HttpMethod::Grpc if GrpcBody::read(&request.body).client_streams() => Some(SendFailure::GrpcStream),
@@ -46,9 +287,9 @@ pub async fn load(
     let sender = sender.for_request(&request);
     let pre_layers = sender.inherited.pre_layers(&ItemId::default(), "", &request);
     if !pre_layers.is_empty() || !sender.inherited.shared_scripts.is_empty() {
-        return run_scripted_load(sender, collection, request, answers, pre_layers, plan, report).await;
+        return run_scripted_load(sender, exec, request, pre_layers).await;
     }
-    let (mut prepared, template) = prepare_load(&sender, &collection, &request, &answers)
+    let (mut prepared, template) = prepare_load(&sender, &exec.collection, &request, &exec.answers)
         .await
         .map_err(|failure| failure.to_string())?;
     if request.content_type == ContentType::GraphQl && graphql_ws::is_socket_url(&prepared.url) {
@@ -69,61 +310,71 @@ pub async fn load(
     let oauth_header = (signed != oauth::Signed::No)
         .then(|| prepared.header("authorization").map(str::to_string))
         .flatten();
-    let grpc = request.method == HttpMethod::Grpc;
-    let plan = plan.bounded();
+    let plan = exec.plan.bounded();
     let started = AtomicU32::new(0);
+    let assertion_seq = AtomicU32::new(0);
+    let stop_waiters = Arc::new(StopWaiters::default());
     let begun = Instant::now();
-    let one = || async {
-        loop {
-            let turn = started.fetch_add(1, Ordering::Relaxed);
-            if !plan.goes_on(turn, begun.elapsed()) {
-                break;
+    let one = |worker_idx: u32| {
+        let stop_waiters = stop_waiters.clone();
+        let sleep = exec.sleep.clone();
+        let report = exec.report.clone();
+        let prepared = prepared.clone();
+        let template = &template;
+        let sender = &sender;
+        let request = &request;
+        let jar_cookie = &jar_cookie;
+        let oauth_header = &oauth_header;
+        let started = &started;
+        let assertion_seq = &assertion_seq;
+        async move {
+            let delay = plan.worker_delay(worker_idx);
+            if !stop_waiters.wait_or_stop(delay, &sleep, begun, &plan).await {
+                return;
             }
-            let call_prepared = if turn > 0 && (template.dynamic || prepared.aws_sigv4.is_some() || prepared.jwt_bearer)
-            {
-                match template.prepare_again(&sender, &request, turn) {
-                    Ok(mut next) => {
-                        if let Some(cookie) = &jar_cookie
-                            && next.header("cookie").is_none()
-                        {
-                            next.headers.push(("Cookie".into(), cookie.clone()));
-                        }
-                        if let Some(auth) = &oauth_header {
-                            next.headers
-                                .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-                            next.headers.push(("Authorization".into(), auth.clone()));
-                        }
-                        next
-                    }
-                    Err(_) => prepared.clone(),
+            loop {
+                let turn = started.fetch_add(1, Ordering::Relaxed);
+                if !plan.goes_on(turn, begun.elapsed()) {
+                    stop_waiters.notify_all();
+                    break;
                 }
-            } else {
-                prepared.clone()
-            };
-            let at = Instant::now();
-            let answered = sender.engine.send_pooled(call_prepared).await;
-            let took = at.elapsed();
-            report(match answered {
-                Ok(exchange) => Sample {
-                    at: begun.elapsed(),
+                let call_prepared =
+                    if turn > 0 && (template.dynamic || prepared.aws_sigv4.is_some() || prepared.jwt_bearer) {
+                        match template.prepare_again(sender, request, turn) {
+                            Ok(mut next) => {
+                                if let Some(cookie) = jar_cookie
+                                    && next.header("cookie").is_none()
+                                {
+                                    next.headers.push(("Cookie".into(), cookie.clone()));
+                                }
+                                if let Some(auth) = oauth_header {
+                                    next.headers
+                                        .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                                    next.headers.push(("Authorization".into(), auth.clone()));
+                                }
+                                next
+                            }
+                            Err(_) => prepared.clone(),
+                        }
+                    } else {
+                        prepared.clone()
+                    };
+                let at = Instant::now();
+                let answered = sender.engine.send_pooled(call_prepared).await;
+                let took = at.elapsed();
+                report(sample_from_exchange(
+                    request,
+                    answered,
                     took,
-                    status: Some(exchange.status),
-                    grpc: grpc.then(|| grpc_code(&exchange)),
-                    error: None,
-                    size: exchange.body_size,
-                },
-                Err(error) => Sample {
-                    at: begun.elapsed(),
-                    took,
-                    status: None,
-                    grpc: None,
-                    error: Some(secrets::mask(&error.to_string(), &template.effective_secrets)),
-                    size: 0,
-                },
-            });
+                    begun,
+                    &plan,
+                    assertion_seq,
+                    &template.effective_secrets,
+                ));
+            }
         }
     };
-    futures::future::join_all((0..plan.senders_needed()).map(|_| one())).await;
+    futures::future::join_all((0..plan.senders_needed()).map(one)).await;
     Ok(())
 }
 
@@ -220,6 +471,104 @@ async fn prepare_script_load_base(
     })
 }
 
+pub(crate) struct ResolvedPrepCtx<'a> {
+    pub effective_sender: &'a Sender,
+    pub api: &'a ItemId,
+    pub meta: &'a SendMeta,
+    pub effective_req: &'a HttpRequest,
+    pub base_vars: &'a [Variable],
+    pub runtime: RuntimeValues,
+    pub removed_headers: &'a [String],
+    pub responses: &'a HashMap<String, Value>,
+    pub answers: &'a Answers,
+    pub env: &'a Env,
+    pub op: &'a Op,
+    pub utc_offset: i32,
+    pub seed: u64,
+    pub effective_secrets: &'a SecretValues,
+    pub jar_cookies: &'a [Cookie],
+}
+
+pub(crate) async fn prepare_resolved_request(ctx: ResolvedPrepCtx<'_>) -> Result<PreparedRequest, String> {
+    let variables = merge_variables(
+        ctx.base_vars,
+        &ctx.effective_sender.inherited,
+        &ctx.effective_req.variables,
+        &ctx.effective_sender.runtime,
+        &[],
+        ctx.removed_headers,
+    );
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let inputs = Inputs {
+        now: now_epoch,
+        custom: send::custom_and_env_values(&variables),
+        responses: ctx.responses.clone(),
+        answers: ctx.answers.clone(),
+        env: ctx.env.clone(),
+        op: ctx.op.clone(),
+        utc_offset: ctx.utc_offset,
+        draws: Draws::new(ctx.seed),
+        shared: Default::default(),
+    };
+    let _ = send_scripts::resolve_shared_templates(send_scripts::ResolveSharedArgs {
+        sender: ctx.effective_sender,
+        api: ctx.api,
+        meta: ctx.meta,
+        request: ctx.effective_req,
+        base_vars: ctx.base_vars,
+        variables: &variables,
+        runtime: ctx.runtime,
+        row_vars: &[],
+        inputs: &inputs,
+        secrets: ctx.effective_secrets,
+        preloaded_cookies: Some(ctx.jar_cookies),
+    })
+    .await
+    .map_err(|failure| secrets::mask(&failure.to_string(), ctx.effective_secrets))?;
+
+    let mut prepared = {
+        let b = boundary();
+        let (effective_inherited, global_host_mappings) = ctx.effective_sender.effective_host_mappings();
+        let send_cx = send::Context {
+            variables: &variables,
+            template: &inputs,
+            files: ctx.effective_sender.files.as_ref(),
+            user_agent: &ctx.effective_sender.user_agent,
+            timeouts: ctx.effective_sender.timeouts,
+            accept_invalid_certs: ctx.effective_sender.sending.accept_invalid_certs,
+            http_version: ctx.effective_sender.sending.http_version,
+            proxy: &ctx.effective_sender.sending.proxy,
+            boundary: &b,
+            inherited: &effective_inherited,
+            environment: ctx.effective_sender.environment.as_ref().map(|e| e.name.as_str()),
+            host_mappings: global_host_mappings,
+        };
+        send::prepare(ctx.effective_req, &send_cx).map_err(|source| {
+            SendFailure::Prepare {
+                source: secrets::mask_prepare_error(source, ctx.effective_secrets),
+            }
+            .to_string()
+        })?
+    };
+    if ctx.effective_req.content_type == ContentType::GraphQl && graphql_ws::is_socket_url(&prepared.url) {
+        return Err(SendFailure::GraphQlSocket.to_string());
+    }
+    prepared.tls = cyberapi_core::certificates::tls_for(&ctx.effective_sender.sending.certificates, &prepared.url);
+    if prepared.header("cookie").is_none()
+        && let Ok(parsed) = url::Url::parse(&prepared.url)
+        && let Some(cookie) = cookie_header(ctx.jar_cookies, &parsed, now())
+    {
+        prepared.headers.push(("Cookie".into(), cookie));
+    }
+    oauth::sign(ctx.effective_sender, &mut prepared, false)
+        .await
+        .map_err(|error| secrets::mask(&error, ctx.effective_secrets))?;
+    Ok(prepared)
+}
+
 async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32) -> Result<PreparedRequest, String> {
     let api_id = ItemId::default();
     let meta = SendMeta::default();
@@ -240,6 +589,7 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
             base_vars: &base.base_vars,
             runtime: base.initial_runtime.clone(),
             row_vars: &[],
+            preloaded_cookies: Some(&base.jar_cookies),
         })
         .await
         .map_err(|failure| secrets::mask(&failure.to_string(), &base.effective_secrets))?;
@@ -255,625 +605,104 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
         )
     };
     effective_sender.runtime = runtime.to_pairs();
-    let variables = merge_variables(
-        &base.base_vars,
-        &effective_sender.inherited,
-        &effective_req.variables,
-        &effective_sender.runtime,
-        &[],
-        &removed_headers,
-    );
-    let now_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
     let seed = base
         .seed
         .wrapping_add(u64::from(turn).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    let inputs = Inputs {
-        now: now_epoch,
-        custom: send::custom_and_env_values(&variables),
-        responses: base.responses.clone(),
-        answers: base.answers.clone(),
-        env: base.env.clone(),
-        op: base.op.clone(),
-        utc_offset: base.utc_offset,
-        draws: Draws::new(seed),
-        shared: Default::default(),
-    };
-    let _ = send_scripts::resolve_shared_templates(send_scripts::ResolveSharedArgs {
-        sender: &effective_sender,
+    prepare_resolved_request(ResolvedPrepCtx {
+        effective_sender: &effective_sender,
         api: &api_id,
         meta: &meta,
-        request: &effective_req,
+        effective_req: &effective_req,
         base_vars: &base.base_vars,
-        variables: &variables,
         runtime,
-        row_vars: &[],
-        inputs: &inputs,
-        secrets: &base.effective_secrets,
+        removed_headers: &removed_headers,
+        responses: &base.responses,
+        answers: &base.answers,
+        env: &base.env,
+        op: &base.op,
+        utc_offset: base.utc_offset,
+        seed,
+        effective_secrets: &base.effective_secrets,
+        jar_cookies: &base.jar_cookies,
     })
     .await
-    .map_err(|failure| secrets::mask(&failure.to_string(), &base.effective_secrets))?;
-    let mut prepared = {
-        let b = boundary();
-        let (effective_inherited, global_host_mappings) = effective_sender.effective_host_mappings();
-        let cx = send::Context {
-            variables: &variables,
-            template: &inputs,
-            files: effective_sender.files.as_ref(),
-            user_agent: &effective_sender.user_agent,
-            timeouts: effective_sender.timeouts,
-            accept_invalid_certs: effective_sender.sending.accept_invalid_certs,
-            http_version: effective_sender.sending.http_version,
-            proxy: &effective_sender.sending.proxy,
-            boundary: &b,
-            inherited: &effective_inherited,
-            environment: effective_sender.environment.as_ref().map(|e| e.name.as_str()),
-            host_mappings: global_host_mappings,
-        };
-        send::prepare(&effective_req, &cx).map_err(|source| {
-            SendFailure::Prepare {
-                source: secrets::mask_prepare_error(source, &base.effective_secrets),
-            }
-            .to_string()
-        })?
-    };
-    if effective_req.content_type == ContentType::GraphQl && graphql_ws::is_socket_url(&prepared.url) {
-        return Err(SendFailure::GraphQlSocket.to_string());
-    }
-    prepared.tls = cyberapi_core::certificates::tls_for(&effective_sender.sending.certificates, &prepared.url);
-    if prepared.header("cookie").is_none()
-        && let Ok(parsed) = url::Url::parse(&prepared.url)
-        && let Some(cookie) = cookie_header(&base.jar_cookies, &parsed, now())
-    {
-        prepared.headers.push(("Cookie".into(), cookie));
-    }
-    oauth::sign(&effective_sender, &mut prepared, false)
-        .await
-        .map_err(|error| secrets::mask(&error, &base.effective_secrets))?;
-    Ok(prepared)
 }
 
 async fn run_scripted_load(
     sender: Sender,
-    collection: CollectionId,
+    exec: LoadExecution,
     request: HttpRequest,
-    answers: Answers,
     pre_layers: Vec<ScriptLayer>,
-    plan: Plan,
-    report: Arc<dyn Fn(Sample) + Send + Sync>,
 ) -> Result<(), String> {
-    let base = Arc::new(prepare_script_load_base(&sender, &collection, &request, &answers, pre_layers).await?);
-    let plan = plan.bounded();
+    let base =
+        Arc::new(prepare_script_load_base(&sender, &exec.collection, &request, &exec.answers, pre_layers).await?);
+    let plan = exec.plan.bounded();
     let started = AtomicU32::new(0);
+    let assertion_seq = AtomicU32::new(0);
+    let stop_waiters = Arc::new(StopWaiters::default());
     let begun = Instant::now();
-    let one = || async {
-        loop {
-            let turn = started.fetch_add(1, Ordering::Relaxed);
-            if !plan.goes_on(turn, begun.elapsed()) {
-                break;
+    let one = |worker_idx: u32| {
+        let stop_waiters = stop_waiters.clone();
+        let sleep = exec.sleep.clone();
+        let report = exec.report.clone();
+        let base = base.clone();
+        let sender = &sender;
+        let started = &started;
+        let assertion_seq = &assertion_seq;
+        async move {
+            let delay = plan.worker_delay(worker_idx);
+            if !stop_waiters.wait_or_stop(delay, &sleep, begun, &plan).await {
+                return;
             }
-            let sample = match prepare_virtual_turn(&sender, &base, turn).await {
-                Ok(prepared) => {
-                    let at = Instant::now();
-                    let answered = sender.engine.send_pooled(prepared).await;
-                    let took = at.elapsed();
-                    match answered {
-                        Ok(exchange) => Sample {
-                            at: begun.elapsed(),
-                            took,
-                            status: Some(exchange.status),
-                            grpc: (request.method == HttpMethod::Grpc).then(|| grpc_code(&exchange)),
-                            error: None,
-                            size: exchange.body_size,
-                        },
-                        Err(error) => Sample {
-                            at: begun.elapsed(),
-                            took,
-                            status: None,
-                            grpc: None,
-                            error: Some(secrets::mask(&error.to_string(), &base.effective_secrets)),
-                            size: 0,
-                        },
-                    }
+            loop {
+                let turn = started.fetch_add(1, Ordering::Relaxed);
+                if !plan.goes_on(turn, begun.elapsed()) {
+                    stop_waiters.notify_all();
+                    break;
                 }
-                Err(error) => Sample {
-                    at: begun.elapsed(),
-                    took: Duration::ZERO,
-                    status: None,
-                    grpc: None,
-                    error: Some(secrets::mask(&error, &base.effective_secrets)),
-                    size: 0,
-                },
-            };
-            report(sample);
+                let sample = match prepare_virtual_turn(sender, &base, turn).await {
+                    Ok(prepared) => {
+                        let at = Instant::now();
+                        let answered = sender.engine.send_pooled(prepared).await;
+                        let took = at.elapsed();
+                        sample_from_exchange(
+                            &base.request,
+                            answered,
+                            took,
+                            begun,
+                            &plan,
+                            assertion_seq,
+                            &base.effective_secrets,
+                        )
+                    }
+                    Err(error) => Sample {
+                        at: begun.elapsed(),
+                        took: Duration::ZERO,
+                        status: None,
+                        grpc: None,
+                        error: Some(secrets::mask(&error, &base.effective_secrets)),
+                        size: 0,
+                        step: None,
+                        assertion_checked: false,
+                        assertion_failed: false,
+                    },
+                };
+                report(sample);
+            }
         }
     };
-    futures::future::join_all((0..plan.senders_needed()).map(|_| one())).await;
+    futures::future::join_all((0..plan.senders_needed()).map(one)).await;
     Ok(())
 }
 
 /// A gRPC call's status (BUG-8): in the trailers, or the headers of an
 /// answer that is trailers only. None at all is UNKNOWN, as clients take
 /// it.
-fn grpc_code(exchange: &cyberapi_http::Exchange) -> u32 {
+pub(crate) fn grpc_code(exchange: &cyberapi_http::Exchange) -> u32 {
     let ended: Vec<(String, String)> = exchange.headers.iter().chain(&exchange.trailers).cloned().collect();
     GrpcStatus::read(&ended).map_or(2, |status| status.code)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cyberapi_core::load::Limit;
-    use cyberapi_core::model::{ContentType, HttpMethod, KvParam};
-    use cyberapi_core::prefs::{SendPrefs, Timeouts};
-    use cyberapi_core::response::{Exchange, HttpStats};
-    use cyberapi_core::send::PreparedRequest;
-    use cyberapi_core::template::{NoEnv, NoFiles, NoOp};
-    use cyberapi_http::{HttpEngine, SendFuture};
-    use cyberapi_store::{MemoryStore, NewCollection, Storage};
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-
-    #[derive(Default)]
-    struct RecordingEngine {
-        sent: Mutex<Vec<PreparedRequest>>,
-    }
-
-    impl HttpEngine for RecordingEngine {
-        fn send(&self, request: PreparedRequest) -> SendFuture {
-            self.sent.lock().expect("sent").push(request);
-            Box::pin(async {
-                Ok(Exchange {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: b"{}".to_vec(),
-                    body_size: 2,
-                    truncated: false,
-                    stats: HttpStats::default(),
-                    trailers: Vec::new(),
-                    stream: None,
-                    ..Default::default()
-                })
-            })
-        }
-    }
-
-    #[test]
-    fn load_evaluates_dynamic_templates_for_every_send() {
-        futures::executor::block_on(async {
-            let store = Arc::new(MemoryStore::new());
-            let storage = Storage::from_backend(store);
-            let collection = storage
-                .collections()
-                .create(NewCollection {
-                    name: "Demo".into(),
-                    description: String::new(),
-                    owner: None,
-                    id: None,
-                })
-                .await
-                .expect("create collection");
-            let engine = Arc::new(RecordingEngine::default());
-            let sender = Sender {
-                storage,
-                engine: engine.clone(),
-                files: Arc::new(NoFiles("no files")),
-                env: Arc::new(NoEnv("no env")),
-                op: Arc::new(NoOp("no op")),
-                user_agent: "CyberAPI/test".into(),
-                timeouts: Timeouts::default(),
-                sending: SendPrefs::default(),
-                inherited: Default::default(),
-                environment: None,
-                tokens: Default::default(),
-                secrets: Default::default(),
-                runtime: Vec::new(),
-                cookie_scope: Default::default(),
-                scripts: Default::default(),
-            };
-            let request = HttpRequest {
-                method: HttpMethod::Post,
-                uri: "https://api.example.com/orders".into(),
-                content_type: ContentType::Json,
-                headers: vec![KvParam {
-                    key: "X-Request-Id".into(),
-                    value: "{{uuid()}}".into(),
-                    enabled: true,
-                    ..Default::default()
-                }],
-                body: r#"{"nonce":"{{randomString(12)}}"}"#.into(),
-                ..Default::default()
-            };
-            let plan = Plan {
-                senders: 2,
-                limit: Limit::Count(5),
-            };
-            load(
-                sender,
-                collection.id,
-                request,
-                Answers::default(),
-                plan,
-                Arc::new(|_| {}),
-            )
-            .await
-            .expect("load succeeds");
-
-            let sent = engine.sent.lock().expect("sent");
-            assert_eq!(sent.len(), 5);
-            let request_ids: HashSet<String> = sent
-                .iter()
-                .filter_map(|req| req.header("x-request-id").map(str::to_string))
-                .collect();
-            assert_eq!(request_ids.len(), 5, "each send drew its own UUID");
-            let bodies: HashSet<Vec<u8>> = sent.iter().map(|req| req.body.clone()).collect();
-            assert_eq!(bodies.len(), 5, "each send drew its own randomString");
-        });
-    }
-
-    #[test]
-    fn load_reuses_static_prepared_request_and_ignores_set_cookie() {
-        struct CookieEngine {
-            sent: Mutex<Vec<PreparedRequest>>,
-        }
-
-        impl HttpEngine for CookieEngine {
-            fn send(&self, request: PreparedRequest) -> SendFuture {
-                self.sent.lock().expect("sent").push(request);
-                Box::pin(async {
-                    Ok(Exchange {
-                        status: 200,
-                        headers: vec![("Set-Cookie".into(), "sid=from-load; Path=/".into())],
-                        body: b"ok".to_vec(),
-                        body_size: 2,
-                        truncated: false,
-                        stats: HttpStats::default(),
-                        trailers: Vec::new(),
-                        stream: None,
-                        ..Default::default()
-                    })
-                })
-            }
-        }
-
-        futures::executor::block_on(async {
-            let store = Arc::new(MemoryStore::new());
-            let storage = Storage::from_backend(store);
-            let collection = storage
-                .collections()
-                .create(NewCollection {
-                    name: "StaticDemo".into(),
-                    description: String::new(),
-                    owner: None,
-                    id: None,
-                })
-                .await
-                .expect("create collection");
-            let engine = Arc::new(CookieEngine {
-                sent: Mutex::new(Vec::new()),
-            });
-            let sender = Sender {
-                storage: storage.clone(),
-                engine: engine.clone(),
-                files: Arc::new(NoFiles("no files")),
-                env: Arc::new(NoEnv("no env")),
-                op: Arc::new(NoOp("no op")),
-                user_agent: "CyberAPI/test".into(),
-                timeouts: Timeouts::default(),
-                sending: SendPrefs::default(),
-                inherited: Default::default(),
-                environment: None,
-                tokens: Default::default(),
-                secrets: Default::default(),
-                runtime: Vec::new(),
-                cookie_scope: Default::default(),
-                scripts: Default::default(),
-            };
-            let request = HttpRequest {
-                method: HttpMethod::Get,
-                uri: "https://api.example.com/ping".into(),
-                ..Default::default()
-            };
-            let (_, template) = prepare_load(&sender, &collection.id, &request, &Answers::default())
-                .await
-                .expect("prepare_load");
-            assert!(!template.dynamic, "static request should not mark template dynamic");
-
-            let plan = Plan {
-                senders: 2,
-                limit: Limit::Count(4),
-            };
-            load(
-                sender,
-                collection.id.clone(),
-                request,
-                Answers::default(),
-                plan,
-                Arc::new(|_| {}),
-            )
-            .await
-            .expect("load succeeds");
-
-            let sent_len = engine.sent.lock().expect("sent").len();
-            assert_eq!(sent_len, 4);
-            let cookies = storage
-                .cookies()
-                .list(cyberapi_core::cookie::CookieScope::Shared)
-                .await
-                .expect("cookies list");
-            assert!(
-                cookies.is_empty(),
-                "load test responses must not mutate the project's CookieStore"
-            );
-        });
-    }
-
-    #[test]
-    fn load_and_scripted_load_use_send_pooled() {
-        use std::sync::atomic::AtomicUsize;
-
-        #[derive(Default)]
-        struct PooledCounter {
-            unpooled: AtomicUsize,
-            pooled: AtomicUsize,
-        }
-
-        impl HttpEngine for PooledCounter {
-            fn send(&self, _: PreparedRequest) -> SendFuture {
-                self.unpooled.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async {
-                    Ok(Exchange {
-                        status: 200,
-                        ..Default::default()
-                    })
-                })
-            }
-
-            fn send_pooled(&self, _: PreparedRequest) -> SendFuture {
-                self.pooled.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async {
-                    Ok(Exchange {
-                        status: 200,
-                        ..Default::default()
-                    })
-                })
-            }
-        }
-
-        futures::executor::block_on(async {
-            let store = Arc::new(MemoryStore::new());
-            let storage = Storage::from_backend(store);
-            let collection = storage
-                .collections()
-                .create(NewCollection {
-                    name: "PooledLoad".into(),
-                    ..Default::default()
-                })
-                .await
-                .expect("collection");
-            let engine = Arc::new(PooledCounter::default());
-            let sender = Sender {
-                storage,
-                engine: engine.clone(),
-                files: Arc::new(NoFiles("no files")),
-                env: Arc::new(NoEnv("no env")),
-                op: Arc::new(NoOp("no op")),
-                user_agent: "CyberAPI/test".into(),
-                timeouts: Timeouts::default(),
-                sending: SendPrefs::default(),
-                inherited: Default::default(),
-                environment: None,
-                tokens: Default::default(),
-                secrets: Default::default(),
-                runtime: Vec::new(),
-                cookie_scope: Default::default(),
-                scripts: Default::default(),
-            };
-            let plan = cyberapi_core::load::Plan {
-                senders: 1,
-                limit: cyberapi_core::load::Limit::Count(3),
-            };
-            let plain = HttpRequest {
-                uri: "https://api.example.com/plain".into(),
-                ..Default::default()
-            };
-            load(
-                sender.clone(),
-                collection.id.clone(),
-                plain,
-                Answers::default(),
-                plan,
-                Arc::new(|_| {}),
-            )
-            .await
-            .expect("unscripted load");
-            let scripted = HttpRequest {
-                uri: "https://api.example.com/scripted".into(),
-                pre_request_script: "pm.variables.set('x', '1');".into(),
-                ..Default::default()
-            };
-            load(
-                sender,
-                collection.id,
-                scripted,
-                Answers::default(),
-                plan,
-                Arc::new(|_| {}),
-            )
-            .await
-            .expect("scripted load");
-            assert_eq!(engine.unpooled.load(Ordering::Relaxed), 0);
-            assert_eq!(engine.pooled.load(Ordering::Relaxed), 6);
-        });
-    }
-
-    struct LoadMaskOp;
-    impl cyberapi_core::template::OpReader for LoadMaskOp {
-        fn read(&self, refs: &[String]) -> Op {
-            Op::Read(
-                refs.iter()
-                    .map(|r| (r.clone(), Some("op-load-secret".to_string())))
-                    .collect(),
-            )
-        }
-    }
-
-    struct FailingLoadEngine;
-    impl HttpEngine for FailingLoadEngine {
-        fn send(&self, request: PreparedRequest) -> SendFuture {
-            let url = request.url;
-            Box::pin(async move {
-                Err(cyberapi_http::SendError::Connect {
-                    message: format!("dial {url} failed"),
-                })
-            })
-        }
-    }
-
-    async fn load_mask_sender(with_shared_script: bool) -> (Sender, CollectionId) {
-        let storage = MemoryStore::new().storage();
-        let collection = storage
-            .collections()
-            .create(NewCollection {
-                name: "LoadMask".into(),
-                ..Default::default()
-            })
-            .await
-            .expect("collection");
-        let mut inherited = cyberapi_core::inherit::Inherited::default();
-        if with_shared_script {
-            inherited.shared_scripts.push(ScriptLayer {
-                scope: cyberapi_core::script::ScriptScope::Project,
-                source: "pm.shared.noop = function() {};".into(),
-            });
-        }
-        let sender = Sender {
-            storage,
-            engine: Arc::new(FailingLoadEngine),
-            files: Arc::new(NoFiles("no files")),
-            env: Arc::new(NoEnv("no env")),
-            op: Arc::new(LoadMaskOp),
-            user_agent: "CyberAPI/test".into(),
-            timeouts: Timeouts::default(),
-            sending: SendPrefs::default(),
-            inherited,
-            environment: None,
-            tokens: Default::default(),
-            secrets: Default::default(),
-            runtime: Vec::new(),
-            cookie_scope: Default::default(),
-            scripts: Default::default(),
-        };
-        (sender, collection.id)
-    }
-
-    #[test]
-    fn op_secrets_are_masked_in_unscripted_load_errors() {
-        use cyberapi_core::auth::Auth;
-        use cyberapi_core::oauth::{Grant, OAuth2};
-
-        futures::executor::block_on(async {
-            let plan = Plan {
-                senders: 1,
-                limit: Limit::Count(1),
-            };
-            let op_url = r#"https://{{op("op://V/I/host")}}.test/items"#;
-            let bad_op_url = r#"https://{{op("op://V/I/host")}}:[invalid"#;
-            let (sender, collection) = load_mask_sender(false).await;
-            let samples = Arc::new(Mutex::new(Vec::<Sample>::new()));
-            let out = samples.clone();
-            load(
-                sender.clone(),
-                collection.clone(),
-                HttpRequest {
-                    method: HttpMethod::Get,
-                    uri: op_url.into(),
-                    ..Default::default()
-                },
-                Answers::default(),
-                plan,
-                Arc::new(move |sample| out.lock().expect("samples").push(sample)),
-            )
-            .await
-            .expect("load finishes");
-            let err = samples.lock().expect("samples")[0].error.clone().expect("error");
-            assert!(!err.contains("op-load-secret"), "{err}");
-            assert!(err.contains("••••"), "{err}");
-
-            let oauth_err = load(
-                sender,
-                collection,
-                HttpRequest {
-                    method: HttpMethod::Get,
-                    uri: "https://api.example.com/ok".into(),
-                    auth: Auth::OAuth2(Box::new(OAuth2 {
-                        grant: Grant::ClientCredentials,
-                        token_url: bad_op_url.into(),
-                        client_id: "c".into(),
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                },
-                Answers::default(),
-                plan,
-                Arc::new(|_| {}),
-            )
-            .await
-            .expect_err("oauth error");
-            assert!(!oauth_err.contains("op-load-secret"), "{oauth_err}");
-            assert!(oauth_err.contains("••••"), "{oauth_err}");
-        });
-    }
-
-    #[test]
-    fn op_secrets_are_masked_in_scripted_load_errors() {
-        use cyberapi_core::auth::Auth;
-        use cyberapi_core::oauth::{Grant, OAuth2};
-
-        futures::executor::block_on(async {
-            let plan = Plan {
-                senders: 1,
-                limit: Limit::Count(1),
-            };
-            let op_url = r#"https://{{op("op://V/I/host")}}.test/items"#;
-            let bad_op_url = r#"https://{{op("op://V/I/host")}}:[invalid"#;
-            let (sender, collection) = load_mask_sender(true).await;
-            for (uri, auth) in [
-                (bad_op_url, Auth::None),
-                (
-                    "https://api.example.com/ok",
-                    Auth::OAuth2(Box::new(OAuth2 {
-                        grant: Grant::ClientCredentials,
-                        token_url: bad_op_url.into(),
-                        client_id: "c".into(),
-                        ..Default::default()
-                    })),
-                ),
-                (op_url, Auth::None),
-            ] {
-                let samples = Arc::new(Mutex::new(Vec::<Sample>::new()));
-                let out = samples.clone();
-                load(
-                    sender.clone(),
-                    collection.clone(),
-                    HttpRequest {
-                        method: HttpMethod::Get,
-                        uri: uri.into(),
-                        auth,
-                        ..Default::default()
-                    },
-                    Answers::default(),
-                    plan,
-                    Arc::new(move |sample| out.lock().expect("samples").push(sample)),
-                )
-                .await
-                .expect("scripted load runs");
-                let err = samples.lock().expect("samples")[0].error.clone().expect("sample error");
-                assert!(!err.contains("op-load-secret"), "{err}");
-                assert!(err.contains("••••"), "{err}");
-            }
-        });
-    }
-}
+#[path = "load_tests.rs"]
+mod tests;

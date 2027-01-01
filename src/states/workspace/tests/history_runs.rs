@@ -600,6 +600,7 @@ async fn a_load_test_counts_what_it_sent(cx: &mut TestAppContext) {
     let plan = Plan {
         senders: 3,
         limit: Limit::Count(7),
+        ..Default::default()
     };
     load.update(cx, |load, cx| load.start(plan, HashMap::new(), cx));
     assert!(load.read_with(cx, |load, _| load.running()));

@@ -281,7 +281,7 @@ pub(crate) fn script_variable_layers(
     }
 }
 
-pub(crate) async fn cookies_for_url(sender: &Sender, raw_url: &str) -> BTreeMap<String, String> {
+pub(crate) fn cookies_from_jar(jar: &[cyberapi_core::cookie::Cookie], raw_url: &str) -> BTreeMap<String, String> {
     let with_scheme = if raw_url.contains("://") {
         raw_url.to_string()
     } else {
@@ -290,17 +290,28 @@ pub(crate) async fn cookies_for_url(sender: &Sender, raw_url: &str) -> BTreeMap<
     let Ok(url) = url::Url::parse(&with_scheme) else {
         return BTreeMap::new();
     };
-    let Ok(jar) = sender.storage.cookies().list(sender.cookie_scope.clone()).await else {
-        return BTreeMap::new();
-    };
     let current = now();
     let mut out = BTreeMap::new();
     for cookie in jar {
         if cookie.matches(&url, current) {
-            out.insert(cookie.name, cookie.value);
+            out.insert(cookie.name.clone(), cookie.value.clone());
         }
     }
     out
+}
+
+pub(crate) async fn cookies_for_url(
+    sender: &Sender,
+    raw_url: &str,
+    preloaded: Option<&[cyberapi_core::cookie::Cookie]>,
+) -> BTreeMap<String, String> {
+    if let Some(jar) = preloaded {
+        return cookies_from_jar(jar, raw_url);
+    }
+    let Ok(jar) = sender.storage.cookies().list(sender.cookie_scope.clone()).await else {
+        return BTreeMap::new();
+    };
+    cookies_from_jar(&jar, raw_url)
 }
 
 pub(crate) async fn cookies_for_pre_request(
@@ -309,6 +320,7 @@ pub(crate) async fn cookies_for_pre_request(
     request: &HttpRequest,
     runtime: &RuntimeValues,
     row_vars: &[(String, String)],
+    preloaded: Option<&[cyberapi_core::cookie::Cookie]>,
 ) -> BTreeMap<String, String> {
     let merged = merge_variables(
         base_vars,
@@ -319,7 +331,7 @@ pub(crate) async fn cookies_for_pre_request(
         &[],
     );
     let preview = send::preview_uri(request, &merged, &sender.inherited);
-    cookies_for_url(sender, &preview).await
+    cookies_for_url(sender, &preview, preloaded).await
 }
 
 pub(crate) struct PrePhaseArgs<'a> {
@@ -331,11 +343,19 @@ pub(crate) struct PrePhaseArgs<'a> {
     pub base_vars: &'a [Variable],
     pub runtime: RuntimeValues,
     pub row_vars: &'a [(String, String)],
+    pub preloaded_cookies: Option<&'a [cyberapi_core::cookie::Cookie]>,
 }
 
 pub(crate) async fn run_pre_phase(args: PrePhaseArgs<'_>) -> Result<PrePhaseApplied, SendFailure> {
-    let cookies =
-        cookies_for_pre_request(args.sender, args.base_vars, args.request, &args.runtime, args.row_vars).await;
+    let cookies = cookies_for_pre_request(
+        args.sender,
+        args.base_vars,
+        args.request,
+        &args.runtime,
+        args.row_vars,
+        args.preloaded_cookies,
+    )
+    .await;
     let draft = ScriptRequestDraft::from_request(
         args.request,
         inherited_draft_headers(args.base_vars, &args.sender.inherited),
@@ -391,10 +411,11 @@ pub(crate) struct PostPhaseArgs<'a> {
     pub row_vars: &'a [(String, String)],
     pub response: &'a HttpResponse,
     pub sent_url: &'a str,
+    pub preloaded_cookies: Option<&'a [cyberapi_core::cookie::Cookie]>,
 }
 
 pub(crate) async fn run_post_phase(args: PostPhaseArgs<'_>) -> ScriptPhaseOutput {
-    let cookies = cookies_for_url(args.sender, args.sent_url).await;
+    let cookies = cookies_for_url(args.sender, args.sent_url, args.preloaded_cookies).await;
     let status = args.response.status.unwrap_or_default();
     let omitted = args.response.body_file.is_some() || args.response.body_omitted.is_some();
     let view = ScriptResponseView {
@@ -450,6 +471,7 @@ pub(crate) struct ResolveSharedArgs<'a> {
     pub row_vars: &'a [(String, String)],
     pub inputs: &'a Inputs,
     pub secrets: &'a secrets::SecretValues,
+    pub preloaded_cookies: Option<&'a [cyberapi_core::cookie::Cookie]>,
 }
 
 /// A13: resolves all pending `{{fn(...)}}` calls targeting exported shared-script
@@ -478,9 +500,15 @@ pub(crate) async fn resolve_shared_templates(args: ResolveSharedArgs<'_>) -> Res
         let cookies = match &cached_cookies {
             Some(c) => c.clone(),
             None => {
-                let c =
-                    cookies_for_pre_request(args.sender, args.base_vars, args.request, &args.runtime, args.row_vars)
-                        .await;
+                let c = cookies_for_pre_request(
+                    args.sender,
+                    args.base_vars,
+                    args.request,
+                    &args.runtime,
+                    args.row_vars,
+                    args.preloaded_cookies,
+                )
+                .await;
                 cached_cookies = Some(c.clone());
                 c
             }

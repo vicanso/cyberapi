@@ -25,6 +25,7 @@ mod import_report_dialog;
 mod layout;
 mod load_charts;
 mod load_dialog;
+mod load_dialog_parts;
 mod merge_conflict_dialog;
 mod mirror_import_dialog;
 mod mock_dialog;

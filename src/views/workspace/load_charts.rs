@@ -6,7 +6,9 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::chart::{AreaChart, BarChart};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, Corners, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::{
+    AnyElement, App, Corners, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rems,
+};
 use rust_i18n::t;
 
 /// Which series the right-hand trend chart displays.
@@ -20,7 +22,7 @@ fn chart_card(cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
     v_flex()
         .flex_1()
-        .min_w_0()
+        .min_w(rems(17.))
         .border_1()
         .border_color(theme.border)
         .rounded_md()

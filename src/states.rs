@@ -50,7 +50,7 @@ pub use copy::{ServerCopy, keep_due_drafts};
 pub use dashboard::{DashboardEvent, DashboardState, ProjectSourceEdit};
 pub use directory::{DirectoryDone, DirectoryEvent, DirectoryState};
 pub use global_history::{GlobalHistoryEntry, GlobalHistoryFilter, GlobalHistoryState, LatencyFilter, StatusFilter};
-pub use load::LoadState;
+pub use load::{LoadState, LoadTargetKind};
 pub use mcp_local::{LocalMcpEvent, LocalMcpHandle, LocalMcpState};
 pub use mock::{DEFAULT_PORT as MOCK_PORT, MockHandle, MockState};
 pub use monitors::{MonitorsEvent, MonitorsState, MonitorsTab};

@@ -444,6 +444,7 @@ fn load_runs_pre_script_read_only_per_virtual_request() {
             Plan {
                 senders: 2,
                 limit: Limit::Count(4),
+                ..Default::default()
             },
             Arc::new(move |sample| collected.lock().expect("samples").push(sample)),
         )
@@ -739,6 +740,7 @@ fn shared_scripts_work_across_send_code_run_and_load_with_builtin_priority() {
             Plan {
                 senders: 1,
                 limit: Limit::Count(2),
+                ..Default::default()
             },
             Arc::new(move |s| load_sink.lock().expect("samples").push(s)),
         )

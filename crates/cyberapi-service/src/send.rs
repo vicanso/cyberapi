@@ -847,6 +847,7 @@ async fn prepare_with_overrides(
         row_vars: overrides.values,
         inputs: &inputs,
         secrets: &effective_secrets,
+        preloaded_cookies: None,
     })
     .await?;
     let boundary = boundary();

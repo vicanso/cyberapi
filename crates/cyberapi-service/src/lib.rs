@@ -9,6 +9,7 @@ pub mod dir_zip;
 pub mod graphql_ws;
 pub mod grpc_stream;
 mod load;
+mod load_scenario;
 pub mod mcp;
 mod oauth;
 mod prereq;
@@ -19,7 +20,7 @@ mod send_scripts;
 pub mod socket;
 pub mod source_sync;
 
-pub use load::load;
+pub use load::{LoadExecution, LoadScenarioStep, LoadSingle, LoadTarget, load, load_with};
 pub use oauth::{
     CodeGrant, DeviceGrant, DevicePollStep, Tokens, exchange_code, keep_token, poll_device, poll_device_once,
     prepare_code, prepare_device,

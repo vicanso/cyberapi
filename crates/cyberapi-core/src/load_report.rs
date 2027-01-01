@@ -4,7 +4,9 @@
 
 use crate::format;
 use crate::grpc::GrpcStatus;
-use crate::load::{LatencyBucket, Limit, Outcome, Plan, Sample, Summary, TimelinePoint, latency_histogram, timeline};
+use crate::load::{
+    AssertionSample, LatencyBucket, Limit, Outcome, Plan, Sample, Summary, TimelinePoint, latency_histogram, timeline,
+};
 use crate::response::{format_duration, format_size};
 use serde_json::json;
 use std::fmt::Write as _;
@@ -103,6 +105,8 @@ pub fn json_report(meta: &LoadReportMeta<'_>, summary: &Summary, samples: &[Samp
             "senders": meta.plan.senders,
             "mode": mode,
             "target": target,
+            "rampUpSecs": meta.plan.ramp_up_secs,
+            "assertionSample": meta.plan.assertion_sample.as_str(),
         },
         "generatedAt": meta.generated_at,
         "elapsedMs": ms_f64(meta.elapsed),
@@ -110,6 +114,9 @@ pub fn json_report(meta: &LoadReportMeta<'_>, summary: &Summary, samples: &[Samp
             "sent": summary.sent,
             "failed": summary.failed,
             "errorRate": summary.error_rate(),
+            "assertionsChecked": summary.assertions_checked,
+            "assertionsFailed": summary.assertions_failed,
+            "assertionPassRate": summary.assertion_pass_rate(),
             "perSecond": summary.per_second,
             "bytes": summary.bytes,
             "latencyMs": {
@@ -294,7 +301,7 @@ fn render_latency_svg(points: &[TimelinePoint]) -> String {
 
 fn render_kpi_cards(summary: &Summary) -> String {
     let rate = summary.error_rate() * 100.0;
-    let items = [
+    let mut items = vec![
         ("Throughput", format!("{:.1} req/s", summary.per_second), false),
         ("Error Rate", format!("{rate:.1}%"), rate > 0.0),
         (
@@ -311,6 +318,14 @@ fn render_kpi_cards(summary: &Summary) -> String {
         ("Max", format_duration(summary.max), false),
         ("Received", format_size(summary.bytes), false),
     ];
+    if let Some(pass_rate) = summary.assertion_pass_rate() {
+        let passed = summary.assertions_checked.saturating_sub(summary.assertions_failed);
+        items.push((
+            "Assertion Pass Rate",
+            format!("{:.1}% ({passed}/{})", pass_rate * 100.0, summary.assertions_checked),
+            summary.assertions_failed > 0,
+        ));
+    }
     let mut out = String::new();
     for (label, value, bad) in items {
         let cls = if bad { "kpi-value bad" } else { "kpi-value" };
@@ -359,10 +374,16 @@ pub fn html_report(meta: &LoadReportMeta<'_>, summary: &Summary, samples: &[Samp
         meta.name.trim()
     };
     let escaped_title = html_escape(title);
-    let plan_desc = match meta.plan.limit {
+    let mut plan_desc = match meta.plan.limit {
         Limit::Count(count) => format!("{} senders · {} requests", meta.plan.senders, count),
         Limit::Seconds(seconds) => format!("{} senders · {}s", meta.plan.senders, seconds),
     };
+    if meta.plan.ramp_up_secs > 0 {
+        let _ = write!(plan_desc, " · {}s ramp-up", meta.plan.ramp_up_secs);
+    }
+    if meta.plan.assertion_sample != AssertionSample::None {
+        let _ = write!(plan_desc, " · assertions {}", meta.plan.assertion_sample.as_str());
+    }
     let generated = meta
         .generated_at
         .filter(|s| !s.trim().is_empty())
@@ -569,6 +590,56 @@ th {{ color: var(--muted); font-weight: 600; background: var(--bg); }}
     )
 }
 
+/// Escapes a CSV cell per RFC 4180 while guarding against spreadsheet formula
+/// injection by prefixing leading `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.
+fn csv_escape(raw: &str) -> String {
+    let guarded: std::borrow::Cow<'_, str> = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        std::borrow::Cow::Owned(format!("'{raw}"))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    if guarded.contains([',', '"', '\n', '\r']) {
+        let mut out = String::with_capacity(guarded.len() + 2);
+        out.push('"');
+        for ch in guarded.chars() {
+            if ch == '"' {
+                out.push_str("\"\"");
+            } else {
+                out.push(ch);
+            }
+        }
+        out.push('"');
+        out
+    } else {
+        guarded.into_owned()
+    }
+}
+
+/// Exports raw load test `samples` as RFC 4180 CSV with formula-injection
+/// protection (`offset_ms,step,status,grpc_status,duration_us,bytes,assertion_result,error`).
+pub fn to_csv(samples: &[Sample]) -> String {
+    let mut out = String::from("offset_ms,step,status,grpc_status,duration_us,bytes,assertion_result,error\n");
+    for sample in samples {
+        let offset_ms = sample.at.as_millis();
+        let step = csv_escape(sample.step.as_deref().unwrap_or(""));
+        let status = sample.status.map(|s| s.to_string()).unwrap_or_default();
+        let grpc_status = sample.grpc.map(|g| g.to_string()).unwrap_or_default();
+        let duration_us = sample.took.as_micros();
+        let assertion_result = match (sample.assertion_checked, sample.assertion_failed) {
+            (false, _) => "skipped",
+            (true, false) => "passed",
+            (true, true) => "failed",
+        };
+        let error = csv_escape(sample.error.as_deref().unwrap_or(""));
+        let _ = writeln!(
+            out,
+            "{offset_ms},{step},{status},{grpc_status},{duration_us},{},{assertion_result},{error}",
+            sample.size
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,17 +653,21 @@ mod tests {
             grpc: None,
             error: error.map(str::to_string),
             size: 128,
+            ..Default::default()
         }
     }
 
     #[test]
     fn json_report_includes_metrics_histogram_timeline_and_uses_four_space_indent() {
-        let samples = vec![
+        let mut samples = vec![
             sample(100, 12, Some(200), None),
             sample(600, 24, Some(200), None),
             sample(1200, 48, Some(503), None),
             sample(2100, 32, Some(200), None),
         ];
+        samples[0].assertion_checked = true;
+        samples[1].assertion_checked = true;
+        samples[1].assertion_failed = true;
         let elapsed = Duration::from_millis(2100);
         let sum = summary(&samples, elapsed);
         let meta = LoadReportMeta {
@@ -602,6 +677,8 @@ mod tests {
             plan: Plan {
                 senders: 4,
                 limit: Limit::Count(4),
+                ramp_up_secs: 5,
+                assertion_sample: AssertionSample::TenPercent,
             },
             elapsed,
             generated_at: Some("2026-11-29T12:00:00Z"),
@@ -611,19 +688,25 @@ mod tests {
         assert!(raw.contains("\n    \"api\": {"));
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
         assert_eq!(parsed["api"]["name"], "Create Order");
+        assert_eq!(parsed["plan"]["rampUpSecs"], 5);
+        assert_eq!(parsed["plan"]["assertionSample"], "10%");
         assert_eq!(parsed["summary"]["sent"], 4);
-        assert_eq!(parsed["summary"]["failed"], 1);
+        assert_eq!(parsed["summary"]["failed"], 2);
+        assert_eq!(parsed["summary"]["assertionsChecked"], 2);
+        assert_eq!(parsed["summary"]["assertionsFailed"], 1);
+        assert_eq!(parsed["summary"]["assertionPassRate"], 0.5);
         assert!(!parsed["histogram"].as_array().expect("histogram").is_empty());
         assert!(parsed["timeline"].as_array().expect("timeline").len() >= 2);
     }
 
     #[test]
     fn html_report_renders_svgs_dark_mode_and_escapes_untrusted_text() {
-        let samples = vec![
+        let mut samples = vec![
             sample(100, 15, Some(200), None),
             sample(700, 35, None, Some("<script>alert(1)</script>")),
             sample(1500, 22, Some(200), None),
         ];
+        samples[0].assertion_checked = true;
         let elapsed = Duration::from_millis(1500);
         let sum = summary(&samples, elapsed);
         let meta = LoadReportMeta {
@@ -633,6 +716,8 @@ mod tests {
             plan: Plan {
                 senders: 2,
                 limit: Limit::Seconds(2),
+                ramp_up_secs: 3,
+                assertion_sample: AssertionSample::All,
             },
             elapsed,
             generated_at: None,
@@ -644,5 +729,67 @@ mod tests {
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;evil&lt;/script&gt;"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("3s ramp-up"));
+        assert!(html.contains("assertions 100%"));
+        assert!(html.contains("Assertion Pass Rate"));
+        assert!(html.contains("100.0% (1/1)"));
+    }
+
+    #[test]
+    fn csv_report_escapes_rfc4180_and_guards_against_formula_injection() {
+        let samples = vec![
+            Sample {
+                at: Duration::from_millis(15),
+                took: Duration::from_micros(4_200),
+                status: Some(200),
+                grpc: None,
+                error: None,
+                size: 512,
+                step: Some("Login, \"step\" 1".into()),
+                assertion_checked: true,
+                assertion_failed: false,
+            },
+            Sample {
+                at: Duration::from_millis(40),
+                took: Duration::from_micros(9_000),
+                status: Some(200),
+                grpc: Some(14),
+                error: Some("=CMD|'/C calc'!A0".into()),
+                size: 64,
+                step: Some("+Step2\nline2".into()),
+                assertion_checked: true,
+                assertion_failed: true,
+            },
+            Sample {
+                at: Duration::from_millis(50),
+                took: Duration::from_micros(1_000),
+                status: None,
+                grpc: None,
+                error: Some("-1+1".into()),
+                size: 0,
+                step: Some("@mention".into()),
+                assertion_checked: false,
+                assertion_failed: false,
+            },
+            Sample {
+                at: Duration::from_millis(60),
+                took: Duration::from_micros(500),
+                status: None,
+                grpc: None,
+                error: Some("\t=tab".into()),
+                size: 0,
+                step: Some("\r=cr".into()),
+                assertion_checked: false,
+                assertion_failed: false,
+            },
+        ];
+
+        let csv = to_csv(&samples);
+        let expected_header = "offset_ms,step,status,grpc_status,duration_us,bytes,assertion_result,error\n";
+        assert!(csv.starts_with(expected_header));
+        assert!(csv.contains("15,\"Login, \"\"step\"\" 1\",200,,4200,512,passed,\n"));
+        assert!(csv.contains("40,\"'+Step2\nline2\",200,14,9000,64,failed,'=CMD|'/C calc'!A0\n"));
+        assert!(csv.contains("50,'@mention,,,1000,0,skipped,'-1+1\n"));
+        assert!(csv.contains("60,\"'\r=cr\",,,500,0,skipped,'\t=tab\n"));
     }
 }

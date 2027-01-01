@@ -149,6 +149,7 @@ fn a_load_test_sends_so_many_and_keeps_none() {
     let plan = Plan {
         senders: 4,
         limit: Limit::Count(10),
+        ..Default::default()
     };
     pollster::block_on(crate::load::load(
         setup.sender.clone(),
@@ -448,6 +449,7 @@ fn a_grpc_call_is_made_with_the_definitions_reflection_gives() {
         cyberapi_core::load::Plan {
             senders: 1,
             limit: cyberapi_core::load::Limit::Count(2),
+            ..Default::default()
         },
         Arc::new(move |sample| told.lock().expect("samples").push(sample)),
     ))

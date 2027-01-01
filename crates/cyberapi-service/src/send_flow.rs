@@ -66,6 +66,7 @@ pub(crate) async fn prepare_pre_phase(
         base_vars,
         runtime: working_runtime,
         row_vars,
+        preloaded_cookies: None,
     })
     .await?;
     working_runtime = applied.runtime;
@@ -133,6 +134,7 @@ pub(crate) async fn finish_response(
                 row_vars,
                 response: &response,
                 sent_url: &response.url,
+                preloaded_cookies: None,
             })
             .await;
             working_runtime = post_out.runtime;

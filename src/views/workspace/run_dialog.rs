@@ -7,7 +7,7 @@
 
 use super::run_dialog_parts::{data_error, parse_bounded_u32, render_options_row, render_row_body};
 use super::run_plan_editor::{RunPlanEditor, RunPlanEditorEvent};
-use crate::states::{RunState, RunTarget, WorkspaceState};
+use crate::states::{LoadTargetKind, RunState, RunTarget, WorkspaceState};
 use crate::this_build;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::pick::pick;
@@ -190,13 +190,12 @@ impl RunView {
         cx.notify();
     }
 
-    fn scope_bar(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
-        let ws = self.workspace.read(cx);
-        let (editable, folders, plans) = (ws.editable(), ws.folder_paths(), ws.run_plans());
-        let run = self.run.read(cx);
-        let target = run.target().clone();
-        let active_plan = run.active_plan(cx);
-        let (selected, label) = match &target {
+    fn scope_options(
+        target: &RunTarget,
+        folders: Vec<(ItemId, String)>,
+        plans: &[RunPlan],
+    ) -> (ScopeOption, String, Vec<(ScopeOption, String)>) {
+        let (selected, label) = match target {
             RunTarget::WholeProject => (ScopeOption::WholeProject, t!("run.whole_project").to_string()),
             RunTarget::Folder(id) => (
                 ScopeOption::Folder(id.clone()),
@@ -226,13 +225,23 @@ impl RunView {
                 t!("run.plan_prefix", name = p.name).to_string(),
             )
         }));
-        if let RunTarget::LocalPlan(plan) = &target {
+        if let RunTarget::LocalPlan(plan) = target {
             options.push((
                 ScopeOption::LocalPlan,
                 t!("run.plan_local_prefix", name = plan.name).to_string(),
             ));
         }
         options.extend(folders.into_iter().map(|(fid, n)| (ScopeOption::Folder(fid), n)));
+        (selected, label, options)
+    }
+
+    fn scope_bar(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ws = self.workspace.read(cx);
+        let (editable, folders, plans) = (ws.editable(), ws.folder_paths(), ws.run_plans());
+        let run = self.run.read(cx);
+        let target = run.target().clone();
+        let active_plan = run.active_plan(cx);
+        let (selected, label, options) = Self::scope_options(&target, folders, plans);
         let view = cx.entity();
         let edit_label = if editable {
             t!("run.edit_plan")
@@ -240,6 +249,11 @@ impl RunView {
             t!("run.view_plan")
         }
         .to_string();
+        let load_plan_target = match &target {
+            RunTarget::Plan(id) => Some(LoadTargetKind::Plan(id.clone())),
+            RunTarget::LocalPlan(plan) => Some(LoadTargetKind::LocalPlan(plan.clone())),
+            _ => None,
+        };
 
         h_flex()
             .flex_wrap()
@@ -275,6 +289,24 @@ impl RunView {
                         .label(edit_label)
                         .on_click(cx.listener(move |this, _, w, cx| this.open_plan_editor(Some(plan.clone()), w, cx))),
                 )
+            })
+            .when(this_build::load_tests(), |row| {
+                row.when_some(load_plan_target, |row, plan_target| {
+                    row.child(
+                        Button::new("run-load-plan")
+                            .outline()
+                            .small()
+                            .disabled(running)
+                            .icon(Icons::Gauge)
+                            .label(t!("run.load_test_plan").to_string())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                let ws = this.workspace.clone();
+                                let fallback_api = ws.read(cx).opened().cloned();
+                                w.close_dialog(cx);
+                                super::load_dialog::open_load_plan_dialog(ws, plan_target.clone(), fallback_api, w, cx);
+                            })),
+                    )
+                })
             })
             .child(
                 Button::new("run-new-plan")

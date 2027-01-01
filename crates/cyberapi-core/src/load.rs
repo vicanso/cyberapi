@@ -4,11 +4,14 @@
 //! percentiles), and how they ended. It is only shown: nothing goes into
 //! the history.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;
 
 /// The most senders at once.
-pub const MAX_SENDERS: u32 = 50;
+pub const MAX_SENDERS: u32 = 200;
+/// Above this concurrency, the UI warns about local FDs/ports and target load.
+pub const HIGH_SENDERS_WARN: u32 = 50;
 /// The most sends.
 pub const MAX_COUNT: u32 = 100_000;
 /// The longest a test goes on, in seconds.
@@ -17,8 +20,44 @@ pub const MAX_SECONDS: u32 = 600;
 /// be counted.
 pub const MAX_SENDS: u32 = 1_000_000;
 
+/// What share of responses run declarative assertions during a load test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AssertionSample {
+    #[default]
+    None,
+    OnePercent,
+    TenPercent,
+    All,
+}
+
+impl AssertionSample {
+    /// All choices in display order.
+    pub const ALL: [Self; 4] = [Self::None, Self::OnePercent, Self::TenPercent, Self::All];
+
+    /// Whether request sequence `seq` should have its assertions checked.
+    pub fn should_check(self, seq: u32) -> bool {
+        match self {
+            Self::None => false,
+            Self::OnePercent => seq.is_multiple_of(100),
+            Self::TenPercent => seq.is_multiple_of(10),
+            Self::All => true,
+        }
+    }
+
+    /// Short machine-readable representation for reports.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::OnePercent => "1%",
+            Self::TenPercent => "10%",
+            Self::All => "100%",
+        }
+    }
+}
+
 /// When a test ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Limit {
     /// Once this many have been sent.
     Count(u32),
@@ -27,16 +66,33 @@ pub enum Limit {
     Seconds(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     /// How many send at once.
     pub senders: u32,
     pub limit: Limit,
+    /// Seconds over which virtual workers linearly stagger their start (`0` = instant).
+    #[serde(default)]
+    pub ramp_up_secs: u32,
+    /// Share of responses on which declarative assertions are evaluated.
+    #[serde(default)]
+    pub assertion_sample: AssertionSample,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            senders: 1,
+            limit: Limit::Count(1),
+            ramp_up_secs: 0,
+            assertion_sample: AssertionSample::None,
+        }
+    }
 }
 
 impl Plan {
     /// Within the bounds: 1 to [`MAX_SENDERS`] senders, 1 to
-    /// [`MAX_COUNT`] sends or [`MAX_SECONDS`] seconds.
+    /// [`MAX_COUNT`] sends or [`MAX_SECONDS`] seconds, and `0..=MAX_SECONDS` ramp-up.
     pub fn bounded(self) -> Self {
         Self {
             senders: self.senders.clamp(1, MAX_SENDERS),
@@ -44,6 +100,8 @@ impl Plan {
                 Limit::Count(count) => Limit::Count(count.clamp(1, MAX_COUNT)),
                 Limit::Seconds(seconds) => Limit::Seconds(seconds.clamp(1, MAX_SECONDS)),
             },
+            ramp_up_secs: self.ramp_up_secs.min(MAX_SECONDS),
+            assertion_sample: self.assertion_sample,
         }
     }
 
@@ -63,10 +121,23 @@ impl Plan {
             Limit::Seconds(_) => self.senders,
         }
     }
+
+    /// Linearly staggers virtual workers `0..senders_needed` across `ramp_up_secs`
+    /// (`worker 0 = 0`, `worker k = ramp_up_secs * k / senders_needed`; `0` when
+    /// `ramp_up_secs == 0 || senders_needed <= 1`).
+    pub fn worker_delay(&self, worker_index: u32) -> Duration {
+        let senders_needed = self.senders_needed();
+        if self.ramp_up_secs == 0 || senders_needed <= 1 || worker_index == 0 {
+            return Duration::ZERO;
+        }
+        let k = worker_index.min(senders_needed - 1);
+        let millis = (u128::from(self.ramp_up_secs) * 1_000 * u128::from(k)) / u128::from(senders_needed);
+        Duration::from_millis(millis.min(u128::from(u64::MAX)) as u64)
+    }
 }
 
 /// One send of a test.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     /// When it ended, from the test's start.
     pub at: Duration,
@@ -81,13 +152,24 @@ pub struct Sample {
     pub error: Option<String>,
     /// The body's size.
     pub size: u64,
+    /// Scenario step name when running a `RunPlan` scenario.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// Whether declarative assertions ran on this response.
+    #[serde(default)]
+    pub assertion_checked: bool,
+    /// Whether any evaluated assertion failed on this response.
+    #[serde(default)]
+    pub assertion_failed: bool,
 }
 
 impl Sample {
-    /// Not answered, or answered with an error status — HTTP's, or a gRPC
-    /// call's other than OK: there are no assertions to say otherwise.
+    /// Not answered, answered with an error status (HTTP >= 400 or gRPC != OK),
+    /// or failed sampled assertions.
     pub fn failed(&self) -> bool {
-        self.status.is_none_or(|status| status >= 400) || self.grpc.is_some_and(|code| code != 0)
+        self.status.is_none_or(|status| status >= 400)
+            || self.grpc.is_some_and(|code| code != 0)
+            || (self.assertion_checked && self.assertion_failed)
     }
 }
 
@@ -119,6 +201,10 @@ pub struct Summary {
     pub bytes: u64,
     /// How the sends ended, the most common first.
     pub outcomes: Vec<(Outcome, usize)>,
+    /// Total samples on which assertions were evaluated.
+    pub assertions_checked: usize,
+    /// Total assertion-checked samples that failed assertions.
+    pub assertions_failed: usize,
 }
 
 impl Summary {
@@ -128,6 +214,15 @@ impl Summary {
             0 => 0.0,
             sent => self.failed as f64 / sent as f64,
         }
+    }
+
+    /// The share of assertion-checked samples that passed, 0 to 1 (`None` when none checked).
+    pub fn assertion_pass_rate(&self) -> Option<f64> {
+        if self.assertions_checked == 0 {
+            return None;
+        }
+        let passed = self.assertions_checked.saturating_sub(self.assertions_failed);
+        Some(passed as f64 / self.assertions_checked as f64)
     }
 }
 
@@ -180,6 +275,11 @@ pub fn summary(samples: &[Sample], elapsed: Duration) -> Summary {
         max: took[took.len() - 1],
         bytes: samples.iter().map(|sample| sample.size).sum(),
         outcomes,
+        assertions_checked: samples.iter().filter(|sample| sample.assertion_checked).count(),
+        assertions_failed: samples
+            .iter()
+            .filter(|sample| sample.assertion_checked && sample.assertion_failed)
+            .count(),
     }
 }
 
@@ -438,6 +538,7 @@ mod tests {
             grpc: None,
             error: status.is_none().then(|| "refused".to_string()),
             size: 10,
+            ..Default::default()
         }
     }
 
@@ -503,16 +604,23 @@ mod tests {
 
     #[test]
     fn a_plan_within_bounds_and_when_it_ends() {
+        assert_eq!(MAX_SENDERS, 200);
+        assert_eq!(HIGH_SENDERS_WARN, 50);
+
         let plan = Plan {
-            senders: 80,
+            senders: 250,
             limit: Limit::Count(0),
+            ramp_up_secs: MAX_SECONDS + 100,
+            assertion_sample: AssertionSample::TenPercent,
         }
         .bounded();
         assert_eq!(
             plan,
             Plan {
                 senders: MAX_SENDERS,
-                limit: Limit::Count(1)
+                limit: Limit::Count(1),
+                ramp_up_secs: MAX_SECONDS,
+                assertion_sample: AssertionSample::TenPercent,
             }
         );
         assert_eq!(plan.senders_needed(), 1, "no more senders than sends");
@@ -520,10 +628,96 @@ mod tests {
         let timed = Plan {
             senders: 4,
             limit: Limit::Seconds(2),
+            ..Default::default()
         };
         assert!(timed.goes_on(MAX_SENDS - 1, ms(1_999)) && !timed.goes_on(0, ms(2_000)));
         assert!(!timed.goes_on(MAX_SENDS, ms(0)));
         assert_eq!(timed.senders_needed(), 4);
+    }
+
+    #[test]
+    fn worker_delay_staggers_linearly_and_handles_edge_cases() {
+        let instant = Plan {
+            senders: 10,
+            limit: Limit::Count(100),
+            ramp_up_secs: 0,
+            assertion_sample: AssertionSample::None,
+        };
+        assert_eq!(instant.worker_delay(0), Duration::ZERO);
+        assert_eq!(instant.worker_delay(5), Duration::ZERO);
+
+        let single = Plan {
+            senders: 10,
+            limit: Limit::Count(1),
+            ramp_up_secs: 20,
+            assertion_sample: AssertionSample::None,
+        };
+        assert_eq!(single.senders_needed(), 1);
+        assert_eq!(single.worker_delay(0), Duration::ZERO);
+
+        let staged = Plan {
+            senders: 4,
+            limit: Limit::Seconds(30),
+            ramp_up_secs: 10,
+            assertion_sample: AssertionSample::None,
+        };
+        assert_eq!(staged.worker_delay(0), Duration::ZERO);
+        assert_eq!(staged.worker_delay(1), Duration::from_millis(2_500));
+        assert_eq!(staged.worker_delay(2), Duration::from_millis(5_000));
+        assert_eq!(staged.worker_delay(3), Duration::from_millis(7_500));
+
+        let capped = Plan {
+            senders: 50,
+            limit: Limit::Count(5),
+            ramp_up_secs: 10,
+            assertion_sample: AssertionSample::None,
+        };
+        assert_eq!(capped.senders_needed(), 5);
+        assert_eq!(capped.worker_delay(0), Duration::ZERO);
+        assert_eq!(capped.worker_delay(1), Duration::from_secs(2));
+        assert_eq!(capped.worker_delay(4), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn assertion_sample_strides_and_sample_failed_behavior() {
+        assert!(!(0..200).any(|i| AssertionSample::None.should_check(i)));
+        assert!((0..200).all(|i| AssertionSample::All.should_check(i)));
+        let one_pct = (0..200)
+            .filter(|&i| AssertionSample::OnePercent.should_check(i))
+            .count();
+        assert_eq!(one_pct, 2);
+        let ten_pct = (0..100)
+            .filter(|&i| AssertionSample::TenPercent.should_check(i))
+            .count();
+        assert_eq!(ten_pct, 10);
+
+        let unchecked = Sample {
+            assertion_checked: false,
+            assertion_failed: true,
+            ..sample(10, Some(200))
+        };
+        assert!(!unchecked.failed());
+
+        let passed = Sample {
+            assertion_checked: true,
+            assertion_failed: false,
+            ..sample(10, Some(200))
+        };
+        assert!(!passed.failed());
+
+        let failed = Sample {
+            assertion_checked: true,
+            assertion_failed: true,
+            ..sample(10, Some(200))
+        };
+        assert!(failed.failed());
+
+        let sum = summary(&[unchecked, passed, failed], Duration::from_secs(1));
+        assert_eq!(sum.sent, 3);
+        assert_eq!(sum.failed, 1);
+        assert_eq!(sum.assertions_checked, 2);
+        assert_eq!(sum.assertions_failed, 1);
+        assert_eq!(sum.assertion_pass_rate(), Some(0.5));
     }
 
     #[test]
@@ -542,9 +736,7 @@ mod tests {
                 at: Duration::from_micros(us),
                 took: Duration::from_micros(us),
                 status: Some(200),
-                grpc: None,
-                error: None,
-                size: 16,
+                ..Default::default()
             })
             .collect();
         let sub_hist = latency_histogram(&sub_ms, 4);
@@ -581,9 +773,8 @@ mod tests {
                 at: ms(i * 50),
                 took: ms(i * 4),
                 status: Some(200),
-                grpc: None,
-                error: None,
                 size: 10,
+                ..Default::default()
             })
             .collect();
         let burst_pts = timeline(&burst, ms(400), 20);
@@ -598,9 +789,8 @@ mod tests {
                 at: ms(i * 500 + 100),
                 took: ms(10 + i * 5),
                 status: Some(if i == 3 || i == 7 { 500 } else { 200 }),
-                grpc: None,
-                error: None,
                 size: 20,
+                ..Default::default()
             })
             .collect();
         let pts = timeline(&run, Duration::from_secs(5), 20);
