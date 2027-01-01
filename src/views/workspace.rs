@@ -42,6 +42,8 @@ mod recent_dialog;
 mod request_editor;
 mod request_settings;
 mod response_panel;
+mod reviews_dialog;
+mod reviews_dialog_parts;
 mod run_dialog;
 mod run_dialog_parts;
 mod run_plan_editor;

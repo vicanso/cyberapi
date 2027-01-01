@@ -1312,6 +1312,47 @@ fn project_more_menu(
                 }),
         )
     });
+    // Step 8: server change reviews + submit for review when local unsynced changes exist.
+    let (supports_reviews, open_reviews, can_submit_review) = state
+        .upgrade()
+        .map(|s| {
+            let ws = s.read(cx);
+            (
+                ws.supports_reviews(cx),
+                ws.open_review_count(),
+                ws.editable() && ws.unsynced(),
+            )
+        })
+        .unwrap_or((false, 0, false));
+    let for_reviews = state.clone();
+    let for_submit_review = state.clone();
+    let menu = menu.when(supports_reviews, |menu| {
+        let label = if open_reviews > 0 {
+            t!("reviews.menu_count", count = open_reviews).to_string()
+        } else {
+            t!("reviews.menu").to_string()
+        };
+        menu.item(
+            PopupMenuItem::new(label)
+                .icon(Icons::GitPullRequest)
+                .on_click(move |_, window, cx| {
+                    if let Some(state) = for_reviews.upgrade() {
+                        super::reviews_dialog::open_reviews_dialog(state, false, window, cx);
+                    }
+                }),
+        )
+        .when(can_submit_review, |menu| {
+            menu.item(
+                PopupMenuItem::new(t!("reviews.submit_menu").to_string())
+                    .icon(Icons::GitPullRequestCreate)
+                    .on_click(move |_, window, cx| {
+                        if let Some(state) = for_submit_review.upgrade() {
+                            super::reviews_dialog::open_reviews_dialog(state, true, window, cx);
+                        }
+                    }),
+            )
+        })
+    });
     let keeps_monitors = state.upgrade().is_some_and(|state| state.read(cx).keeps_monitors(cx));
     let for_monitors = state.clone();
     let menu = menu.when(keeps_monitors, |menu| {

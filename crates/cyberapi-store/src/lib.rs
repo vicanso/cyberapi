@@ -55,6 +55,7 @@ use cyberapi_core::monitor::{ChannelInput, Monitor, MonitorInput, MonitorsSnapsh
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::reviews::{ChangeReview, ChangeReviewSummary, NewChangeReview};
 use cyberapi_core::run_record::RunRecord;
 use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
@@ -527,6 +528,16 @@ pub trait CommentStore: Send + Sync {
     fn mentionable_accounts(&self, collection: CollectionId) -> StoreFuture<Vec<MentionAccount>>;
     fn unread_mentions(&self) -> StoreFuture<Vec<CommentMention>>;
     fn mark_mentions_read(&self, ids: Vec<String>) -> StoreFuture<()>;
+}
+
+/// Server-only lightweight change reviews for shared projects (Step 8).
+pub trait ReviewStore: Send + Sync {
+    fn list_reviews(&self, collection: CollectionId) -> StoreFuture<Vec<ChangeReviewSummary>>;
+    fn get_review(&self, collection: CollectionId, id: String) -> StoreFuture<ChangeReview>;
+    fn submit_review(&self, input: NewChangeReview) -> StoreFuture<ChangeReviewSummary>;
+    fn approve_review(&self, collection: CollectionId, id: String, note: String) -> StoreFuture<u64>;
+    fn reject_review(&self, collection: CollectionId, id: String, note: String) -> StoreFuture<ChangeReviewSummary>;
+    fn withdraw_review(&self, collection: CollectionId, id: String) -> StoreFuture<ChangeReviewSummary>;
 }
 
 /// One backend's stores, as the layers above hold them.

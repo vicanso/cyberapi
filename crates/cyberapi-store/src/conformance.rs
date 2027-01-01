@@ -12,6 +12,8 @@ use crate::{
 #[path = "conformance_comments.rs"]
 mod comments;
 pub use comments::{CommentActors, CommentScenario, comments_access, comments_round_trip};
+#[path = "conformance_reviews.rs"]
+mod reviews;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::auth::{Auth, KeyPlace};
 use cyberapi_core::collection::SortOrder;
@@ -30,6 +32,7 @@ use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ProjectChanges, ProjectConfig, ProjectOp};
 use cyberapi_core::tree::{Placement, Tree, TreeData, TreeError};
 use cyberapi_core::{CollectionId, EnvironmentId, ItemId, VariableId};
+pub use reviews::{ReviewActors, reviews_access_and_workflow, reviews_round_trip};
 
 /// What a backend shows the suite beyond the traits. Some rules cannot be
 /// seen through them: once a project is deleted every method answers "not
@@ -704,6 +707,7 @@ async fn settings_are_kept(storage: &Storage) {
         // The online page can be opened without signing in.
         public_docs: true,
         restrict_delete_to_managers: true,
+        require_review_for_editors: true,
         pre_request_script: "console.log('project pre');".into(),
         post_response_script: "console.log('project post');".into(),
         shared_script: "export function pSign(x) { return x; }".into(),

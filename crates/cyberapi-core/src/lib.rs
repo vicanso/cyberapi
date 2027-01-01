@@ -119,6 +119,8 @@ pub mod response;
 #[cfg(feature = "full")]
 mod response_summary;
 #[cfg(feature = "full")]
+pub mod reviews;
+#[cfg(feature = "full")]
 pub mod run;
 #[cfg(feature = "full")]
 pub mod run_plan;

@@ -114,6 +114,7 @@ impl WorkspaceState {
             incoming.name = self.collection.name.clone();
             incoming.description = self.collection.description.clone();
             incoming.settings.restrict_delete_to_managers = self.data.settings.restrict_delete_to_managers;
+            incoming.settings.require_review_for_editors = self.data.settings.require_review_for_editors;
             if self.data.settings.restrict_delete_to_managers {
                 let local = self.local_members();
                 let next_folders: HashSet<&ItemId> = incoming.folders.iter().map(|f| &f.id).collect();

@@ -919,6 +919,16 @@ mod tests {
     }
 
     #[test]
+    fn project_settings_require_review_change_is_detected() {
+        let base = old();
+        let mut next = base.clone();
+        next.settings.require_review_for_editors = true;
+        let diff = changes(&base, &next);
+        assert!(diff.settings);
+        assert_eq!(diff.summary().modified, 1);
+    }
+
+    #[test]
     fn project_settings_host_mappings_change_is_detected() {
         let base = old();
         let mut next = base.clone();

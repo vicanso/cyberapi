@@ -64,6 +64,8 @@ enum Command {
     RunRecords,
     Monitors,
     NotificationChannels,
+    Reviews,
+    SubmitReview,
     LoadTest,
     Recent,
     GlobalHistory,
@@ -92,6 +94,8 @@ impl Command {
             Self::RunRecords => t!("run_records.open"),
             Self::Monitors => t!("monitors.open"),
             Self::NotificationChannels => t!("palette.notification_channels"),
+            Self::Reviews => t!("reviews.menu"),
+            Self::SubmitReview => t!("reviews.submit_menu"),
             Self::LoadTest => t!("load.menu"),
             Self::Recent => t!("recent.open"),
             Self::GlobalHistory => t!("global_history.open"),
@@ -120,6 +124,8 @@ impl Command {
             Self::RunRecords => Icons::ListTree,
             Self::Monitors => Icons::Monitor,
             Self::NotificationChannels => Icons::Send,
+            Self::Reviews => Icons::GitPullRequest,
+            Self::SubmitReview => Icons::GitPullRequestCreate,
             Self::LoadTest => Icons::Gauge,
             Self::Recent => Icons::Clock,
             Self::GlobalHistory => Icons::Clock,
@@ -248,6 +254,12 @@ impl PaletteView {
             commands.extend([Command::Run, Command::RunRecords]);
             if workspace.read(cx).keeps_monitors(cx) {
                 commands.extend([Command::Monitors, Command::NotificationChannels]);
+            }
+            if workspace.read(cx).supports_reviews(cx) {
+                commands.push(Command::Reviews);
+                if workspace.read(cx).editable() && workspace.read(cx).unsynced() {
+                    commands.push(Command::SubmitReview);
+                }
             }
             commands.extend([
                 Command::Recent,
@@ -390,6 +402,12 @@ impl PaletteView {
                 (Command::Monitors, _, Some(state)) => super::monitors::open_monitors_dialog(state, window, cx),
                 (Command::NotificationChannels, _, Some(state)) => {
                     super::monitors::open_monitors_dialog_at(state, crate::states::MonitorsTab::Channels, window, cx)
+                }
+                (Command::Reviews, _, Some(state)) => {
+                    super::reviews_dialog::open_reviews_dialog(state, false, window, cx)
+                }
+                (Command::SubmitReview, _, Some(state)) => {
+                    super::reviews_dialog::open_reviews_dialog(state, true, window, cx)
                 }
                 (Command::LoadTest, _, Some(state)) => {
                     let target = {

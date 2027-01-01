@@ -1945,3 +1945,68 @@ async fn postgres_comments_acl_and_mentions() {
 async fn mysql_comments_acl_and_mentions() {
     comments_acl_rules("CYBERAPI_TEST_MYSQL").await;
 }
+
+async fn reviews_acl_rules(variable: &str) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let store = SqlStore::connect(&url).await.expect("connect");
+    let (mgr_id, edt1_id, edt2_id, vwr_id, out_id) = (
+        account(&store, "rmgr").await,
+        account(&store, "redt1").await,
+        account(&store, "redt2").await,
+        account(&store, "rvwr").await,
+        account(&store, "rout").await,
+    );
+    let manager = store.scoped(mgr_id.clone());
+    let editor = store.scoped(edt1_id.clone());
+    let second_editor = store.scoped(edt2_id.clone());
+    let project = manager
+        .collections()
+        .create(NewCollection {
+            name: "reviews-acl".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("project");
+    for (uid, role) in [
+        (&edt1_id, CollectionRole::Editor),
+        (&edt2_id, CollectionRole::Editor),
+        (&vwr_id, CollectionRole::Viewer),
+    ] {
+        store
+            .set_grant(&project.id, &Grantee::Account(uid.clone()), Some(role))
+            .await
+            .expect("grant");
+    }
+
+    let mgr_reviews = store.reviews(mgr_id);
+    let edt1_reviews = store.reviews(edt1_id);
+    let edt2_reviews = store.reviews(edt2_id);
+    let vwr_reviews = store.reviews(vwr_id);
+    let out_reviews = store.reviews(out_id);
+
+    cyberapi_store::conformance::reviews_access_and_workflow(cyberapi_store::conformance::ReviewActors {
+        manager_storage: &manager,
+        manager_reviews: mgr_reviews.as_ref(),
+        editor_storage: &editor,
+        editor_reviews: edt1_reviews.as_ref(),
+        second_editor_storage: &second_editor,
+        second_editor_reviews: edt2_reviews.as_ref(),
+        viewer_reviews: vwr_reviews.as_ref(),
+        outsider_reviews: out_reviews.as_ref(),
+        collection: project.id,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_reviews_acl_and_workflow() {
+    reviews_acl_rules("CYBERAPI_TEST_POSTGRES").await;
+}
+
+#[tokio::test]
+async fn mysql_reviews_acl_and_workflow() {
+    reviews_acl_rules("CYBERAPI_TEST_MYSQL").await;
+}

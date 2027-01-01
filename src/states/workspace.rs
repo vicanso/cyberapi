@@ -58,6 +58,7 @@ mod import_ops;
 mod loader;
 mod presence;
 mod project_meta;
+mod reviews;
 mod schemas;
 mod sources;
 mod sync_copy;
@@ -212,8 +213,10 @@ struct RowsOf {
     expanded: Vec<ItemId>,
 }
 
-/// What to do once the requests a call asked for are in the tree.
+/// Runs once each of its APIs' requests has been read, or the read failed.
 type BodyReady = Box<dyn FnOnce(&mut WorkspaceState, &mut Context<WorkspaceState>) + 'static>;
+/// Step 8: callback run once pending editor writes have settled on `ServerCopy`.
+pub(super) type ReviewWaitCallback = Box<dyn FnOnce(&mut WorkspaceState, &mut Context<WorkspaceState>) + 'static>;
 
 /// R7: outcome of sending a producer API directly from a missing-extraction banner.
 #[derive(Debug)]
@@ -373,6 +376,10 @@ pub struct WorkspaceState {
     comment_counts: HashMap<ItemId, u32>,
     /// #11: bumped when Comments tab opens or mention navigation targets it.
     comments_epoch: u64,
+    /// Step 8: open change review count for this shared server project.
+    open_review_count: usize,
+    /// Step 8: callbacks waiting for open editor writes to settle on `ServerCopy`.
+    review_wait: Vec<ReviewWaitCallback>,
 }
 
 impl EventEmitter<WorkspaceEvent> for WorkspaceState {}
@@ -520,6 +527,8 @@ impl WorkspaceState {
             presence_task: None,
             comment_counts: HashMap::new(),
             comments_epoch: 0,
+            open_review_count: 0,
+            review_wait: Vec::new(),
         };
         if is_copy {
             if let Some(server) = cx.try_global::<AppStore>().and_then(|store| store.server().cloned()) {

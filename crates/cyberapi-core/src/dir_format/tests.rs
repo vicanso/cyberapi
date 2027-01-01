@@ -282,6 +282,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
             environment_colors: env_colors,
             public_docs: true,
             restrict_delete_to_managers: true,
+            require_review_for_editors: true,
             pre_request_script: "console.log('project pre');".into(),
             post_response_script: "console.log('project post');".into(),
             shared_script: "export function sign(v) {\n  return 'p:' + v;\n}".into(),

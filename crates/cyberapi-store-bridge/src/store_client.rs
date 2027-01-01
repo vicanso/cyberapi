@@ -17,6 +17,7 @@ use cyberapi_core::monitor::{ChannelInput, Monitor, MonitorInput, MonitorsSnapsh
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::reviews::{ChangeReview, ChangeReviewSummary, NewChangeReview};
 use cyberapi_core::run_record::RunRecord;
 use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
@@ -25,8 +26,8 @@ use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
 use cyberapi_core::{AccountId, CollectionId, EnvironmentId, InviteId, ItemId, McpTokenId, TeamId, VariableId};
 use cyberapi_store::{
     AccountEdit, CollectionEdit, CollectionStore, CommentStore, CookieStore, DirectoryStore, HistoryStore, Imported,
-    Inserted, MonitorStore, NewCollection, NewVariable, PrefStore, RunRecordStore, Storage, StoreError, StoreFuture,
-    TreeStore, VariableEdit, VariableStore, VersionStore,
+    Inserted, MonitorStore, NewCollection, NewVariable, PrefStore, ReviewStore, RunRecordStore, Storage, StoreError,
+    StoreFuture, TreeStore, VariableEdit, VariableStore, VersionStore,
 };
 use futures::Stream;
 use serde::de::DeserializeOwned;
@@ -106,6 +107,11 @@ impl BridgeStore {
 
     /// #11: per-API comments and `@username` mentions, on the bridge.
     pub fn comments(&self) -> Arc<dyn CommentStore> {
+        Arc::new(self.clone())
+    }
+
+    /// Step 8: lightweight change reviews, on the bridge.
+    pub fn reviews(&self) -> Arc<dyn ReviewStore> {
         Arc::new(self.clone())
     }
 
@@ -548,6 +554,32 @@ impl CommentStore for BridgeStore {
 
     fn mark_mentions_read(&self, ids: Vec<String>) -> StoreFuture<()> {
         self.call(Call::CommentsMarkMentionsRead { ids })
+    }
+}
+
+impl ReviewStore for BridgeStore {
+    fn list_reviews(&self, collection: CollectionId) -> StoreFuture<Vec<ChangeReviewSummary>> {
+        self.call(Call::ReviewsList { collection })
+    }
+
+    fn get_review(&self, collection: CollectionId, id: String) -> StoreFuture<ChangeReview> {
+        self.call(Call::ReviewsGet { collection, id })
+    }
+
+    fn submit_review(&self, input: NewChangeReview) -> StoreFuture<ChangeReviewSummary> {
+        self.call(Call::ReviewsSubmit { input: Box::new(input) })
+    }
+
+    fn approve_review(&self, collection: CollectionId, id: String, note: String) -> StoreFuture<u64> {
+        self.call(Call::ReviewsApprove { collection, id, note })
+    }
+
+    fn reject_review(&self, collection: CollectionId, id: String, note: String) -> StoreFuture<ChangeReviewSummary> {
+        self.call(Call::ReviewsReject { collection, id, note })
+    }
+
+    fn withdraw_review(&self, collection: CollectionId, id: String) -> StoreFuture<ChangeReviewSummary> {
+        self.call(Call::ReviewsWithdraw { collection, id })
     }
 }
 

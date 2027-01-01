@@ -820,6 +820,11 @@ impl CollectionStore for Scoped {
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+            sqlx::query(this.dialect.sql(sql::REVIEWS_DELETE_COLLECTION))
+                .bind(id.as_str().to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             sqlx::query(this.dialect.sql(sql::COLLECTION_DELETE))
                 .bind(id.as_str().to_string())
                 .execute(&mut *tx)

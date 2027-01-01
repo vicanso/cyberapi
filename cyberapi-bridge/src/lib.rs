@@ -907,6 +907,7 @@ async fn store_call(State(bridge): State<Bridge>, headers: HeaderMap, Json(call)
             .directory_with_session(account.id.clone(), token_hash);
         let versions = bridge.inner.store.versions(account.id.clone());
         let comments = bridge.inner.store.comments(account.id.clone());
+        let reviews = bridge.inner.store.reviews(account.id.clone());
         let monitors = bridge.inner.store.monitors(account.id);
         dispatch(
             &storage,
@@ -914,6 +915,7 @@ async fn store_call(State(bridge): State<Bridge>, headers: HeaderMap, Json(call)
             versions.as_ref(),
             monitors.as_ref(),
             comments.as_ref(),
+            reviews.as_ref(),
             call,
         )
         .await

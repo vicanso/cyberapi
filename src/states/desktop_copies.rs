@@ -81,7 +81,18 @@ impl HttpEngine for Bridge {
             let reply = if request.url.ends_with("/v1/store") {
                 match serde_json::from_slice::<Call>(&request.body) {
                     Ok(Call::DirectoryMe) => Reply::Ok(serde_json::to_value(Bridge::me()).unwrap_or_default()),
-                    Ok(call) => dispatch(&storage, &NoDirectory, &NoDirectory, &NoDirectory, &NoDirectory, call).await,
+                    Ok(call) => {
+                        dispatch(
+                            &storage,
+                            &NoDirectory,
+                            &NoDirectory,
+                            &NoDirectory,
+                            &NoDirectory,
+                            &NoDirectory,
+                            call,
+                        )
+                        .await
+                    }
                     Err(error) => Reply::Err(StoreError::backend(error)),
                 }
             } else {
@@ -249,6 +260,35 @@ impl cyberapi_store::CommentStore for NoDirectory {
         none()
     }
     fn mark_mentions_read(&self, _: Vec<String>) -> StoreFuture<()> {
+        none()
+    }
+}
+
+impl cyberapi_store::ReviewStore for NoDirectory {
+    fn list_reviews(&self, _: CollectionId) -> StoreFuture<Vec<cyberapi_core::reviews::ChangeReviewSummary>> {
+        none()
+    }
+    fn get_review(&self, _: CollectionId, _: String) -> StoreFuture<cyberapi_core::reviews::ChangeReview> {
+        none()
+    }
+    fn submit_review(
+        &self,
+        _: cyberapi_core::reviews::NewChangeReview,
+    ) -> StoreFuture<cyberapi_core::reviews::ChangeReviewSummary> {
+        none()
+    }
+    fn approve_review(&self, _: CollectionId, _: String, _: String) -> StoreFuture<u64> {
+        none()
+    }
+    fn reject_review(
+        &self,
+        _: CollectionId,
+        _: String,
+        _: String,
+    ) -> StoreFuture<cyberapi_core::reviews::ChangeReviewSummary> {
+        none()
+    }
+    fn withdraw_review(&self, _: CollectionId, _: String) -> StoreFuture<cyberapi_core::reviews::ChangeReviewSummary> {
         none()
     }
 }

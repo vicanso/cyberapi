@@ -286,6 +286,7 @@ impl WorkspaceState {
         let step = copy.copy.look(self.collection.revision);
         self.send_presence(false, cx);
         self.refresh_comment_counts(cx);
+        self.refresh_open_review_count(cx);
         let behind = match step {
             Step::Pull => return self.pull(cx),
             Step::KeepUnsyncedBehind => true,
@@ -425,6 +426,7 @@ impl WorkspaceState {
             self.install_config(config, &bodies, forget, cx);
             self.refresh_kept_variables(cx);
             self.refresh_comment_counts(cx);
+            self.refresh_open_review_count(cx);
         } else {
             self.load_all(cx);
         }
@@ -561,6 +563,12 @@ impl WorkspaceState {
     /// The waiting push goes once no write is on its way: then the copy
     /// holds all the reader did. Each write that finishes asks again.
     pub(super) fn push_when_settled(&mut self, cx: &mut Context<Self>) {
+        if self.copy.as_ref().is_none_or(|copy| copy.copy.settled()) && !self.review_wait.is_empty() {
+            let pending = std::mem::take(&mut self.review_wait);
+            for done in pending {
+                done(self, cx);
+            }
+        }
         let id = self.collection.id.clone();
         let Some(copy) = self.copy.as_mut().filter(|copy| copy.copy.settled()) else {
             return;
@@ -766,6 +774,7 @@ impl WorkspaceState {
         }
         self.refresh_kept_variables(cx);
         self.refresh_comment_counts(cx);
+        self.refresh_open_review_count(cx);
         for api in self.kept.values() {
             api.update(cx, |api, cx| api.reload_history(cx));
         }

@@ -22,7 +22,8 @@ use cyberapi_http::HttpEngine;
 use cyberapi_service::backup::{self, BackupFailure};
 use cyberapi_service::{Sender, Tokens};
 use cyberapi_store::{
-    BackupStore, CommentStore, DirectoryStore, MonitorStore, Storage, StoreError, StoreFuture, VersionStore,
+    BackupStore, CommentStore, DirectoryStore, MonitorStore, ReviewStore, Storage, StoreError, StoreFuture,
+    VersionStore,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use std::path::PathBuf;
@@ -274,6 +275,14 @@ impl AppStore {
             return Some(comments.clone());
         }
         self.server.as_ref()?.read(cx).comments()
+    }
+
+    /// Step 8: server-only lightweight change reviews.
+    pub fn reviews(&self, cx: &App) -> Option<Arc<dyn ReviewStore>> {
+        if let Some(reviews) = &self.extras.reviews {
+            return Some(reviews.clone());
+        }
+        self.server.as_ref()?.read(cx).reviews()
     }
 
     /// #11: application-wide unread `@username` mentions state.

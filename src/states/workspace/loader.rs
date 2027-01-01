@@ -143,6 +143,7 @@ impl WorkspaceState {
                     self.load = Load::Loaded;
                     self.install_config(config, &bodies, false, cx);
                     self.refresh_comment_counts(cx);
+                    self.refresh_open_review_count(cx);
                     if let Some(import) = self.waiting_import.take() {
                         self.import(None, Arc::unwrap_or_clone(import), cx);
                     }
@@ -163,6 +164,7 @@ impl WorkspaceState {
                             this.load = Load::Loaded;
                             this.install_config(config, &HashSet::new(), false, cx);
                             this.refresh_comment_counts(cx);
+                            this.refresh_open_review_count(cx);
                             if let Some(import) = this.waiting_import.take() {
                                 this.import(None, Arc::unwrap_or_clone(import), cx);
                             }

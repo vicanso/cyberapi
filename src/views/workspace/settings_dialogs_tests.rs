@@ -364,12 +364,17 @@ async fn project_settings_restrict_delete_toggle_respects_role_and_local_scope(c
         let editors = project_settings_editors(&mgr_ws, window, cx);
         assert!(editors.server_project && editors.can_manage);
         editors.restrict_delete.update(cx, |toggle, _| toggle.checked = true);
+        editors.require_review.update(cx, |toggle, _| toggle.checked = true);
         save_project_settings_editors(&mgr_ws, &editors, cx);
     })
     .expect("save manager");
     cx.run_until_parked();
     mgr_ws.read_with(cx, |ws, _| {
-        assert!(ws.project_settings().restrict_delete_to_managers && ws.project_settings().public_docs);
+        assert!(
+            ws.project_settings().restrict_delete_to_managers
+                && ws.project_settings().require_review_for_editors
+                && ws.project_settings().public_docs
+        );
     });
     mgr_ws.update(cx, |ws, cx| ws.sync(false, cx));
     cx.run_until_parked();
@@ -392,13 +397,21 @@ async fn project_settings_restrict_delete_toggle_respects_role_and_local_scope(c
     assert!(auth_dialog_has_toggle(&edt_ws, cx));
     cx.update_window(window, |_, window, cx| {
         let editors = project_settings_editors(&edt_ws, window, cx);
-        assert!(editors.server_project && !editors.can_manage && editors.restrict_delete.read(cx).checked);
+        assert!(
+            editors.server_project
+                && !editors.can_manage
+                && editors.restrict_delete.read(cx).checked
+                && editors.require_review.read(cx).checked
+        );
         editors.restrict_delete.update(cx, |toggle, _| toggle.checked = false);
+        editors.require_review.update(cx, |toggle, _| toggle.checked = false);
         assert!(save_project_settings_editors(&edt_ws, &editors, cx));
     })
     .expect("save editor");
     cx.run_until_parked();
-    edt_ws.read_with(cx, |ws, _| assert!(ws.project_settings().restrict_delete_to_managers));
+    edt_ws.read_with(cx, |ws, _| {
+        assert!(ws.project_settings().restrict_delete_to_managers && ws.project_settings().require_review_for_editors);
+    });
 }
 
 #[gpui_kit::test]

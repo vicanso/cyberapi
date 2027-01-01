@@ -5,9 +5,10 @@
 use crate::rules::{environment_name, known_environment, project_config, required_name};
 use crate::{
     BackupStore, CollectionEdit, CollectionStore, CommentStore, CookieStore, Entity, HistoryStore, Imported, Inserted,
-    NewCollection, NewVariable, PrefStore, RunRecordStore, ServerCopyStore, Storage, StoreError, StoreFuture,
-    TreeStore, VariableEdit, VariableStore, merge_changes, sort_cookies,
+    NewCollection, NewVariable, PrefStore, Refusal, ReviewStore, RunRecordStore, ServerCopyStore, Storage, StoreError,
+    StoreFuture, TreeStore, VariableEdit, VariableStore, merge_changes, sort_cookies,
 };
+use cyberapi_core::access::CollectionRole;
 use cyberapi_core::backup::Backup;
 use cyberapi_core::comments::{
     ApiComment, CommentBodyError, CommentMention, MentionAccount, NewComment, parse_mentions, validate_comment_body,
@@ -22,7 +23,11 @@ use cyberapi_core::model::{
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::HttpResponse;
+use cyberapi_core::reviews::ChangeReview;
 use cyberapi_core::run_record::RunRecord;
+
+#[path = "memory_reviews.rs"]
+mod reviews;
 use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::sync::{ApiHead, ConfigAt, CopyBinding, OutlineAt, ProjectChanges, ProjectConfig, ProjectOutline};
@@ -80,6 +85,10 @@ struct State {
     /// Optional active actor & project members configured for tests.
     comment_actor: Option<MentionAccount>,
     mention_accounts: HashMap<CollectionId, Vec<MentionAccount>>,
+    /// Step 8: change reviews (`CollectionId`-scoped), version snapshots, and optional actor/role for tests.
+    reviews: Vec<ChangeReview>,
+    review_actor: Option<(AccountId, String, CollectionRole)>,
+    version_configs: HashMap<(CollectionId, u64), ProjectConfig>,
 }
 
 impl Default for MemoryStore {
@@ -111,6 +120,17 @@ impl MemoryStore {
     /// Server-only comments trait handle backed by this store (#11).
     pub fn comments(&self) -> Arc<dyn CommentStore> {
         Arc::new(self.clone())
+    }
+
+    /// Server-only change reviews trait handle backed by this store (Step 8).
+    pub fn reviews(&self) -> Arc<dyn ReviewStore> {
+        Arc::new(self.clone())
+    }
+
+    /// Sets the active actor account and project role for [`ReviewStore`] / direct-sync tests.
+    pub fn set_review_actor(&self, id: AccountId, name: String, role: CollectionRole) -> Result<(), StoreError> {
+        self.lock()?.review_actor = Some((id, name, role));
+        Ok(())
     }
 
     /// Sets the active author/reader account for [`CommentStore`] operations in tests.
@@ -236,7 +256,16 @@ impl State {
 
     /// A change to the project's content moves its `updated_at` (#21) and
     /// its revision.
+    fn snapshot_version(&mut self, id: &CollectionId) {
+        if let Ok(at) = self.config_of(id)
+            && !at.config.is_empty()
+        {
+            self.version_configs.insert((id.clone(), at.revision), at.config);
+        }
+    }
+
     fn touch(&mut self, id: &CollectionId, now: Timestamp) -> Result<(), StoreError> {
+        self.snapshot_version(id);
         let collection = self.collection_mut(id)?;
         collection.updated_at = now;
         collection.revision += 1;
@@ -315,6 +344,7 @@ impl State {
                 id: variable.id.to_string(),
             });
         }
+        self.snapshot_version(&collection);
         // The history & comments of an API that stays stay; of one that goes, go.
         let staying: HashSet<&ItemId> = config.apis.iter().map(|api| &api.id).collect();
         self.responses
@@ -470,6 +500,7 @@ impl CollectionStore for MemoryStore {
     fn update(&self, id: CollectionId, edit: CollectionEdit) -> StoreFuture<Collection> {
         self.run(move |state, now| {
             let name = required_name(&edit.name)?;
+            state.snapshot_version(&id);
             let collection = state.collection_mut(&id)?;
             collection.name = name;
             collection.description = edit.description;
@@ -500,6 +531,8 @@ impl CollectionStore for MemoryStore {
             state.cookies.retain(|(scope, _)| scope.project() != Some(&id));
             state.copies.retain(|binding| binding.collection != id);
             state.copy_bases.remove(&id);
+            state.reviews.retain(|review| review.summary.collection != id);
+            state.version_configs.retain(|(cid, _), _| cid != &id);
             Ok(())
         })
     }
@@ -630,6 +663,17 @@ impl TreeStore for MemoryStore {
     fn set_project_settings(&self, collection: CollectionId, settings: ProjectSettings) -> StoreFuture<()> {
         self.run(move |state, now| {
             state.collection(&collection)?;
+            let (_, _, role) = state.active_review_actor();
+            if role < CollectionRole::Manager {
+                let stored = state.project_settings.get(&collection).cloned().unwrap_or_default();
+                if settings.restrict_delete_to_managers != stored.restrict_delete_to_managers
+                    || settings.require_review_for_editors != stored.require_review_for_editors
+                {
+                    return Err(StoreError::Forbidden {
+                        needed: CollectionRole::Manager,
+                    });
+                }
+            }
             state.project_settings.insert(collection.clone(), settings);
             state.touch(&collection, now)
         })
@@ -721,7 +765,26 @@ impl TreeStore for MemoryStore {
     }
 
     fn replace(&self, collection: CollectionId, config: ProjectConfig, base: Option<u64>) -> StoreFuture<u64> {
-        self.run(move |state, now| state.replace_project(collection, config, base, now))
+        self.run(move |state, now| {
+            state.collection(&collection)?;
+            let (_, _, role) = state.active_review_actor();
+            if role < CollectionRole::Manager {
+                let stored = state.project_settings.get(&collection).cloned().unwrap_or_default();
+                if stored.require_review_for_editors {
+                    return Err(StoreError::Refused {
+                        reason: Refusal::ReviewRequired,
+                    });
+                }
+                if config.settings.restrict_delete_to_managers != stored.restrict_delete_to_managers
+                    || config.settings.require_review_for_editors != stored.require_review_for_editors
+                {
+                    return Err(StoreError::Forbidden {
+                        needed: CollectionRole::Manager,
+                    });
+                }
+            }
+            state.replace_project(collection, config, base, now)
+        })
     }
 
     fn outline(&self, collection: CollectionId) -> StoreFuture<OutlineAt> {
@@ -758,7 +821,24 @@ impl TreeStore for MemoryStore {
     fn merge(&self, collection: CollectionId, changes: ProjectChanges, base: Option<u64>) -> StoreFuture<u64> {
         let this = self.clone();
         let now = (self.inner.clock)();
-        Box::pin(async move { merge_changes(&this, collection, changes, base, now).await })
+        Box::pin(async move {
+            {
+                let state = this.lock()?;
+                state.collection(&collection)?;
+                let (_, _, role) = state.active_review_actor();
+                if role < CollectionRole::Manager
+                    && state
+                        .project_settings
+                        .get(&collection)
+                        .is_some_and(|s| s.require_review_for_editors)
+                {
+                    return Err(StoreError::Refused {
+                        reason: Refusal::ReviewRequired,
+                    });
+                }
+            }
+            merge_changes(&this, collection, changes, base, now).await
+        })
     }
 }
 
@@ -1382,6 +1462,11 @@ impl crate::conformance::Probe for MemoryStore {
                         .comments
                         .iter()
                         .filter(|comment| comment.collection == collection)
+                        .count()
+                    + state
+                        .reviews
+                        .iter()
+                        .filter(|review| review.summary.collection == collection)
                         .count(),
             )
         })
@@ -1389,6 +1474,12 @@ impl crate::conformance::Probe for MemoryStore {
 }
 
 impl State {
+    fn active_review_actor(&self) -> (AccountId, String, CollectionRole) {
+        self.review_actor
+            .clone()
+            .unwrap_or_else(|| (AccountId::new("local"), "Local".into(), CollectionRole::Manager))
+    }
+
     fn active_comment_actor(&self) -> MentionAccount {
         self.comment_actor.clone().unwrap_or_else(|| MentionAccount {
             id: AccountId::new("local"),

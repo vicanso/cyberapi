@@ -29,3 +29,13 @@ fn memory_store_keeps_comments() {
         &store,
     ));
 }
+
+#[test]
+fn memory_store_keeps_reviews() {
+    let store = MemoryStore::new();
+    pollster::block_on(conformance::reviews_round_trip(
+        &store.storage(),
+        store.reviews().as_ref(),
+        &store,
+    ));
+}

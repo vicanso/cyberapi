@@ -2635,3 +2635,332 @@ async fn cli_project_snapshot_enforces_mcp_auth_visibility_disambiguation_and_sc
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn change_reviews_enforce_roles_merge_versions_secrets_and_deny_mcp_tokens() {
+    use cyberapi_core::access::{CollectionRole, Grantee};
+    use cyberapi_core::directory::NewMcpToken;
+    use cyberapi_core::local_only::LocalItems;
+    use cyberapi_core::model::{HttpMethod, HttpRequest, ProjectSettings, VariableCategory};
+    use cyberapi_core::reviews::{NewChangeReview, ReviewStatus};
+    use cyberapi_store::conformance::{self, ReviewActors};
+    use cyberapi_store::{NewCollection, NewVariable, Refusal, StoreError};
+
+    let Some(bridge) = fresh_bridge().await else { return };
+    let (router, admin_cookie) = signed_in_router(&bridge).await;
+    let admin = BridgeStore::new(Arc::new(RouterTransport {
+        router: router.clone(),
+        cookie: admin_cookie,
+        model: Some(MODEL),
+    }));
+
+    let accept_as = |name: &str| {
+        let router = router.clone();
+        let admin = admin.clone();
+        let name = name.to_string();
+        async move {
+            let invited = admin.directory().create_invite(None).await.expect("invite");
+            let form = json!({
+                "token": invited.token,
+                "name": name,
+                "displayName": name,
+                "password": "member password"
+            });
+            let (status, set_cookie, body) = send(&router, "POST", "/v1/invite/accept", None, Some(form)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let store = BridgeStore::new(Arc::new(RouterTransport {
+                router,
+                cookie: cookie_pair(&set_cookie.expect("cookie")),
+                model: Some(MODEL),
+            }));
+            let account_id = store.directory().me().await.expect("me").account.id;
+            (store, account_id)
+        }
+    };
+
+    let (editor1, editor1_id) = accept_as("rev-editor1").await;
+    let (editor2, editor2_id) = accept_as("rev-editor2").await;
+    let (viewer, viewer_id) = accept_as("rev-viewer").await;
+    let (outsider, _) = accept_as("rev-outsider").await;
+
+    let manager_storage = admin.storage();
+    let project = manager_storage
+        .collections()
+        .create(NewCollection {
+            name: "bridge-reviews".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("project");
+
+    for (uid, role) in [
+        (editor1_id, CollectionRole::Editor),
+        (editor2_id, CollectionRole::Editor),
+        (viewer_id, CollectionRole::Viewer),
+    ] {
+        admin
+            .directory()
+            .set_grant(project.id.clone(), Grantee::Account(uid), Some(role))
+            .await
+            .expect("grant");
+    }
+
+    let editor1_storage = editor1.storage();
+    let editor2_storage = editor2.storage();
+    conformance::reviews_access_and_workflow(ReviewActors {
+        manager_storage: &manager_storage,
+        manager_reviews: admin.reviews().as_ref(),
+        editor_storage: &editor1_storage,
+        editor_reviews: editor1.reviews().as_ref(),
+        second_editor_storage: &editor2_storage,
+        second_editor_reviews: editor2.reviews().as_ref(),
+        viewer_reviews: viewer.reviews().as_ref(),
+        outsider_reviews: outsider.reviews().as_ref(),
+        collection: project.id.clone(),
+    })
+    .await;
+
+    // `cat_` MCP token must be rejected from `/v1/store` (reviews included).
+    let mcp = admin
+        .directory()
+        .issue_mcp_token(NewMcpToken {
+            name: "cli-review-deny".into(),
+            can_send: false,
+            can_write: false,
+            days: None,
+        })
+        .await
+        .expect("mcp token");
+    let call_bytes = serde_json::to_vec(&cyberapi_store_bridge::Call::ReviewsList {
+        collection: project.id.clone(),
+    })
+    .expect("serialize call");
+    let mcp_req = Request::builder()
+        .method("POST")
+        .uri("/v1/store")
+        .header(header::AUTHORIZATION, format!("Bearer {}", mcp.secret))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(call_bytes))
+        .expect("req");
+    let mcp_resp = router.clone().oneshot(mcp_req).await.expect("mcp resp");
+    assert_eq!(mcp_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Verify secret scrubbing, local-only exclusion, concurrent auto-merge, conflict, reject, and version snapshot.
+    let api_b = manager_storage
+        .tree()
+        .create_api(project.id.clone(), None, "Orders".into())
+        .await
+        .expect("api_b")
+        .item;
+    let secret = manager_storage
+        .variables()
+        .create(NewVariable {
+            collection: project.id.clone(),
+            category: VariableCategory::Environment,
+            name: "API_SECRET".into(),
+            value: "never-leak".into(),
+            enabled: true,
+            environment: None,
+        })
+        .await
+        .expect("secret");
+    manager_storage
+        .tree()
+        .set_project_settings(
+            project.id.clone(),
+            ProjectSettings {
+                secret_variables: vec![secret.id.clone()],
+                require_review_for_editors: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("settings");
+
+    let base_at = editor1_storage.tree().config(project.id.clone()).await.expect("base");
+    let mut local_cfg = base_at.config.clone();
+    let local_only_folder_id = cyberapi_core::ItemId::new("01LOCALONLYFOLDER00000001");
+    local_cfg.folders.push(cyberapi_core::model::Folder {
+        id: local_only_folder_id.clone(),
+        collection: project.id.clone(),
+        name: "ScratchFolder".into(),
+        children: vec![],
+        settings: Default::default(),
+        created_at: cyberapi_core::Timestamp::from_unix(10),
+        updated_at: cyberapi_core::Timestamp::from_unix(10),
+    });
+    local_cfg.top_order.push(local_only_folder_id.clone());
+    if let Some(a) = local_cfg.apis.iter_mut().find(|a| a.id == api_b.id) {
+        a.request.method = HttpMethod::Patch;
+    }
+    if let Some(v) = local_cfg.variables.iter_mut().find(|v| v.id == secret.id) {
+        v.value = "editor-plaintext-secret".into();
+    }
+    let local_items = LocalItems {
+        roots: vec![local_only_folder_id.clone()],
+        ..Default::default()
+    };
+    let proposed_syncable = local_items.syncable(&local_cfg);
+    assert!(
+        proposed_syncable.folders.iter().all(|f| f.id != local_only_folder_id),
+        "local-only folder must be stripped before submit"
+    );
+
+    let rev_submit = editor1
+        .reviews()
+        .submit_review(NewChangeReview {
+            collection: project.id.clone(),
+            title: "Orders PATCH".into(),
+            description: "Switch Orders to PATCH".into(),
+            base_revision: base_at.revision,
+            proposed: proposed_syncable,
+            base_config: None,
+        })
+        .await
+        .expect("submit");
+    let loaded_rev = editor1
+        .reviews()
+        .get_review(project.id.clone(), rev_submit.id.clone())
+        .await
+        .expect("get");
+    assert_eq!(
+        loaded_rev
+            .proposed
+            .variables
+            .iter()
+            .find(|v| v.id == secret.id)
+            .expect("secret")
+            .value,
+        ""
+    );
+
+    // Concurrent conflicting change targeting api_b directly by Manager.
+    let api_first = base_at.config.apis[0].id.clone();
+    let rev_reject = editor1
+        .reviews()
+        .submit_review(NewChangeReview {
+            collection: project.id.clone(),
+            title: "Conflicting api_b URI".into(),
+            description: String::new(),
+            base_revision: base_at.revision,
+            proposed: {
+                let mut cfg = base_at.config.clone();
+                if let Some(a) = cfg.apis.iter_mut().find(|a| a.id == api_b.id) {
+                    a.request.uri = "/conflict-editor".into();
+                }
+                cfg
+            },
+            base_config: None,
+        })
+        .await
+        .expect("submit conflict review");
+
+    // Manager modifies `api_first` (non-conflicting with `rev_submit`) and `api_b.uri` (conflicting with `rev_reject`).
+    manager_storage
+        .tree()
+        .save_request(
+            project.id.clone(),
+            api_first.clone(),
+            HttpRequest {
+                uri: "/manager-first".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("concurrent api_first");
+    manager_storage
+        .tree()
+        .save_request(
+            project.id.clone(),
+            api_b.id.clone(),
+            HttpRequest {
+                uri: "/manager-orders".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("concurrent api_b uri");
+
+    // Note: `rev_submit` touched `api_b.method` while Manager touched `api_b.uri` -> fields on same API conflict unless disjoint APIs.
+    // Verify conflict detection on concurrent change to the same item (`rev_reject`), and submit a disjoint API change to verify clean 3-way merge.
+    assert_eq!(
+        admin
+            .reviews()
+            .approve_review(project.id.clone(), rev_reject.id.clone(), "try".into())
+            .await
+            .expect_err("expected conflict"),
+        StoreError::Refused {
+            reason: Refusal::ReviewConflict
+        }
+    );
+    let rejected = admin
+        .reviews()
+        .reject_review(
+            project.id.clone(),
+            rev_reject.id.clone(),
+            "Resolve conflict first".into(),
+        )
+        .await
+        .expect("reject");
+    assert_eq!(rejected.status, ReviewStatus::Rejected);
+
+    // Submit against base_at (before manager's concurrent edit) updating ONLY `api_b` while Manager concurrently adds a folder -> disjoint auto-merge!
+    let base_before_folder = manager_storage.tree().config(project.id.clone()).await.expect("cfg");
+    let mut cfg_edit_b = base_before_folder.config.clone();
+    if let Some(a) = cfg_edit_b.apis.iter_mut().find(|a| a.id == api_b.id) {
+        a.request.uri = "/orders/v2".into();
+    }
+    let clean_review = editor1
+        .reviews()
+        .submit_review(NewChangeReview {
+            collection: project.id.clone(),
+            title: "Orders v2".into(),
+            description: String::new(),
+            base_revision: base_before_folder.revision,
+            proposed: cfg_edit_b,
+            base_config: None,
+        })
+        .await
+        .expect("submit clean");
+    let created_folder = manager_storage
+        .tree()
+        .create_folder(project.id.clone(), None, "ConcurrentFolder".into())
+        .await
+        .expect("concurrent folder")
+        .item;
+
+    let versions_before = admin
+        .versions()
+        .versions(project.id.clone())
+        .await
+        .expect("versions before")
+        .len();
+    let approved_rev = admin
+        .reviews()
+        .approve_review(project.id.clone(), clean_review.id.clone(), "Merged!".into())
+        .await
+        .expect("approve clean merge");
+    let versions_after = admin
+        .versions()
+        .versions(project.id.clone())
+        .await
+        .expect("versions after");
+    assert!(
+        versions_after.len() > versions_before,
+        "expected project_versions snapshot"
+    );
+
+    let live = manager_storage.tree().config(project.id.clone()).await.expect("live");
+    assert_eq!(live.revision, approved_rev);
+    assert!(live.config.folders.iter().any(|f| f.id == created_folder.id));
+    assert_eq!(
+        live.config
+            .apis
+            .iter()
+            .find(|a| a.id == api_b.id)
+            .expect("api_b")
+            .request
+            .uri,
+        "/orders/v2"
+    );
+}

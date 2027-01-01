@@ -481,6 +481,11 @@ pub fn open_folder_settings(workspace: &Entity<WorkspaceState>, id: ItemId, wind
 struct DeleteRestrictionToggle {
     checked: bool,
     can_manage: bool,
+    section_id: &'static str,
+    checkbox_id: &'static str,
+    label_key: &'static str,
+    hint_key: &'static str,
+    locked_key: &'static str,
 }
 
 impl Render for DeleteRestrictionToggle {
@@ -488,16 +493,16 @@ impl Render for DeleteRestrictionToggle {
         let checked = self.checked;
         let can_manage = self.can_manage;
         let note = if can_manage {
-            t!("project_auth.restrict_delete_hint").to_string()
+            t!(self.hint_key).to_string()
         } else {
-            t!("project_auth.restrict_delete_manager_only").to_string()
+            t!(self.locked_key).to_string()
         };
         v_flex()
-            .id("project-restrict-delete-section")
+            .id(self.section_id)
             .gap_1p5()
             .child(
-                Checkbox::new("project-restrict-delete")
-                    .label(t!("project_auth.restrict_delete_label").to_string())
+                Checkbox::new(self.checkbox_id)
+                    .label(t!(self.label_key).to_string())
                     .checked(checked)
                     .disabled(!can_manage)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -522,12 +527,23 @@ struct ProjectEditors {
     shared: Entity<SharedScriptEditor>,
     host_mappings: Entity<HostMappingsEditor>,
     restrict_delete: Entity<DeleteRestrictionToggle>,
+    require_review: Entity<DeleteRestrictionToggle>,
 }
 
-/// #66 / A5 / A13 / #103: the project's inherited auth, shared script,
-/// pre/post scripts, custom host mappings, and manager-only deletion setting.
+/// #66 / A5 / A13 / #103 / Step 8: the project's inherited auth, shared script,
+/// pre/post scripts, custom host mappings, and server governance permissions.
 fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) -> ProjectEditors {
-    let (editable, server_project, can_manage, restrict_delete_to_managers, pre, post, shared_src, host_mappings) = {
+    let (
+        editable,
+        server_project,
+        can_manage,
+        restrict_delete_to_managers,
+        require_review_for_editors,
+        pre,
+        post,
+        shared_src,
+        host_mappings,
+    ) = {
         let ws = workspace.read(cx);
         let settings = ws.project_settings();
         let server_project = ws.is_server_copy();
@@ -537,6 +553,7 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
             server_project,
             can_manage,
             settings.restrict_delete_to_managers,
+            settings.require_review_for_editors,
             settings.pre_request_script.clone(),
             settings.post_response_script.clone(),
             settings.shared_script.clone(),
@@ -563,6 +580,20 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
     let restrict_delete = cx.new(|_| DeleteRestrictionToggle {
         checked: restrict_delete_to_managers,
         can_manage,
+        section_id: "project-restrict-delete-section",
+        checkbox_id: "project-restrict-delete",
+        label_key: "project_auth.restrict_delete_label",
+        hint_key: "project_auth.restrict_delete_hint",
+        locked_key: "project_auth.restrict_delete_manager_only",
+    });
+    let require_review = cx.new(|_| DeleteRestrictionToggle {
+        checked: require_review_for_editors,
+        can_manage,
+        section_id: "project-require-review-section",
+        checkbox_id: "project-require-review",
+        label_key: "project_auth.require_review_label",
+        hint_key: "project_auth.require_review_hint",
+        locked_key: "project_auth.restrict_delete_manager_only",
     });
     ProjectEditors {
         editable,
@@ -573,6 +604,7 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
         shared,
         host_mappings,
         restrict_delete,
+        require_review,
     }
 }
 
@@ -596,10 +628,16 @@ fn save_project_settings_editors(workspace: &Entity<WorkspaceState>, editors: &P
     } else {
         current.restrict_delete_to_managers
     };
+    let require_review_for_editors = if editors.can_manage {
+        editors.require_review.read(cx).checked
+    } else {
+        current.require_review_for_editors
+    };
     // The rest of the project's settings stay (D3).
     let settings = ProjectSettings {
         auth: editors.auth.read(cx).auth(cx),
         restrict_delete_to_managers,
+        require_review_for_editors,
         pre_request_script,
         post_response_script,
         shared_script,
@@ -640,7 +678,10 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
                         body.child(section(
                             t!("project_auth.permissions_title").to_string(),
                             t!("project_auth.permissions_hint").to_string(),
-                            editors.restrict_delete.clone(),
+                            v_flex()
+                                .gap_3()
+                                .child(editors.restrict_delete.clone())
+                                .child(editors.require_review.clone()),
                             cx,
                         ))
                     })

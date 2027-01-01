@@ -70,7 +70,8 @@ pub const VERSION: &str = match option_env!("CYBERAPI_VERSION") {
 /// 34: API lifecycle status and custom tags (`HttpRequest.status`, `HttpRequest.tags`).
 /// 35: saved run plans with custom step ordering and skip conditions (`ProjectSettings::run_plans`).
 /// 36: project-level shared JSON Schema components (`ProjectSettings::schemas`).
-pub const MODEL: u32 = 36;
+/// 37: lightweight change reviews for server projects (`ProjectSettings::require_review_for_editors`).
+pub const MODEL: u32 = 37;
 
 /// The commit's short hash, when the build was told it.
 pub const COMMIT: Option<&str> = match option_env!("CYBERAPI_COMMIT") {
@@ -114,7 +115,7 @@ mod tests {
     #[test]
     fn build_metadata_constants_are_populated() {
         assert!(!VERSION.is_empty());
-        assert_eq!(MODEL, 36);
+        assert_eq!(MODEL, 37);
         assert!(BUILD_TIME.is_some_and(|time| time.ends_with("UTC")));
     }
 

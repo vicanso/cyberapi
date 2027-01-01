@@ -5,12 +5,13 @@ use crate::sql;
 use crate::{db, new_id, now, rows};
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::import::{ImportItem, assign_ids};
-use cyberapi_core::model::{ApiCategory, ApiSetting, Folder, FolderSettings, HttpRequest, ProjectSettings};
+use cyberapi_core::model::{ApiCategory, ApiSetting, Collection, Folder, FolderSettings, HttpRequest, ProjectSettings};
 use cyberapi_core::sync::{ConfigAt, OutlineAt, ProjectChanges, ProjectConfig};
 use cyberapi_core::tree::{Placement, Removal, TreeChange, TreeData};
-use cyberapi_core::{CollectionId, ItemId};
+use cyberapi_core::versions::ChangeSummary;
+use cyberapi_core::{CollectionId, ItemId, Timestamp};
 use cyberapi_store::rules::{project_config, required_name};
-use cyberapi_store::{Entity, Imported, Inserted, StoreError, StoreFuture, TreeStore, merge_changes};
+use cyberapi_store::{Entity, Imported, Inserted, Refusal, StoreError, StoreFuture, TreeStore, merge_changes};
 use sqlx::AnyConnection;
 use std::collections::{HashMap, HashSet};
 
@@ -197,7 +198,9 @@ impl TreeStore for Scoped {
             this.lock(&mut tx, &collection).await?;
             if role < CollectionRole::Manager {
                 let stored = this.project_settings_of(&mut tx, &collection).await?;
-                if settings.restrict_delete_to_managers != stored.restrict_delete_to_managers {
+                if settings.restrict_delete_to_managers != stored.restrict_delete_to_managers
+                    || settings.require_review_for_editors != stored.require_review_for_editors
+                {
                     return Err(StoreError::Forbidden {
                         needed: CollectionRole::Manager,
                     });
@@ -389,7 +392,23 @@ impl TreeStore for Scoped {
     }
 
     fn merge(&self, collection: CollectionId, changes: ProjectChanges, base: Option<u64>) -> StoreFuture<u64> {
-        self.run(|this| async move { merge_changes(&this, collection, changes, base, now()).await })
+        self.run(|this| async move {
+            {
+                let mut conn = this.pool.acquire().await.map_err(db)?;
+                let role = this.require(&mut conn, &collection, CollectionRole::Editor).await?;
+                if role < CollectionRole::Manager
+                    && this
+                        .project_settings_of(&mut conn, &collection)
+                        .await?
+                        .require_review_for_editors
+                {
+                    return Err(StoreError::Refused {
+                        reason: Refusal::ReviewRequired,
+                    });
+                }
+            }
+            merge_changes(&this, collection, changes, base, now()).await
+        })
     }
 
     fn replace(&self, collection: CollectionId, config: ProjectConfig, base: Option<u64>) -> StoreFuture<u64> {
@@ -538,6 +557,16 @@ impl Scoped {
             };
             this.lock(&mut tx, &collection).await?;
             let current = this.get_collection(&mut tx, &collection, role).await?;
+            if role < CollectionRole::Manager
+                && this
+                    .project_settings_of(&mut tx, &collection)
+                    .await?
+                    .require_review_for_editors
+            {
+                return Err(StoreError::Refused {
+                    reason: Refusal::ReviewRequired,
+                });
+            }
             let mut config = project_config(&collection, config)?;
             if role < CollectionRole::Manager {
                 // An editor's sync carries the tree and the variables; the
@@ -553,42 +582,73 @@ impl Scoped {
                     revision: current.revision,
                 });
             }
-            // G4: what it was, kept before it is replaced.
-            let (before, version_id, actor) = this.keep_version(&mut tx, &current, system_actor).await?;
-            check_replace_permissions(role, &config, &before)?;
-            let id = collection.as_str().to_string();
-            this.check_replace_ids(&mut tx, &id, &config, &before).await?;
-            this.rewrite_replace_items(&mut tx, &collection, &id, &config, &before)
+            let committed = this
+                .commit_config_in_tx(&mut tx, &collection, &current, &config, role, system_actor)
                 .await?;
-            let synced_at = now();
-            sqlx::query(this.dialect.sql(sql::COLLECTION_UPDATE))
-                .bind(config.name.clone())
-                .bind(config.description.clone())
-                .bind(synced_at.to_rfc3339())
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-            let next_revision = current.revision + 1;
-            let summary = cyberapi_core::versions::changes(&before, &config).summary();
-            crate::git_mirror::enqueue_with_config(&this, &mut tx, &collection, next_revision, &config).await?;
+            let next_revision = committed.next_revision;
             tx.commit().await.map_err(db)?;
-            if system_actor.is_none() && has_scheduled_source(&config) {
-                this.store.wake_source_sync();
-            }
-            if !summary.is_empty() {
-                this.store.notify_project_synced(crate::ProjectSyncEvent {
-                    collection,
-                    project_name: config.name,
-                    actor,
-                    revision: next_revision,
-                    version_id,
-                    synced_at,
-                    summary,
-                });
-            }
+            this.finish_config_commit(collection, config, committed, system_actor.is_none());
             Ok(next_revision)
         })
+    }
+
+    pub(crate) async fn commit_config_in_tx(
+        &self,
+        tx: &mut AnyConnection,
+        collection: &CollectionId,
+        current: &Collection,
+        config: &ProjectConfig,
+        role: CollectionRole,
+        system_actor: Option<&'static str>,
+    ) -> Result<CommittedReplace, StoreError> {
+        // G4: what it was, kept before it is replaced.
+        let (before, version_id, actor) = self.keep_version(tx, current, system_actor).await?;
+        check_replace_permissions(role, config, &before)?;
+        let id = collection.as_str().to_string();
+        self.check_replace_ids(tx, &id, config, &before).await?;
+        self.rewrite_replace_items(tx, collection, &id, config, &before).await?;
+        let synced_at = now();
+        sqlx::query(self.dialect.sql(sql::COLLECTION_UPDATE))
+            .bind(config.name.clone())
+            .bind(config.description.clone())
+            .bind(synced_at.to_rfc3339())
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let next_revision = current.revision + 1;
+        let summary = cyberapi_core::versions::changes(&before, config).summary();
+        crate::git_mirror::enqueue_with_config(self, tx, collection, next_revision, config).await?;
+        Ok(CommittedReplace {
+            next_revision,
+            version_id,
+            actor,
+            synced_at,
+            summary,
+        })
+    }
+
+    pub(crate) fn finish_config_commit(
+        &self,
+        collection: CollectionId,
+        config: ProjectConfig,
+        committed: CommittedReplace,
+        allow_source_wake: bool,
+    ) {
+        if allow_source_wake && has_scheduled_source(&config) {
+            self.store.wake_source_sync();
+        }
+        if !committed.summary.is_empty() {
+            self.store.notify_project_synced(crate::ProjectSyncEvent {
+                collection,
+                project_name: config.name,
+                actor: committed.actor,
+                revision: committed.next_revision,
+                version_id: committed.version_id,
+                synced_at: committed.synced_at,
+                summary: committed.summary,
+            });
+        }
     }
 
     async fn check_replace_ids(
@@ -794,7 +854,9 @@ fn check_replace_permissions(
     if role >= CollectionRole::Manager {
         return Ok(());
     }
-    if config.settings.restrict_delete_to_managers != before.settings.restrict_delete_to_managers {
+    if config.settings.restrict_delete_to_managers != before.settings.restrict_delete_to_managers
+        || config.settings.require_review_for_editors != before.settings.require_review_for_editors
+    {
         return Err(StoreError::Forbidden {
             needed: CollectionRole::Manager,
         });
@@ -811,6 +873,14 @@ fn check_replace_permissions(
         }
     }
     Ok(())
+}
+
+pub(crate) struct CommittedReplace {
+    pub(crate) next_revision: u64,
+    pub(crate) version_id: Option<String>,
+    pub(crate) actor: String,
+    pub(crate) synced_at: Timestamp,
+    pub(crate) summary: ChangeSummary,
 }
 
 fn has_scheduled_source(config: &ProjectConfig) -> bool {

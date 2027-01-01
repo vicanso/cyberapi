@@ -13,7 +13,7 @@ use cyberapi_core::directory::Me;
 use cyberapi_core::sync::CopyBinding;
 use cyberapi_core::{AccountId, CollectionId};
 use cyberapi_http::HttpEngine;
-use cyberapi_store::{CommentStore, DirectoryStore, MonitorStore, ServerCopyStore, Storage, VersionStore};
+use cyberapi_store::{CommentStore, DirectoryStore, MonitorStore, ReviewStore, ServerCopyStore, Storage, VersionStore};
 use cyberapi_store_bridge::{
     BridgeStore, EngineTransport, LoginForm, OidcPoll, SignInError, Transport, ai_status, bridge_address, oidc_enabled,
     oidc_poll, oidc_start, session_me, sign_in, sign_out,
@@ -147,6 +147,11 @@ impl ServerState {
     /// #11: per-API comments and `@username` mentions, while signed in.
     pub fn comments(&self) -> Option<Arc<dyn CommentStore>> {
         Some(BridgeStore::new(Arc::new(self.transport()?)).comments())
+    }
+
+    /// Step 8: lightweight change reviews, while signed in.
+    pub fn reviews(&self) -> Option<Arc<dyn ReviewStore>> {
+        Some(BridgeStore::new(Arc::new(self.transport()?)).reviews())
     }
 
     /// The application's copy of who is signed in follows: the menu's

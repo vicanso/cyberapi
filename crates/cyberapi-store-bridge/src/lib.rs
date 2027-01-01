@@ -33,6 +33,7 @@ use cyberapi_core::monitor::{ChannelInput, MonitorInput};
 use cyberapi_core::oauth::KeptTokens;
 use cyberapi_core::prefs::{AppPrefs, WorkspacePrefs};
 use cyberapi_core::response::{HISTORY_LIMIT, HISTORY_SIZES, HttpResponse, RECENT_LIMIT};
+use cyberapi_core::reviews::NewChangeReview;
 use cyberapi_core::run_record::{MANUAL_RUN_LIMIT, RunRecord};
 use cyberapi_core::script::RuntimeValues;
 use cyberapi_core::secrets::SecretValues;
@@ -41,8 +42,8 @@ use cyberapi_core::tree::Placement;
 use cyberapi_core::{AccountId, CollectionId, EnvironmentId, InviteId, ItemId, McpTokenId, TeamId, VariableId};
 use cyberapi_http::{Exchange, Progress, SendError};
 use cyberapi_store::{
-    AccountEdit, CollectionEdit, CommentStore, DirectoryStore, MonitorStore, NewCollection, NewVariable, Storage,
-    StoreError, VariableEdit, VersionStore,
+    AccountEdit, CollectionEdit, CommentStore, DirectoryStore, MonitorStore, NewCollection, NewVariable, ReviewStore,
+    Storage, StoreError, VariableEdit, VersionStore,
 };
 use serde::{Deserialize, Serialize};
 
@@ -534,6 +535,31 @@ pub enum Call {
     CommentsMarkMentionsRead {
         ids: Vec<String>,
     },
+    /// Step 8: server-only lightweight change reviews.
+    ReviewsList {
+        collection: CollectionId,
+    },
+    ReviewsGet {
+        collection: CollectionId,
+        id: String,
+    },
+    ReviewsSubmit {
+        input: Box<NewChangeReview>,
+    },
+    ReviewsApprove {
+        collection: CollectionId,
+        id: String,
+        note: String,
+    },
+    ReviewsReject {
+        collection: CollectionId,
+        id: String,
+        note: String,
+    },
+    ReviewsWithdraw {
+        collection: CollectionId,
+        id: String,
+    },
 }
 
 impl Call {
@@ -560,7 +586,8 @@ impl Call {
             | Self::EnvironmentsCreate { .. }
             | Self::EnvironmentsRename { .. }
             | Self::EnvironmentsDelete { .. }
-            | Self::EnvironmentsReorder { .. } => true,
+            | Self::EnvironmentsReorder { .. }
+            | Self::ReviewsApprove { .. } => true,
             Self::EnvironmentsList { .. } => false,
             Self::CollectionsList
             | Self::CollectionsGet { .. }
@@ -641,7 +668,12 @@ impl Call {
             | Self::CommentsDelete { .. }
             | Self::CommentsMentionable { .. }
             | Self::CommentsUnreadMentions
-            | Self::CommentsMarkMentionsRead { .. } => false,
+            | Self::CommentsMarkMentionsRead { .. }
+            | Self::ReviewsList { .. }
+            | Self::ReviewsGet { .. }
+            | Self::ReviewsSubmit { .. }
+            | Self::ReviewsReject { .. }
+            | Self::ReviewsWithdraw { .. } => false,
         }
     }
 }
@@ -663,6 +695,7 @@ pub async fn dispatch(
     versions: &dyn VersionStore,
     monitors: &dyn MonitorStore,
     comments: &dyn CommentStore,
+    reviews: &dyn ReviewStore,
     call: Call,
 ) -> Reply {
     fn reply<T: Serialize>(result: Result<T, StoreError>) -> Reply {
@@ -838,6 +871,12 @@ pub async fn dispatch(
         Call::CommentsMentionable { collection } => reply(comments.mentionable_accounts(collection).await),
         Call::CommentsUnreadMentions => reply(comments.unread_mentions().await),
         Call::CommentsMarkMentionsRead { ids } => reply(comments.mark_mentions_read(ids).await),
+        Call::ReviewsList { collection } => reply(reviews.list_reviews(collection).await),
+        Call::ReviewsGet { collection, id } => reply(reviews.get_review(collection, id).await),
+        Call::ReviewsSubmit { input } => reply(reviews.submit_review(*input).await),
+        Call::ReviewsApprove { collection, id, note } => reply(reviews.approve_review(collection, id, note).await),
+        Call::ReviewsReject { collection, id, note } => reply(reviews.reject_review(collection, id, note).await),
+        Call::ReviewsWithdraw { collection, id } => reply(reviews.withdraw_review(collection, id).await),
     }
 }
 
@@ -988,6 +1027,23 @@ mod tests {
             collection: "01JPROJ".into(),
         };
         assert!(!rt_get.changes_project());
+
+        let review_approve = Call::ReviewsApprove {
+            collection: "01JPROJ".into(),
+            id: "01JREV".into(),
+            note: "Ship".into(),
+        };
+        assert!(review_approve.changes_project());
+        let review_submit = Call::ReviewsSubmit {
+            input: Box::new(NewChangeReview {
+                collection: "01JPROJ".into(),
+                title: "Add route".into(),
+                ..Default::default()
+            }),
+        };
+        assert!(!review_submit.changes_project());
+        let json = serde_json::to_string(&review_submit).expect("json");
+        assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), review_submit);
         let json = serde_json::to_string(&rt_get).expect("json");
         assert_eq!(serde_json::from_str::<Call>(&json).expect("round-trip"), rt_get);
 
@@ -1030,6 +1086,7 @@ mod tests {
         ]));
         let reply = futures::executor::block_on(dispatch(
             &store,
+            &noop,
             &noop,
             &noop,
             &noop,

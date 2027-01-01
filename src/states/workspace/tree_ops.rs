@@ -457,7 +457,8 @@ impl WorkspaceState {
     pub fn set_project_settings(&mut self, settings: ProjectSettings, cx: &mut Context<Self>) {
         if self.copy.is_some()
             && !self.collection.role.can_manage()
-            && settings.restrict_delete_to_managers != self.data.settings.restrict_delete_to_managers
+            && (settings.restrict_delete_to_managers != self.data.settings.restrict_delete_to_managers
+                || settings.require_review_for_editors != self.data.settings.require_review_for_editors)
         {
             cx.emit(WorkspaceEvent::Failed(StoreError::Forbidden {
                 needed: CollectionRole::Manager,

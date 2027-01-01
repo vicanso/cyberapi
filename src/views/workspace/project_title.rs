@@ -22,7 +22,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use rust_i18n::t;
@@ -178,11 +178,102 @@ impl ProjectTitle {
             .into_any_element()
     }
 
+    fn review_pill(&self, cx: &App) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        let open_reviews = state.open_review_count();
+        (state.supports_reviews(cx) && open_reviews > 0).then(|| {
+            let ws = self.state.clone();
+            let tip = t!("reviews.open_pill_tooltip", count = open_reviews).to_string();
+            crate::views::stop_titlebar_drag(
+                "reviews-open-pill-container",
+                Button::new("reviews-open-pill")
+                    .outline()
+                    .small()
+                    .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+                    .px_2()
+                    .icon(Icons::GitPullRequest)
+                    .label(open_reviews.to_string())
+                    .tooltip(tip)
+                    .on_click(move |_, window, cx| {
+                        super::reviews_dialog::open_reviews_dialog(ws.clone(), false, window, cx);
+                    }),
+            )
+        })
+    }
+
+    fn render_viewer_title(
+        name: gpui_kit::Div,
+        review_pill: Option<AnyElement>,
+        unreachable: Option<AnyElement>,
+    ) -> AnyElement {
+        let hint = t!("workspace.viewer_hint").to_string();
+        h_flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(name.mr_1())
+            .child(crate::views::stop_titlebar_drag(
+                "viewer-status-container",
+                div()
+                    .id("viewer-status")
+                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    .child(
+                        Tag::secondary()
+                            .small()
+                            .rounded_full()
+                            .child(t!("roles.viewer").to_string()),
+                    ),
+            ))
+            .children(review_pill)
+            .children(
+                unreachable.map(|note| {
+                    crate::views::stop_titlebar_drag("sync-unreachable-container", div().ml_1().child(note))
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn sync_action(&self, syncing: bool, review_required: bool) -> AnyElement {
+        let state = self.state.clone();
+        crate::views::stop_titlebar_drag(
+            "sync-push-container",
+            if review_required {
+                let review_hint = t!("reviews.required_sync_hint").to_string();
+                Button::new("sync-push")
+                    .outline()
+                    .small()
+                    .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+                    .px_2()
+                    .icon(Icons::GitPullRequestCreate)
+                    .label(t!("reviews.submit_action").to_string())
+                    .tooltip(review_hint)
+                    .on_click(move |_, window, cx| {
+                        state.update(cx, |state, cx| state.flush_editors(cx));
+                        super::reviews_dialog::open_reviews_dialog(state.clone(), true, window, cx);
+                    })
+            } else {
+                Button::new("sync-push")
+                    .outline()
+                    .small()
+                    .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
+                    .px_2()
+                    .icon(Icons::CloudUpload)
+                    .label(t!("sync.sync").to_string())
+                    .loading(syncing)
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| state.flush_editors(cx));
+                        state.update(cx, |state, cx| state.sync(false, cx));
+                    })
+            },
+        )
+    }
+
     fn title(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
         let unreachable = state
             .unreachable()
             .map(|reason| crate::views::unreachable_note("sync-unreachable".into(), reason, cx));
+        let review_pill = self.review_pill(cx);
         let name = div()
             .flex_none()
             .max_w(px(240.))
@@ -190,43 +281,21 @@ impl ProjectTitle {
             .text_sm()
             .font_medium()
             .child(crate::views::ellipsis_text(state.collection().name.clone()));
-        // A viewer may change a request to send it, but nothing is kept:
-        // said beside the name, where it stays in sight.
         if !state.editable() {
-            let hint = t!("workspace.viewer_hint").to_string();
+            return Self::render_viewer_title(name, review_pill, unreachable);
+        }
+        if !state.unsynced() {
+            if review_pill.is_none() && unreachable.is_none() {
+                return name.into_any_element();
+            }
             return h_flex()
                 .flex_none()
                 .items_center()
-                .child(name.mr_2())
-                .child(crate::views::stop_titlebar_drag(
-                    "viewer-status-container",
-                    div()
-                        .id("viewer-status")
-                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                        .child(
-                            Tag::secondary()
-                                .small()
-                                .rounded_full()
-                                .child(t!("roles.viewer").to_string()),
-                        ),
-                ))
-                .children(unreachable.map(|note| {
-                    crate::views::stop_titlebar_drag("sync-unreachable-container", div().ml_2().child(note))
-                }))
+                .gap_2()
+                .child(name)
+                .children(review_pill)
+                .children(unreachable.map(|note| crate::views::stop_titlebar_drag("sync-unreachable-container", note)))
                 .into_any_element();
-        }
-        // A long name gives way to the pins beside it.
-        if !state.unsynced() {
-            return match unreachable {
-                Some(note) => h_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(name)
-                    .child(crate::views::stop_titlebar_drag("sync-unreachable-container", note))
-                    .into_any_element(),
-                None => name.into_any_element(),
-            };
         }
         let (label, hint) = if state.server_moved() {
             (t!("sync.unsynced_behind"), t!("sync.unsynced_behind_hint"))
@@ -234,13 +303,16 @@ impl ProjectTitle {
             (t!("sync.unsynced"), t!("sync.unsynced_hint"))
         };
         let hint = hint.to_string();
-        let syncing = state.syncing();
-        let state = self.state.clone();
+        let action = match unreachable {
+            Some(note) => crate::views::stop_titlebar_drag("sync-unreachable-container", div().ml_1().child(note)),
+            None => self.sync_action(state.syncing(), state.requires_review_for_sync()),
+        };
         h_flex()
             .flex_none()
             .items_center()
             .gap_1()
             .child(name.mr_1())
+            .children(review_pill)
             .child(crate::views::stop_titlebar_drag(
                 "sync-status-container",
                 div()
@@ -248,25 +320,7 @@ impl ProjectTitle {
                     .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     .child(crate::views::unsynced_tag().child(label.to_string())),
             ))
-            // Out of reach, there is nothing to sync with.
-            .child(match unreachable {
-                Some(note) => crate::views::stop_titlebar_drag("sync-unreachable-container", div().ml_1().child(note)),
-                None => crate::views::stop_titlebar_drag(
-                    "sync-push-container",
-                    Button::new("sync-push")
-                        .outline()
-                        .small()
-                        .min_h(crate::views::design::TITLEBAR_CONTROL_HEIGHT)
-                        .px_2()
-                        .icon(gpui_kit::assets::IconName::CloudUpload)
-                        .label(t!("sync.sync").to_string())
-                        .loading(syncing)
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |state, cx| state.flush_editors(cx));
-                            state.update(cx, |state, cx| state.sync(false, cx));
-                        }),
-                ),
-            })
+            .child(action)
             .into_any_element()
     }
 }

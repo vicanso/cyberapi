@@ -425,6 +425,8 @@ pub const VERSIONS_TRIM: &str = "DELETE FROM project_versions WHERE collection =
 pub const VERSIONS_OF: &str = "SELECT id, revision, saved_at, saved_by, folders, apis \
     FROM project_versions WHERE collection = $1 ORDER BY seq DESC";
 pub const VERSION_DOC: &str = "SELECT doc FROM project_versions WHERE collection = $1 AND id = $2";
+pub const VERSION_BY_REVISION: &str =
+    "SELECT doc FROM project_versions WHERE collection = $1 AND revision = $2 ORDER BY seq DESC LIMIT 1";
 pub const RESPONSES_TRIM: &str =
     "DELETE FROM responses WHERE account = $1 AND collection = $2 AND api = $3 AND seq < $4";
 pub const RESPONSES_CLEAR: &str = "DELETE FROM responses WHERE account = $1 AND collection = $2 AND api = $3";
@@ -634,10 +636,29 @@ pub const COMMENT_MENTIONS_UNREAD: &str = "\
 pub const COMMENT_MENTION_MARK_READ: &str =
     "UPDATE comment_mentions SET read_at = $1 WHERE account = $2 AND id = $3 AND read_at IS NULL";
 
+// ---- Step 8: lightweight change reviews -------------------------------------------
+
+pub const REVIEWS_OF: &str = "SELECT id, collection, title, description, author_id, author_name, base_revision, \
+    status, reviewer_name, review_note, merged_revision, created_at, updated_at \
+    FROM change_reviews WHERE collection = $1 ORDER BY created_at DESC, seq DESC";
+pub const REVIEW_GET: &str = "SELECT id, collection, title, description, author_id, author_name, base_revision, \
+    status, reviewer_name, review_note, merged_revision, created_at, updated_at, proposed_doc, base_doc \
+    FROM change_reviews WHERE collection = $1 AND id = $2";
+pub const REVIEW_INSERT: &str = "INSERT INTO change_reviews \
+    (id, collection, title, description, author_id, author_name, base_revision, status, \
+    reviewer_name, review_note, merged_revision, proposed_doc, base_doc, created_at, updated_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, '', NULL, $9, $10, $11, $12)";
+pub const REVIEW_UPDATE_DECISION: &str = "UPDATE change_reviews \
+    SET status = $1, reviewer_name = $2, review_note = $3, merged_revision = $4, updated_at = $5 \
+    WHERE collection = $6 AND id = $7";
+pub const REVIEW_WITHDRAW: &str =
+    "UPDATE change_reviews SET status = $1, updated_at = $2 WHERE collection = $3 AND id = $4";
+pub const REVIEWS_DELETE_COLLECTION: &str = "DELETE FROM change_reviews WHERE collection = $1";
+
 // ---- the conformance probe -------------------------------------------------------
 
 #[cfg(any(test, feature = "conformance"))]
-pub const PROBE_COUNTS: [&str; 17] = [
+pub const PROBE_COUNTS: [&str; 18] = [
     "SELECT COUNT(*) FROM collections WHERE id = $1",
     "SELECT COUNT(*) FROM folders WHERE collection = $1",
     "SELECT COUNT(*) FROM apis WHERE collection = $1",
@@ -654,6 +675,7 @@ pub const PROBE_COUNTS: [&str; 17] = [
     "SELECT COUNT(*) FROM environments WHERE collection = $1",
     "SELECT COUNT(*) FROM variable_environments WHERE collection = $1",
     "SELECT COUNT(*) FROM api_comments WHERE collection = $1",
+    "SELECT COUNT(*) FROM change_reviews WHERE collection = $1",
     // Last: bound to the workspace scope, not the id.
     "SELECT COUNT(*) FROM prefs WHERE scope = $1",
 ];
@@ -846,6 +868,13 @@ mod tests {
         COLLECTION_MENTIONABLE_ACCOUNTS,
         COMMENT_MENTIONS_UNREAD,
         COMMENT_MENTION_MARK_READ,
+        VERSION_BY_REVISION,
+        REVIEWS_OF,
+        REVIEW_GET,
+        REVIEW_INSERT,
+        REVIEW_UPDATE_DECISION,
+        REVIEW_WITHDRAW,
+        REVIEWS_DELETE_COLLECTION,
     ];
 
     fn placeholders(statement: &str) -> Vec<usize> {

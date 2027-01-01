@@ -58,6 +58,7 @@ pub fn store_error(error: &StoreError) -> String {
             Entity::RunPlan => t!("errors.run_plan_not_found").into(),
             Entity::NotificationChannel => t!("errors.channel_not_found").into(),
             Entity::Comment => t!("errors.comment_not_found").into(),
+            Entity::Review => t!("errors.review_not_found").into(),
             Entity::Session => t!("errors.session_not_found").into(),
         },
         StoreError::Refused { reason } => match reason {
@@ -92,6 +93,9 @@ pub fn store_error(error: &StoreError) -> String {
             )
             .into(),
             Refusal::CannotRevokeCurrentSession => t!("errors.refused_cannot_revoke_current_session").into(),
+            Refusal::ReviewRequired => t!("errors.refused_review_required").into(),
+            Refusal::ReviewConflict => t!("errors.refused_review_conflict").into(),
+            Refusal::ReviewClosed => t!("errors.refused_review_closed").into(),
         },
         StoreError::Forbidden { needed } => match needed {
             CollectionRole::Manager => t!("errors.forbidden_manager").into(),

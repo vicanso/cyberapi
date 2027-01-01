@@ -60,6 +60,42 @@ pub struct DraftMergeContext {
     pub scope: String,
 }
 
+/// Snapshot materialized from a working copy (desktop or web) for submitting a change review (Step 8).
+pub struct ReviewSubmissionSnapshot {
+    pub base_revision: u64,
+    pub proposed: ProjectConfig,
+    pub base_config: Option<ProjectConfig>,
+    pub live_server_config: ProjectConfig,
+    pub local_only_count: usize,
+}
+
+/// Materializes a syncable proposed [`ProjectConfig`] and optional baseline for a change review,
+/// hydrating browser outline drafts before excluding `LocalItems`.
+pub fn prepare_review_submission(
+    copy: ServerCopy,
+    server: Storage,
+    versions: Option<Arc<dyn VersionStore>>,
+) -> StoreFuture<ReviewSubmissionSnapshot> {
+    Box::pin(async move {
+        let inputs = build_workspace_inputs(&copy, &server, versions.as_ref()).await?;
+        let base_revision = copy.base_revision().unwrap_or(inputs.theirs_rev);
+        let base_config = if inputs.theirs_rev == base_revision {
+            Some(inputs.theirs.clone())
+        } else if inputs.unhydrated_base_apis.is_empty() {
+            inputs.base
+        } else {
+            None
+        };
+        Ok(ReviewSubmissionSnapshot {
+            base_revision,
+            proposed: inputs.mine_syncable,
+            base_config,
+            live_server_config: inputs.theirs,
+            local_only_count: inputs.local_count,
+        })
+    })
+}
+
 struct PendingPush {
     summary: AutoMergeSummary,
     merged: ProjectConfig,

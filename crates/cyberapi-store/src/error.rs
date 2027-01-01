@@ -111,6 +111,8 @@ pub enum Entity {
     NotificationChannel,
     /// #11: a per-API comment on a server project.
     Comment,
+    /// Step 8: a pending or decided change review on a server project.
+    Review,
     /// A login session on the bridge.
     Session,
 }
@@ -174,4 +176,10 @@ pub enum Refusal {
     CommentTooLong,
     /// Cannot revoke the login session used by the caller's own request.
     CannotRevokeCurrentSession,
+    /// Step 8: editors must submit changes through a manager-approved review instead of direct sync.
+    ReviewRequired,
+    /// Step 8: the target project moved on and the change review conflicts with current server state.
+    ReviewConflict,
+    /// Step 8: this change review is already closed and cannot be acted on again.
+    ReviewClosed,
 }

@@ -63,7 +63,7 @@ impl Scoped {
         Ok(out)
     }
 
-    async fn actor_identity(&self, conn: &mut AnyConnection) -> Result<(String, String), StoreError> {
+    pub(crate) async fn actor_identity(&self, conn: &mut AnyConnection) -> Result<(String, String), StoreError> {
         let row = sqlx::query(self.dialect.sql(sql::ACCOUNT_INFO))
             .bind(self.account())
             .fetch_optional(&mut *conn)

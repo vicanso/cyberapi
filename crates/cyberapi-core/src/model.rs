@@ -131,6 +131,10 @@ pub struct ProjectSettings {
     /// APIs or folders (or turn this setting off).
     #[serde(default, skip_serializing_if = "is_false")]
     pub restrict_delete_to_managers: bool,
+    /// When enabled on a server project, Editors must submit changes via a
+    /// manager-approved review rather than direct sync (MODEL 37).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_review_for_editors: bool,
     /// A5: pre-request JavaScript run before every API in this project.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pre_request_script: String,
@@ -765,6 +769,28 @@ mod tests {
             !serde_json::to_string(&ProjectSettings::default())
                 .expect("empty")
                 .contains("restrictDeleteToManagers")
+        );
+    }
+
+    #[test]
+    fn require_review_for_editors_defaults_off_and_round_trips() {
+        let stored: ProjectSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(!stored.require_review_for_editors);
+        assert!(stored.is_empty());
+
+        let reviewed = ProjectSettings {
+            require_review_for_editors: true,
+            ..Default::default()
+        };
+        assert!(!reviewed.is_empty());
+        let text = serde_json::to_string(&reviewed).expect("json");
+        assert!(text.contains("requireReviewForEditors"), "{text}");
+        let back: ProjectSettings = serde_json::from_str(&text).expect("back");
+        assert!(back.require_review_for_editors);
+        assert!(
+            !serde_json::to_string(&ProjectSettings::default())
+                .expect("empty")
+                .contains("requireReviewForEditors")
         );
     }
 

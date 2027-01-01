@@ -977,6 +977,43 @@ mod tests {
     }
 
     #[test]
+    fn require_review_for_editors_merges_disjointly_and_conflicts_on_mismatch() {
+        let base = base_cfg();
+        let mut mine = base.clone();
+        mine.apis[0].request.body = r#"{"u":"edited"}"#.into();
+        let mut theirs = base.clone();
+        theirs.settings.require_review_for_editors = true;
+
+        let auto = merge_configs(Some(&base), &mine, &theirs);
+        assert!(auto.conflicts.is_empty(), "{:?}", auto.conflicts);
+        assert!(auto.merged.settings.require_review_for_editors);
+        assert_eq!(
+            auto.merged
+                .apis
+                .iter()
+                .find(|a| a.id == "a-login".into())
+                .expect("login")
+                .request
+                .body,
+            r#"{"u":"edited"}"#
+        );
+
+        let mut mine_conflict = base.clone();
+        mine_conflict.settings.require_review_for_editors = true;
+        let conflict = merge_configs(None, &mine_conflict, &base);
+        assert!(
+            conflict
+                .conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::ProjectSettings(_)))
+        );
+        let kept_mine = conflict.apply_all(ConflictChoice::Mine);
+        assert!(kept_mine.settings.require_review_for_editors);
+        let kept_theirs = conflict.apply_all(ConflictChoice::Theirs);
+        assert!(!kept_theirs.settings.require_review_for_editors);
+    }
+
+    #[test]
     fn host_mappings_merge_disjointly_and_conflict_on_concurrent_edits() {
         let base = base_cfg();
         let mapping = |ip: &str| crate::host_map::HostMapping {

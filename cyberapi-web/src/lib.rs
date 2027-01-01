@@ -105,6 +105,7 @@ pub fn run(origin: String, icons_origin: String, ui_font: Vec<u8>, prefs: String
         versions: Some(bridge.versions()),
         monitors: Some(bridge.monitors()),
         comments: Some(bridge.comments()),
+        reviews: Some(bridge.reviews()),
         ai_transport: Some(transport.clone()),
         sign_out: Some(sign_out),
         ..Default::default()
