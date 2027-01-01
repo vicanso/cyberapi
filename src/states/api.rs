@@ -39,7 +39,9 @@ use cyberapi_core::auth::Auth;
 use cyberapi_core::code::CodeTarget;
 use cyberapi_core::graphql_schema::Schema;
 use cyberapi_core::grpc::{self, Definitions, FROM_REFLECTION, GrpcBody};
-use cyberapi_core::model::{ApiSetting, ContentType, Example, HttpMethod, HttpRequest, KvParam};
+use cyberapi_core::model::{
+    ApiSetting, ApiStatus, ContentType, Example, HttpMethod, HttpRequest, KvParam, normalize_tags,
+};
 use cyberapi_core::prefs::RequestSettings;
 use cyberapi_core::response::{HttpResponse, RESPONSE_LIMIT};
 use cyberapi_core::template::Answers;
@@ -460,6 +462,55 @@ impl ApiState {
             self.request.description = description;
             self.save_later(cx);
         }
+    }
+
+    pub fn set_status(&mut self, status: ApiStatus, cx: &mut Context<Self>) {
+        if (!self.editable && !self.scratch) || self.request.status == status {
+            return;
+        }
+        self.request.status = status;
+        self.notify_workspace_meta(cx);
+        self.save_now(cx);
+    }
+
+    pub fn set_tags(&mut self, tags: Vec<String>, cx: &mut Context<Self>) {
+        let tags = normalize_tags(tags);
+        if (!self.editable && !self.scratch) || self.request.tags == tags {
+            return;
+        }
+        self.request.tags = tags;
+        self.notify_workspace_meta(cx);
+        self.save_now(cx);
+    }
+
+    pub fn add_tag(&mut self, tag: String, cx: &mut Context<Self>) {
+        let mut next = self.request.tags.clone();
+        next.push(tag);
+        self.set_tags(next, cx);
+    }
+
+    pub fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let next: Vec<String> = self
+            .request
+            .tags
+            .iter()
+            .filter(|existing| existing.as_str() != tag)
+            .cloned()
+            .collect();
+        self.set_tags(next, cx);
+    }
+
+    fn notify_workspace_meta(&self, cx: &mut Context<Self>) {
+        if self.scratch {
+            return;
+        }
+        let id = self.api.clone();
+        let status = self.request.status;
+        let tags = self.request.tags.clone();
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.api_meta_changed(&id, status, tags, cx));
+        });
     }
 
     /// F11: the request body's JSON Schema, as edited in Docs; blank clears it.

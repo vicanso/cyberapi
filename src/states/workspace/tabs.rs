@@ -362,6 +362,7 @@ impl WorkspaceState {
                     return Some(OpenTab {
                         id: id.clone(),
                         method: api.request.method,
+                        status: api.request.status,
                         name: api.name.clone(),
                         folders: folders.join(" / "),
                         path: path.trim().to_string(),
@@ -377,6 +378,7 @@ impl WorkspaceState {
                         OpenTab {
                             id: id.clone(),
                             method: scratch.request.method,
+                            status: scratch.request.status,
                             name: scratch.name.clone(),
                             folders: String::new(),
                             path: path.trim().to_string(),

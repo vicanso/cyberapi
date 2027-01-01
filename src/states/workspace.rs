@@ -77,6 +77,7 @@ pub const MAX_TABS: usize = 16;
 pub struct OpenTab {
     pub id: ItemId,
     pub method: HttpMethod,
+    pub status: cyberapi_core::model::ApiStatus,
     pub name: String,
     /// Its enclosing folders' names (`" / "` between), from outermost to
     /// innermost; empty at the project's top level or for a scratch request.
@@ -204,6 +205,7 @@ pub enum HintTarget<'a> {
 struct RowsOf {
     tree: u64,
     keyword: String,
+    filter: cyberapi_core::search::ApiFilter,
     expanded: Vec<ItemId>,
 }
 
@@ -247,6 +249,7 @@ pub struct WorkspaceState {
     /// F1: initial Stable Top-5 Frecency settlement ran once tree & prefs loaded.
     tabs_ordered: bool,
     keyword: String,
+    filter: cyberapi_core::search::ApiFilter,
     /// The tree's changes, one at a time.
     gate: Arc<Mutex<()>>,
     /// The saves of the reader's state, one at a time in the order made:
@@ -462,6 +465,7 @@ impl WorkspaceState {
             prefs_read: false,
             tabs_ordered: false,
             keyword: String::new(),
+            filter: cyberapi_core::search::ApiFilter::default(),
             gate: Arc::default(),
             saves: Arc::default(),
             api: None,

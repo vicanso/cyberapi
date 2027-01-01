@@ -9,7 +9,7 @@
 
 use crate::access::CollectionRole;
 use crate::auth::Auth;
-pub use crate::model_basic::{ContentType, HttpMethod, KvParam, kv_from_text, kv_text};
+pub use crate::model_basic::{ApiStatus, ContentType, HttpMethod, KvParam, kv_from_text, kv_text, normalize_tags};
 use crate::prefs::RequestSettings;
 use crate::{CollectionId, EnvironmentId, ItemId, TeamId, Timestamp, VariableId};
 use serde::{Deserialize, Serialize};
@@ -257,6 +257,12 @@ pub struct HttpRequest {
     /// A5: post-response JavaScript run after receiving a response for this API.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    /// Lifecycle stage of this API endpoint (MODEL 34).
+    #[serde(default, skip_serializing_if = "ApiStatus::is_none")]
+    pub status: ApiStatus,
+    /// Custom tags attached to this API endpoint (MODEL 34).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// What a newer version keeps in a request that this one does not
     /// read, written back as it came (`docs/batch4-design.md` §2.1): a
     /// request saved here keeps it.
@@ -289,6 +295,8 @@ struct StoredRequest {
     request_schema: Option<String>,
     pre_request_script: String,
     post_response_script: String,
+    status: Option<serde_json::Value>,
+    tags: Vec<String>,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -299,6 +307,12 @@ impl From<StoredRequest> for HttpRequest {
             Some(written) => serde_json::from_value(written).unwrap_or_default(),
             None => Auth::from_legacy(&stored.auth),
         };
+        let status = stored
+            .status
+            .as_ref()
+            .and_then(|value| value.as_str())
+            .map(ApiStatus::parse_lenient)
+            .unwrap_or_default();
         Self {
             method: stored.method,
             uri: stored.uri,
@@ -316,6 +330,8 @@ impl From<StoredRequest> for HttpRequest {
             request_schema: stored.request_schema.filter(|schema| !schema.trim().is_empty()),
             pre_request_script: stored.pre_request_script,
             post_response_script: stored.post_response_script,
+            status,
+            tags: normalize_tags(stored.tags),
             extra: stored.extra,
         }
     }
@@ -1018,5 +1034,38 @@ mod tests {
         assert_eq!(back.format, "int64");
         assert_eq!(back.enum_text(), "1 | 2");
         assert!(!back.with_schema_of(&KvParam::default()).schema_recorded());
+    }
+
+    #[test]
+    fn api_status_tags_normalize_and_round_trip_leniently() {
+        let tags = normalize_tags([
+            "  #auth ".to_owned(),
+            "v1".to_owned(),
+            "Auth".to_owned(),
+            "auth".to_owned(),
+            "#".to_owned(),
+            "  ".to_owned(),
+        ]);
+        assert_eq!(tags, vec!["auth", "v1", "Auth"]);
+
+        let req = HttpRequest {
+            status: ApiStatus::Deprecated,
+            tags: tags.clone(),
+            ..Default::default()
+        };
+        let json = req.to_json();
+        assert!(json.contains("\"status\":\"deprecated\""), "{json}");
+        assert!(json.contains("\"tags\":[\"auth\",\"v1\",\"Auth\"]"), "{json}");
+        let back = HttpRequest::from_json_lenient(&json);
+        assert_eq!(back.status, ApiStatus::Deprecated);
+        assert_eq!(back.tags, tags);
+
+        let default_json = HttpRequest::default().to_json();
+        assert!(!default_json.contains("\"status\""), "{default_json}");
+        assert!(!default_json.contains("\"tags\""), "{default_json}");
+
+        let future = HttpRequest::from_json_lenient(r#"{"status":"archived","tags":[" #beta ",""]}"#);
+        assert_eq!(future.status, ApiStatus::None);
+        assert_eq!(future.tags, vec!["beta"]);
     }
 }

@@ -576,13 +576,14 @@ fn operation(
     // A summary that is several lines keeps the first as the name. The rest
     // join the description, unless that text is already there.
     let (name, extra) = api_title(text(op, "summary"), text(op, "operationId"), method, path);
-    let tag = op
+    let raw_tags = op
         .get("tags")
         .and_then(Value::as_array)
-        .and_then(|tags| tags.first())
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+        .map(|tags| tags.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let tag = raw_tags.first().copied().unwrap_or_default().to_string();
+    let op_tags = crate::model::normalize_tags(raw_tags.into_iter().map(str::to_owned));
+    let deprecated = op.get("deprecated").and_then(Value::as_bool).unwrap_or(false);
     let target = lost::join_path(&tag, &name);
     let mut description = text(op, "description").trim().to_string();
     if !extra.is_empty() && !description.contains(extra.as_str()) {
@@ -597,6 +598,12 @@ fn operation(
         uri: format!("{}{path}", ctx.prefix),
         // F3.
         description,
+        status: if deprecated {
+            crate::model::ApiStatus::Deprecated
+        } else {
+            crate::model::ApiStatus::None
+        },
+        tags: op_tags,
         ..Default::default()
     };
     let parameters: Vec<&Value> = shared
@@ -1346,5 +1353,44 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn operation_deprecated_and_tags_map_onto_request_preserving_first_tag_folder() {
+        let doc = r##"{
+            "openapi": "3.0.3",
+            "paths": {
+                "/legacy": {
+                    "get": {
+                        "tags": ["Users", "#Security", "Users"],
+                        "summary": "Legacy users",
+                        "deprecated": true
+                    }
+                },
+                "/active": {
+                    "post": {
+                        "tags": ["Users"],
+                        "summary": "Create user",
+                        "deprecated": false
+                    }
+                }
+            }
+        }"##;
+        let bundle = super::super::parse(doc).expect("parsed");
+        let ImportItem::Folder { name, children, .. } = &bundle.items[0] else {
+            panic!("users folder");
+        };
+        assert_eq!(name, "Users");
+        let ImportItem::Api { request: legacy, .. } = &children[0] else {
+            panic!("legacy api");
+        };
+        assert_eq!(legacy.status, crate::model::ApiStatus::Deprecated);
+        assert_eq!(legacy.tags, vec!["Users", "Security"]);
+
+        let ImportItem::Api { request: active, .. } = &children[1] else {
+            panic!("active api");
+        };
+        assert_eq!(active.status, crate::model::ApiStatus::None);
+        assert_eq!(active.tags, vec!["Users"]);
     }
 }

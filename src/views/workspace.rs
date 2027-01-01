@@ -50,8 +50,11 @@ mod settings_dialogs;
 mod shared_script_editor;
 mod source_dialog;
 mod spilled_body;
+mod status_badges;
+mod status_tags_bar;
 mod tabs;
 mod transfer_dialog;
+mod tree_filter;
 mod tree_panel;
 mod versions_dialog;
 

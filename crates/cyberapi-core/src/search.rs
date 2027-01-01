@@ -1,9 +1,144 @@
 //! Keyword matching with pinyin (F15.1): `yhgl`, `yonghu` and `用户` all find
 //! "用户管理".
 
+use crate::model::{ApiStatus, HttpMethod};
 use pinyin::ToPinyinMulti;
 use std::cell::RefCell;
 use std::ops::Range;
+
+/// Structured filter criteria for the API tree and search views.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ApiFilter {
+    pub status: Option<ApiStatus>,
+    pub tag: Option<String>,
+}
+
+impl ApiFilter {
+    pub fn is_empty(&self) -> bool {
+        self.status.is_none() && self.tag.as_ref().is_none_or(|t| clean_tag(t).is_empty())
+    }
+}
+
+/// Parsed tree/palette search query supporting plain text/pinyin/method/path,
+/// `#tag` tokens, and `@developing` / `@released` / `@deprecated` status tokens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    text: String,
+    statuses: Vec<ApiStatus>,
+    tags: Vec<String>,
+}
+
+impl SearchQuery {
+    pub fn parse(raw: &str, filter: &ApiFilter) -> Self {
+        let mut text_tokens = Vec::new();
+        let mut statuses = Vec::new();
+        let mut tags = Vec::new();
+
+        if let Some(status) = filter.status {
+            push_unique_status(&mut statuses, status);
+        }
+        if let Some(tag) = &filter.tag {
+            let cleaned = clean_tag(tag);
+            if !cleaned.is_empty() {
+                push_unique_tag(&mut tags, cleaned);
+            }
+        }
+
+        for token in raw.split_whitespace() {
+            if let Some(status) = parse_status_token(token) {
+                push_unique_status(&mut statuses, status);
+                continue;
+            }
+            if let Some(rest) = token.strip_prefix('#') {
+                let cleaned = rest.trim();
+                if !cleaned.is_empty() {
+                    push_unique_tag(&mut tags, cleaned);
+                    continue;
+                }
+            }
+            text_tokens.push(token);
+        }
+
+        Self {
+            text: text_tokens.join(" ").to_lowercase(),
+            statuses,
+            tags,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.statuses.is_empty() && self.tags.is_empty()
+    }
+
+    pub fn has_constraints(&self) -> bool {
+        !self.statuses.is_empty() || !self.tags.is_empty()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn statuses(&self) -> &[ApiStatus] {
+        &self.statuses
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    pub fn matches_constraints(&self, status: ApiStatus, tags: &[String]) -> bool {
+        if !self.statuses.iter().all(|wanted| *wanted == status) {
+            return false;
+        }
+        self.tags
+            .iter()
+            .all(|wanted| tags.iter().any(|candidate| eq_ignore_case(candidate, wanted)))
+    }
+
+    pub fn matches_api(&self, name: &str, method: HttpMethod, path: &str, status: ApiStatus, tags: &[String]) -> bool {
+        if !self.matches_constraints(status, tags) {
+            return false;
+        }
+        self.text.is_empty()
+            || method.as_str().eq_ignore_ascii_case(&self.text)
+            || contains_lower_needle(path, &self.text)
+            || matches_text_or_pinyin(name, &self.text)
+    }
+}
+
+fn clean_tag(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix('#').unwrap_or(trimmed).trim()
+}
+
+fn parse_status_token(token: &str) -> Option<ApiStatus> {
+    match token.to_ascii_lowercase().as_str() {
+        "@developing" => Some(ApiStatus::Developing),
+        "@released" => Some(ApiStatus::Released),
+        "@deprecated" => Some(ApiStatus::Deprecated),
+        _ => None,
+    }
+}
+
+fn push_unique_status(list: &mut Vec<ApiStatus>, status: ApiStatus) {
+    if !list.contains(&status) {
+        list.push(status);
+    }
+}
+
+fn push_unique_tag(list: &mut Vec<String>, tag: &str) {
+    if !list.iter().any(|existing| eq_ignore_case(existing, tag)) {
+        list.push(tag.to_owned());
+    }
+}
+
+fn eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
 
 /// Whether `keyword` occurs in `content`, ignoring case, or in its pinyin:
 /// either the full spelling (`yonghuguanli`) or the initials (`yhgl`).
@@ -459,5 +594,55 @@ mod tests {
         let name = "行".repeat(30);
         assert!(!matches_text_or_pinyin(&name, "hangxingz"));
         assert!(matches_text_or_pinyin(&name, "hangxinghang"));
+    }
+
+    #[test]
+    fn search_query_parses_tag_and_status_tokens_and_filters() {
+        let q = SearchQuery::parse("login #Auth @deprecated", &ApiFilter::default());
+        assert_eq!(q.text(), "login");
+        assert_eq!(q.statuses(), &[ApiStatus::Deprecated]);
+        assert_eq!(q.tags(), &["Auth"]);
+        assert!(q.matches_api(
+            "User Login",
+            HttpMethod::Post,
+            "/login",
+            ApiStatus::Deprecated,
+            &["auth".into(), "v1".into()],
+        ));
+        assert!(!q.matches_api(
+            "User Login",
+            HttpMethod::Post,
+            "/login",
+            ApiStatus::Released,
+            &["auth".into()],
+        ));
+        assert!(!q.matches_api(
+            "User Login",
+            HttpMethod::Post,
+            "/login",
+            ApiStatus::Deprecated,
+            &["v1".into()],
+        ));
+
+        let structured = SearchQuery::parse(
+            "",
+            &ApiFilter {
+                status: Some(ApiStatus::Developing),
+                tag: Some("#Payments".into()),
+            },
+        );
+        assert!(structured.has_constraints());
+        assert!(structured.matches_api(
+            "Charge",
+            HttpMethod::Post,
+            "/pay",
+            ApiStatus::Developing,
+            &["payments".into()],
+        ));
+
+        // Plain emails or unknown @handles remain plain text tokens.
+        let email = SearchQuery::parse("user@example.com #", &ApiFilter::default());
+        assert!(!email.has_constraints());
+        assert_eq!(email.text(), "user@example.com #");
     }
 }

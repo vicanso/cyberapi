@@ -397,7 +397,7 @@ pub(crate) async fn tree_skeleton(conn: &Connection, id: &CollectionId) -> Resul
     Ok(TreeData::from_skeleton(folders, api_ids, top_order))
 }
 
-/// Method, URI and extractions out of `setting`, not the rest of the request document.
+/// Method, URI, extractions, status and tags out of `setting`, not the rest of the request document.
 pub(crate) async fn api_heads(conn: &Connection, id: &CollectionId) -> Result<Vec<ApiHead>, StoreError> {
     query_all(
         conn,
@@ -405,7 +405,9 @@ pub(crate) async fn api_heads(conn: &Connection, id: &CollectionId) -> Result<Ve
          CASE WHEN json_valid(setting) THEN json_extract(setting, '$.method') ELSE '' END, \
          CASE WHEN json_valid(setting) THEN json_extract(setting, '$.uri') ELSE '' END, \
          updated_at, \
-         CASE WHEN json_valid(setting) THEN COALESCE(json_extract(setting, '$.extractions'), '') ELSE '' END \
+         CASE WHEN json_valid(setting) THEN COALESCE(json_extract(setting, '$.extractions'), '') ELSE '' END, \
+         CASE WHEN json_valid(setting) THEN COALESCE(json_extract(setting, '$.status'), '') ELSE '' END, \
+         CASE WHEN json_valid(setting) THEN COALESCE(json_extract(setting, '$.tags'), '') ELSE '' END \
          FROM api_settings WHERE collection = ?1 ORDER BY rowid",
         (id.as_str(),),
         rows::api_head,

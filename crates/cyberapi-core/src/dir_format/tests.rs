@@ -163,6 +163,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
                         body: "{\n  \"token\": \"abc\"\n}".into(),
                     }],
                     extra,
+                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -550,4 +551,32 @@ fn oauth_device_and_private_key_jwt_round_trip_and_mask_raw_pem() {
     assert_eq!(api_oauth.client_assertion_alg, JwtAlgorithm::EdDSA);
     assert_eq!(api_oauth.client_private_key, "{{OP_PEM}}");
     assert_eq!(api_oauth.client_key_id, "kid-tpl");
+}
+
+#[test]
+fn api_status_and_tags_round_trip_through_dir_format() {
+    let (id, mut config) = sample_project();
+    config.apis[0].request.status = crate::model::ApiStatus::Deprecated;
+    config.apis[0].request.tags = vec!["auth".into(), "legacy".into()];
+    config.apis[1].request.status = crate::model::ApiStatus::None;
+    config.apis[1].request.tags = Vec::new();
+
+    let exported = export_dir(&id, &config);
+    let login_yaml = exported
+        .iter()
+        .find(|(path, _)| path.ends_with(".yaml") && path.contains("login"))
+        .map(|(_, body)| body.as_str())
+        .expect("login yaml");
+    assert!(login_yaml.contains("status: deprecated"), "{login_yaml}");
+    assert!(login_yaml.contains("auth"), "{login_yaml}");
+
+    let parsed = parse_dir(&exported).expect("parse dir");
+    let parsed_login = parsed
+        .config
+        .apis
+        .iter()
+        .find(|a| a.id == config.apis[0].id)
+        .expect("login");
+    assert_eq!(parsed_login.request.status, crate::model::ApiStatus::Deprecated);
+    assert_eq!(parsed_login.request.tags, vec!["auth", "legacy"]);
 }

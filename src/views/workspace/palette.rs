@@ -429,6 +429,13 @@ impl PaletteView {
     fn row(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, accent) = (theme.muted_foreground, theme.accent);
+        let (status, tags): (Option<cyberapi_core::model::ApiStatus>, &[String]) = match item {
+            Item::Api(found) => (Some(found.status), &found.tags),
+            _ => (None, &[]),
+        };
+        let deprecated = status == Some(cyberapi_core::model::ApiStatus::Deprecated);
+        let status_pill = status.and_then(|s| super::status_tags_bar::render_status_pill(s, cx));
+        let tag_chips = super::status_tags_bar::render_tag_chips_inline(tags, 2, cx);
         let (lead, title, path, note): (AnyElement, String, Option<String>, String) = match item {
             Item::Api(found) => {
                 let mut note = found.folders.clone();
@@ -485,6 +492,7 @@ impl PaletteView {
                         .flex_none()
                         .max_w(px(240.))
                         .overflow_hidden()
+                        .when(deprecated, |el| el.line_through().text_color(muted))
                         .child(crate::views::ellipsis_text(title)),
                 )
                 .child(
@@ -501,6 +509,7 @@ impl PaletteView {
                 .w(px(0.))
                 .flex_1()
                 .overflow_hidden()
+                .when(deprecated, |el| el.line_through().text_color(muted))
                 .child(crate::views::ellipsis_text(title))
                 .into_any_element(),
         };
@@ -521,6 +530,8 @@ impl PaletteView {
             })
             .child(div().w(rems(2.85)).flex_none().flex().justify_center().child(lead))
             .child(middle)
+            .when_some(status_pill, |row, pill| row.child(pill))
+            .when_some(tag_chips, |row, chips| row.child(chips))
             .when(!note.is_empty(), |row| {
                 row.child(
                     div()

@@ -69,11 +69,21 @@ pub fn openapi(data: &TreeData, folder: Option<&ItemId>, title: &str, variables:
         }
         let mut operation = Map::new();
         operation.insert("summary".into(), json!(api.name));
+        if request.status == crate::model::ApiStatus::Deprecated {
+            operation.insert("deprecated".into(), json!(true));
+        }
         // F3.
         if !request.description.trim().is_empty() {
             operation.insert("description".into(), json!(request.description.trim()));
         }
-        if !tag.is_empty() {
+        if !request.tags.is_empty() {
+            operation.insert("tags".into(), json!(request.tags));
+            for op_tag in &request.tags {
+                if !tags.contains(op_tag) {
+                    tags.push(op_tag.clone());
+                }
+            }
+        } else if !tag.is_empty() {
             operation.insert("tags".into(), json!([tag]));
             if !tags.contains(tag) {
                 tags.push(tag.clone());
@@ -1080,5 +1090,54 @@ mod tests {
         assert!(doc["paths"]["/empty-form"]["get"].get("requestBody").is_none());
         assert!(doc["paths"]["/empty-bin"]["get"].get("requestBody").is_none());
         assert!(doc["paths"]["/graphql"]["get"].get("requestBody").is_none());
+    }
+
+    #[test]
+    fn deprecated_status_and_custom_tags_export_and_fallback_to_folder() {
+        let mut tagged = api(
+            "a1",
+            "Legacy List",
+            HttpRequest {
+                method: HttpMethod::Get,
+                uri: "https://api.test/items".into(),
+                status: crate::model::ApiStatus::Deprecated,
+                tags: vec!["Catalog".into(), "Public".into()],
+                ..Default::default()
+            },
+        );
+        tagged.collection = "c".into();
+        let mut fallback = api(
+            "a2",
+            "Create Item",
+            HttpRequest {
+                method: HttpMethod::Post,
+                uri: "https://api.test/items".into(),
+                status: crate::model::ApiStatus::Released,
+                ..Default::default()
+            },
+        );
+        fallback.collection = "c".into();
+        let folder = Folder {
+            id: ItemId::new("f1"),
+            collection: "c".into(),
+            name: "ItemsFolder".into(),
+            children: vec![ItemId::new("a1"), ItemId::new("a2")],
+            ..Default::default()
+        };
+        let data = TreeData {
+            folders: vec![folder],
+            apis: vec![tagged, fallback],
+            top_order: vec![ItemId::new("f1")],
+            settings: ProjectSettings::default(),
+        };
+        let yaml = openapi(&data, None, "Catalog API", &[]);
+        let doc: Value = serde_saphyr::from_str(&yaml).expect("YAML");
+        let get_op = &doc["paths"]["/items"]["get"];
+        assert_eq!(get_op["deprecated"], json!(true));
+        assert_eq!(get_op["tags"], json!(["Catalog", "Public"]));
+
+        let post_op = &doc["paths"]["/items"]["post"];
+        assert!(post_op.get("deprecated").is_none());
+        assert_eq!(post_op["tags"], json!(["ItemsFolder"]));
     }
 }

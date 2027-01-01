@@ -277,3 +277,60 @@ impl From<ContentType> for &'static str {
         content_type.as_str()
     }
 }
+
+/// Lifecycle status of an API endpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApiStatus {
+    #[default]
+    None,
+    Developing,
+    Released,
+    Deprecated,
+}
+
+impl ApiStatus {
+    pub const ALL: [Self; 4] = [Self::None, Self::Developing, Self::Released, Self::Deprecated];
+
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Developing => "developing",
+            Self::Released => "released",
+            Self::Deprecated => "deprecated",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "developing" => Some(Self::Developing),
+            "released" => Some(Self::Released),
+            "deprecated" => Some(Self::Deprecated),
+            _ => None,
+        }
+    }
+
+    pub fn parse_lenient(text: &str) -> Self {
+        Self::parse(text).unwrap_or_default()
+    }
+}
+
+/// Normalizes custom API tags: trims whitespace, strips an optional leading `#`,
+/// drops empty entries, and deduplicates case-sensitively while preserving order.
+pub fn normalize_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in tags {
+        let trimmed = raw.trim();
+        let cleaned = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+        if cleaned.is_empty() || out.iter().any(|existing| existing == cleaned) {
+            continue;
+        }
+        out.push(cleaned.to_owned());
+    }
+    out
+}

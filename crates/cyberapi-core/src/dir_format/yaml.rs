@@ -4,8 +4,8 @@ use super::DirFormatError;
 use crate::auth::Auth;
 use crate::environments::EnvironmentColor;
 use crate::model::{
-    ApiSetting, ContentType, Example, Folder, FolderSettings, HttpMethod, HttpRequest, ImportSource, KvParam,
-    ProjectSettings, Variable, VariableCategory,
+    ApiSetting, ApiStatus, ContentType, Example, Folder, FolderSettings, HttpMethod, HttpRequest, ImportSource,
+    KvParam, ProjectSettings, Variable, VariableCategory, normalize_tags,
 };
 use crate::prefs::RequestSettings;
 use crate::{CollectionId, EnvironmentId, ItemId, VariableId};
@@ -164,6 +164,10 @@ pub(crate) struct ApiDoc {
     pub pre_request_script: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    #[serde(skip_serializing_if = "ApiStatus::is_none")]
+    pub status: ApiStatus,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<DirExample>,
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
@@ -383,6 +387,8 @@ pub(crate) fn api_to_doc(api: &ApiSetting) -> ApiDoc {
         request_schema: request.request_schema.as_deref().map(normalize_newlines),
         pre_request_script: normalize_newlines(&request.pre_request_script),
         post_response_script: normalize_newlines(&request.post_response_script),
+        status: request.status,
+        tags: normalize_tags(request.tags.iter().cloned()),
         examples: request
             .examples
             .iter()
@@ -430,6 +436,8 @@ pub(crate) fn doc_to_api(collection: &CollectionId, doc: ApiDoc) -> ApiSetting {
             request_schema: doc.request_schema.filter(|schema| !schema.trim().is_empty()),
             pre_request_script: doc.pre_request_script,
             post_response_script: doc.post_response_script,
+            status: doc.status,
+            tags: normalize_tags(doc.tags),
             extra,
         },
         created_at: Default::default(),

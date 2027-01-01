@@ -339,8 +339,24 @@ pub fn updated(existing: &HttpRequest, imported: &HttpRequest) -> HttpRequest {
             .or_else(|| existing.request_schema.clone()),
         pre_request_script: kept_secret(&existing.pre_request_script, &imported.pre_request_script),
         post_response_script: kept_secret(&existing.post_response_script, &imported.post_response_script),
+        status: merged_status(existing.status, imported.status),
+        tags: merged_tags(&existing.tags, &imported.tags),
         ..existing.clone()
     }
+}
+
+fn merged_status(existing: crate::model::ApiStatus, imported: crate::model::ApiStatus) -> crate::model::ApiStatus {
+    if imported == crate::model::ApiStatus::Deprecated {
+        crate::model::ApiStatus::Deprecated
+    } else if existing == crate::model::ApiStatus::Deprecated {
+        crate::model::ApiStatus::None
+    } else {
+        existing
+    }
+}
+
+fn merged_tags(existing: &[String], imported: &[String]) -> Vec<String> {
+    crate::model::normalize_tags(existing.iter().cloned().chain(imported.iter().cloned()))
 }
 
 /// A secret the reader already typed. An empty one takes the document's.
@@ -574,6 +590,8 @@ pub fn synced(existing: &HttpRequest, imported: &HttpRequest) -> HttpRequest {
         extractions: existing.extractions.clone(),
         pre_request_script: kept_secret(&existing.pre_request_script, &imported.pre_request_script),
         post_response_script: kept_secret(&existing.post_response_script, &imported.post_response_script),
+        status: merged_status(existing.status, imported.status),
+        tags: merged_tags(&existing.tags, &imported.tags),
         extra: existing.extra.clone(),
     }
 }
@@ -2016,5 +2034,39 @@ mod tests {
         assert_eq!(merged.client_private_key, "my-local-pem");
         assert_eq!(merged.client_assertion_alg, JwtAlgorithm::ES256);
         assert_eq!(merged.client_key_id, "new-kid");
+    }
+
+    #[test]
+    fn openapi_merge_and_sync_update_deprecated_status_and_preserve_local_status_and_tags() {
+        let mut developing = HttpRequest {
+            status: crate::model::ApiStatus::Developing,
+            tags: vec!["local-only".into()],
+            ..Default::default()
+        };
+        let deprecated_import = HttpRequest {
+            status: crate::model::ApiStatus::Deprecated,
+            tags: vec!["v1".into(), "local-only".into()],
+            ..Default::default()
+        };
+
+        let marked = synced(&developing, &deprecated_import);
+        assert_eq!(marked.status, crate::model::ApiStatus::Deprecated);
+        assert_eq!(marked.tags, vec!["local-only", "v1"]);
+
+        // Re-syncing identical deprecated import leaves status and tags unchanged.
+        let non_deprecated_import = HttpRequest {
+            status: crate::model::ApiStatus::None,
+            tags: vec!["v1".into()],
+            ..Default::default()
+        };
+        let unmarked = synced(&marked, &non_deprecated_import);
+        assert_eq!(unmarked.status, crate::model::ApiStatus::None);
+        assert_eq!(unmarked.tags, vec!["local-only", "v1"]);
+
+        // Non-deprecated OpenAPI operations preserve local Developing / Released status.
+        developing.status = crate::model::ApiStatus::Released;
+        let updated_req = updated(&developing, &non_deprecated_import);
+        assert_eq!(updated_req.status, crate::model::ApiStatus::Released);
+        assert_eq!(updated_req.tags, vec!["local-only", "v1"]);
     }
 }

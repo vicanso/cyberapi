@@ -419,6 +419,15 @@ impl RequestEditor {
             .border_b_1()
             .border_color(hairline)
             .child(address)
+            .when_some(
+                super::super::status_tags_bar::render_request_status_control(
+                    &self.api,
+                    self.api.read(cx).editable(),
+                    ultra_narrow,
+                    cx,
+                ),
+                |bar, control| bar.child(control),
+            )
             .when(can_load, |bar| {
                 bar.child(
                     Button::new("request-load-test")

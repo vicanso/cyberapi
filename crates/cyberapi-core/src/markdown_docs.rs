@@ -14,7 +14,8 @@ use crate::html_docs::{
 use crate::inherit::inherited;
 use crate::mcp::{MASK, masked, masked_body};
 use crate::model::{
-    ApiSetting, Collection, ContentType, Environment, Example, HttpMethod, Variable, VariableCategory, split_env_prefix,
+    ApiSetting, ApiStatus, Collection, ContentType, Environment, Example, HttpMethod, Variable, VariableCategory,
+    split_env_prefix,
 };
 use crate::schema_docs::{SchemaField, fields_of_schema};
 use crate::tree::{Tree, TreeData};
@@ -207,11 +208,12 @@ fn collect_toc(
             };
             let anchor = unique_slug(&label, acc.slugs);
             acc.api_anchors.insert(api.id.clone(), anchor.clone());
-            acc.entries.push((
-                depth,
-                (format!("{} {}", api.request.method.as_str(), label), anchor),
-                true,
-            ));
+            let entry_label = if api.request.status == ApiStatus::Deprecated {
+                format!("~~{} {}~~ (Deprecated)", api.request.method.as_str(), label)
+            } else {
+                format!("{} {label}", api.request.method.as_str())
+            };
+            acc.entries.push((depth, (entry_label, anchor), true));
         }
     }
 }
@@ -342,10 +344,25 @@ fn render_api_section(
     let uri_rewritten = doc_templates::rewrite_text(data, prefixes, &display_uri(&req.uri, prefixes));
     let uri = uri_rewritten.value;
     let inh = inherited(data, &api.id);
+    let mut meta = vec![format!("`{method}` `{uri}`")];
     if let Some(auth) = auth_label(inh.auth(&req.auth)) {
-        let _ = writeln!(out, "`{method}` `{uri}` · **Auth**: {auth}\n");
-    } else {
-        let _ = writeln!(out, "`{method}` `{uri}`\n");
+        meta.push(format!("**Auth**: {auth}"));
+    }
+    if let Some(status) = status_label(req.status) {
+        meta.push(format!("**Status**: {status}"));
+    }
+    if !req.tags.is_empty() {
+        let tags = req
+            .tags
+            .iter()
+            .map(|tag| format!("`#{tag}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        meta.push(format!("**Tags**: {tags}"));
+    }
+    let _ = writeln!(out, "{}\n", meta.join(" · "));
+    if req.status == ApiStatus::Deprecated {
+        let _ = writeln!(out, "> **Deprecated**: This endpoint is deprecated.\n");
     }
     doc_templates::render_ref_notes_md(&uri_rewritten.refs, ctx.anchors, out);
 
@@ -391,6 +408,15 @@ fn render_api_section(
             let _ = writeln!(out, "{sub} cURL\n");
             code_fence("bash", snippet.trim(), out);
         }
+    }
+}
+
+fn status_label(status: ApiStatus) -> Option<&'static str> {
+    match status {
+        ApiStatus::None => None,
+        ApiStatus::Developing => Some("Developing"),
+        ApiStatus::Released => Some("Released"),
+        ApiStatus::Deprecated => Some("⚠️ Deprecated"),
     }
 }
 
@@ -981,5 +1007,55 @@ mod tests {
         assert!(project.contains(
             "| `token` | query | `<token>` | From [**用户登录**](#用户登录) (`POST /auth/login`) response `token` |"
         ));
+    }
+
+    #[test]
+    fn deprecated_toc_strikethrough_status_and_tags_render_in_markdown() {
+        let collection = Collection {
+            id: "01PROJ".into(),
+            name: "Lifecycle Docs".into(),
+            ..Default::default()
+        };
+        let data = TreeData {
+            top_order: vec!["a1".into(), "a2".into()],
+            apis: vec![
+                ApiSetting {
+                    id: "a1".into(),
+                    collection: "01PROJ".into(),
+                    name: "Legacy Login".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Post,
+                        uri: "/v1/login".into(),
+                        status: ApiStatus::Deprecated,
+                        tags: vec!["auth".into(), "v1".into()],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ApiSetting {
+                    id: "a2".into(),
+                    collection: "01PROJ".into(),
+                    name: "Health".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "/health".into(),
+                        status: ApiStatus::Released,
+                        tags: vec!["ops".into()],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let md = render(&collection, &data, &[], &[]);
+        assert!(
+            md.contains("- [~~POST Legacy Login~~ (Deprecated)](#legacy-login)"),
+            "{md}"
+        );
+        assert!(md.contains("**Status**: ⚠️ Deprecated"), "{md}");
+        assert!(md.contains("> **Deprecated**: This endpoint is deprecated."), "{md}");
+        assert!(md.contains("**Tags**: `#auth`, `#v1`"), "{md}");
+        assert!(md.contains("**Status**: Released"), "{md}");
     }
 }

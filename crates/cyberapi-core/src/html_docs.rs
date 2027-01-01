@@ -8,8 +8,8 @@ use crate::doc_templates::{self, ResponseRef};
 use crate::inherit::inherited;
 use crate::mcp::{masked, masked_body};
 use crate::model::{
-    ApiSetting, Collection, ContentType, Environment, HttpMethod, HttpRequest, KvParam, Variable, VariableCategory,
-    path_param_names, replace_path_params, split_env_prefix,
+    ApiSetting, ApiStatus, Collection, ContentType, Environment, HttpMethod, HttpRequest, KvParam, Variable,
+    VariableCategory, path_param_names, replace_path_params, split_env_prefix,
 };
 use crate::schema_docs::{SchemaField, fields_of_schema};
 use crate::send::{PreparedRequest, form_fields};
@@ -27,7 +27,7 @@ const CODE_TARGETS: [CodeTarget; 5] = [
 
 /// Half of the docs `ETag`. Bump it when the page markup changes so a
 /// conditional GET does not keep the previous HTML after a deploy.
-pub const RENDER: &str = "5";
+pub const RENDER: &str = "6";
 
 /// A schema table longer than this starts folded to the first rows.
 const SCHEMA_FOLD_AT: usize = 25;
@@ -617,6 +617,10 @@ body {{
   text-wrap: pretty;
   word-break: break-word;
 }}
+.nav-item.deprecated .nav-name {{
+  text-decoration: line-through;
+  color: var(--muted);
+}}
 .content {{
   flex: 1;
   max-width: 1080px;
@@ -718,6 +722,58 @@ body {{
   background: color-mix(in srgb, var(--get) 14%, transparent);
   border-radius: 6px;
   padding: 2px 8px;
+}}
+.api-title-row {{
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px 0;
+}}
+.api-title-row .api-title {{ margin: 0; }}
+.api-title.deprecated {{
+  text-decoration: line-through;
+  color: var(--muted);
+}}
+.status-badge {{
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+}}
+.status-developing {{
+  color: var(--put);
+  background: color-mix(in srgb, var(--put) 14%, transparent);
+}}
+.status-released {{
+  color: var(--post);
+  background: color-mix(in srgb, var(--post) 14%, transparent);
+}}
+.status-deprecated {{
+  color: var(--delete);
+  background: color-mix(in srgb, var(--delete) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--delete) 35%, transparent);
+}}
+.api-tags {{
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0 0;
+}}
+.tag-chip {{
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
 }}
 .api-desc {{
   color: var(--muted);
@@ -1304,6 +1360,15 @@ fn api_descendant_count(data: &TreeData, tree: &Tree, id: &crate::ItemId) -> usi
         .sum()
 }
 
+fn status_badge_html(status: ApiStatus) -> String {
+    match status {
+        ApiStatus::None => String::new(),
+        ApiStatus::Developing => "<span class=\"status-badge status-developing\">Developing</span>".into(),
+        ApiStatus::Released => "<span class=\"status-badge status-released\">Released</span>".into(),
+        ApiStatus::Deprecated => "<span class=\"status-badge status-deprecated\">Deprecated</span>".into(),
+    }
+}
+
 fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: &mut String, main: &mut String) {
     let data = ctx.data;
     let variables = ctx.variables;
@@ -1314,6 +1379,18 @@ fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: 
     let (title, extra) = displayed_name(&api.name);
     let description = joined_description(&extra, &req.description);
     let folder = folder_path.join("/");
+    let status_kw = match req.status {
+        ApiStatus::None => String::new(),
+        ApiStatus::Developing => "developing @developing".into(),
+        ApiStatus::Released => "released @released".into(),
+        ApiStatus::Deprecated => "deprecated @deprecated".into(),
+    };
+    let tags_kw: String = req
+        .tags
+        .iter()
+        .map(|t| format!("{t} #{t}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     let search_key = search_blob(&[
         folder.as_str(),
         title.as_str(),
@@ -1321,12 +1398,19 @@ fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: 
         description.as_str(),
         method_str,
         req.uri.as_str(),
+        status_kw.as_str(),
+        tags_kw.as_str(),
     ]);
     let anchor = format!("api-{}", api.id);
+    let deprecated_cls = if req.status == ApiStatus::Deprecated {
+        " deprecated"
+    } else {
+        ""
+    };
 
     let _ = writeln!(
         nav,
-        "<a class=\"nav-item\" href=\"#{anchor}\" data-search=\"{}\"><span class=\"method {badge_cls}\">{method_str}</span><span class=\"nav-name\" title=\"{}\">{}</span></a>",
+        "<a class=\"nav-item{deprecated_cls}\" href=\"#{anchor}\" data-search=\"{}\"><span class=\"method {badge_cls}\">{method_str}</span><span class=\"nav-name\" title=\"{}\">{}</span></a>",
         escape(&search_key),
         escape(&title),
         escape(&title)
@@ -1341,6 +1425,17 @@ fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: 
     let auth_badge = auth_label(inh.auth(&req.auth))
         .map(|label| format!("<span class=\"auth\">Auth: {}</span>", escape(&label)))
         .unwrap_or_default();
+    let status_badge = status_badge_html(req.status);
+    let tags_html = if req.tags.is_empty() {
+        String::new()
+    } else {
+        let chips: String = req
+            .tags
+            .iter()
+            .map(|tag| format!("<span class=\"tag-chip\">#{}</span>", escape(tag)))
+            .collect();
+        format!("<div class=\"api-tags\">{chips}</div>")
+    };
     let (prefix, raw_path) = display_uri_parts(&req.uri, prefixes);
     let uri_rewritten = doc_templates::rewrite_text(data, prefixes, &raw_path);
     let path = uri_rewritten.value;
@@ -1356,7 +1451,7 @@ fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: 
         .unwrap_or_default();
     let _ = writeln!(
         main,
-        "<div class=\"api-head\"><h4 class=\"api-title\"><a class=\"permalink\" href=\"#{anchor}\">#</a>{}</h4><div class=\"address\"><span class=\"method {badge_cls}\">{method_str}</span><code class=\"uri\">{prefix_html}<span class=\"uri-path\">{}</span></code>{auth_badge}<button type=\"button\" class=\"copy\" data-copy=\"path\">Copy path</button><button type=\"button\" class=\"copy\" data-copy=\"url\">Copy URL</button><button type=\"button\" class=\"copy\" data-copy=\"markdown\">Copy Markdown</button></div></div>",
+        "<div class=\"api-head\"><div class=\"api-title-row\"><h4 class=\"api-title{deprecated_cls}\"><a class=\"permalink\" href=\"#{anchor}\">#</a>{}</h4>{status_badge}</div><div class=\"address\"><span class=\"method {badge_cls}\">{method_str}</span><code class=\"uri\">{prefix_html}<span class=\"uri-path\">{}</span></code>{auth_badge}<button type=\"button\" class=\"copy\" data-copy=\"path\">Copy path</button><button type=\"button\" class=\"copy\" data-copy=\"url\">Copy URL</button><button type=\"button\" class=\"copy\" data-copy=\"markdown\">Copy Markdown</button></div>{tags_html}</div>",
         escape(&title),
         escape(&path)
     );
@@ -2953,5 +3048,53 @@ mod tests {
         assert!(!folder_html.contains("href=\"#api-01GB9ATMT8KGVZ5CZTZN2GQ9VW\""));
         assert!(folder_html.contains("<strong>用户登录 &lt;v2&gt;</strong>"));
         assert!(!folder_html.contains(login_id));
+    }
+
+    #[test]
+    fn status_badges_deprecated_strikethrough_and_tags_render() {
+        let collection = Collection {
+            id: "01PROJ".into(),
+            name: "Lifecycle Docs".into(),
+            ..Default::default()
+        };
+        let data = TreeData {
+            top_order: vec!["a1".into(), "a2".into()],
+            apis: vec![
+                ApiSetting {
+                    id: "a1".into(),
+                    collection: "01PROJ".into(),
+                    name: "Legacy Auth".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Post,
+                        uri: "/v1/login".into(),
+                        status: ApiStatus::Deprecated,
+                        tags: vec!["auth".into(), "v1".into()],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ApiSetting {
+                    id: "a2".into(),
+                    collection: "01PROJ".into(),
+                    name: "New Session".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: "/v2/session".into(),
+                        status: ApiStatus::Developing,
+                        tags: vec!["v2".into()],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let html = render(&collection, &data, &[], &[]);
+        assert!(html.contains("nav-item deprecated"), "{html}");
+        assert!(html.contains("status-badge status-deprecated"), "{html}");
+        assert!(html.contains("status-badge status-developing"), "{html}");
+        assert!(html.contains("<span class=\"tag-chip\">#auth</span>"), "{html}");
+        assert!(html.contains("@deprecated"), "{html}");
+        assert!(html.contains("#auth"), "{html}");
     }
 }

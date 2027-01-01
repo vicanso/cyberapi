@@ -834,4 +834,28 @@ mod tests {
         assert!(diff.settings);
         assert_eq!(diff.summary().modified, 1);
     }
+
+    #[test]
+    fn api_status_and_tags_changes_appear_in_diff_and_request_text() {
+        let base = old();
+        let mut next = base.clone();
+        next.apis[2].request.status = crate::model::ApiStatus::Deprecated;
+        next.apis[2].request.tags = vec!["auth".into(), "legacy".into()];
+
+        let diff = changes(&base, &next);
+        assert_eq!(diff.summary().modified, 1);
+        assert!(diff.items.iter().any(|item| item.name == "login"
+            && matches!(
+                item.change,
+                Change::Changed {
+                    edited: true,
+                    moved: false,
+                    renamed_from: None,
+                }
+            )));
+
+        let rendered = request_text(&next.apis[2].request);
+        assert!(rendered.contains("\"status\": \"deprecated\""), "{rendered}");
+        assert!(rendered.contains("\"auth\""), "{rendered}");
+    }
 }

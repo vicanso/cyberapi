@@ -12,7 +12,7 @@
 use super::{method_color, method_label};
 use crate::states::WorkspaceState;
 use cyberapi_core::ItemId;
-use cyberapi_core::model::HttpMethod;
+use cyberapi_core::model::{ApiStatus, HttpMethod};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -165,12 +165,12 @@ impl TabsBar {
                 let tabs: Vec<_> = workspace
                     .tabs()
                     .into_iter()
-                    .map(|tab| (tab.id, tab.method, tab.name, tab.folders, tab.path))
+                    .map(|tab| (tab.id, tab.method, tab.status, tab.name, tab.folders, tab.path))
                     .collect();
                 let shared_names: std::collections::HashSet<String> = {
                     let mut seen = std::collections::HashSet::new();
                     let mut dup = std::collections::HashSet::new();
-                    for (_, _, name, ..) in &tabs {
+                    for (_, _, _, name, ..) in &tabs {
                         if !seen.insert(name.as_str()) {
                             dup.insert(name.clone());
                         }
@@ -182,14 +182,12 @@ impl TabsBar {
                     .as_ref()
                     .and_then(|opened| tabs.iter().position(|(id, ..)| id == opened));
                 let opened_in_tabs = opened_pos.and_then(|pos| tabs.get(pos).map(|(id, ..)| (id.clone(), pos)));
-                let menu =
-                    tabs.into_iter()
-                        .enumerate()
-                        .fold(menu, |menu, (index, (id, method, name, folders, path))| {
-                            let (state, scroll) = (state.clone(), scroll.clone());
-                            let checked = opened.as_ref() == Some(&id);
-                            let disambiguate = (shared_names.contains(&name)
-                                && (!folders.is_empty() || !path.is_empty()))
+                let menu = tabs.into_iter().enumerate().fold(
+                    menu,
+                    |menu, (index, (id, method, status, name, folders, path))| {
+                        let (state, scroll) = (state.clone(), scroll.clone());
+                        let checked = opened.as_ref() == Some(&id);
+                        let disambiguate = (shared_names.contains(&name) && (!folders.is_empty() || !path.is_empty()))
                             .then(|| {
                                 if !folders.is_empty() {
                                     folders.rsplit(" / ").next().unwrap_or(&folders).to_string()
@@ -197,48 +195,56 @@ impl TabsBar {
                                     path
                                 }
                             });
-                            let a11y_label = match &disambiguate {
-                                Some(folder) => format!("{} {name} ({folder})", method.as_str()),
-                                None => format!("{} {name}", method.as_str()),
-                            };
-                            let item = PopupMenuItem::element(move |_, cx| {
-                                let muted = cx.theme().muted_foreground;
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .max_w(px(320.))
-                                    .child(
+                        let a11y_label = match &disambiguate {
+                            Some(folder) => format!("{} {name} ({folder})", method.as_str()),
+                            None => format!("{} {name}", method.as_str()),
+                        };
+                        let item = PopupMenuItem::element(move |_, cx| {
+                            let muted = cx.theme().muted_foreground;
+                            h_flex()
+                                .gap_1p5()
+                                .items_center()
+                                .max_w(px(320.))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(rems(0.7))
+                                        .font_bold()
+                                        .text_color(method_color(method, cx))
+                                        .child(method_label(method)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .when(status == ApiStatus::Deprecated, |el| {
+                                            el.line_through().text_color(muted)
+                                        })
+                                        .child(crate::views::ellipsis_text(name.clone())),
+                                )
+                                .when_some(
+                                    super::status_tags_bar::render_tab_status_indicator(status, cx),
+                                    |row, indicator| row.child(indicator),
+                                )
+                                .when_some(disambiguate.clone(), |row, folder| {
+                                    row.child(
                                         div()
                                             .flex_none()
-                                            .text_size(rems(0.7))
-                                            .font_bold()
-                                            .text_color(method_color(method, cx))
-                                            .child(method_label(method)),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
+                                            .max_w(px(80.))
                                             .overflow_hidden()
-                                            .child(crate::views::ellipsis_text(name.clone())),
+                                            .text_size(rems(0.68))
+                                            .text_color(muted)
+                                            .child(crate::views::ellipsis_text(folder)),
                                     )
-                                    .when_some(disambiguate.clone(), |row, folder| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .max_w(px(80.))
-                                                .overflow_hidden()
-                                                .text_size(rems(0.68))
-                                                .text_color(muted)
-                                                .child(crate::views::ellipsis_text(folder)),
-                                        )
-                                    })
-                            })
-                            .accessibility_label(a11y_label);
-                            menu.item(item.checked(checked).on_click(move |_, _, cx| {
-                                scroll.scroll_to_item(index);
-                                let _ = state.update(cx, |state, cx| state.select_tab(&id, cx));
-                            }))
-                        });
+                                })
+                        })
+                        .accessibility_label(a11y_label);
+                        menu.item(item.checked(checked).on_click(move |_, _, cx| {
+                            scroll.scroll_to_item(index);
+                            let _ = state.update(cx, |state, cx| state.select_tab(&id, cx));
+                        }))
+                    },
+                );
                 let (others, right, all) = (state.clone(), state.clone(), state.clone());
                 let menu = menu.separator();
                 let menu = match opened_in_tabs {
@@ -299,6 +305,7 @@ impl Render for TabsBar {
                 (
                     tab.id,
                     tab.method,
+                    tab.status,
                     tab.name,
                     tab.folders,
                     tab.path,
@@ -322,7 +329,7 @@ impl Render for TabsBar {
         let shared_names: std::collections::HashSet<String> = {
             let mut seen = std::collections::HashSet::new();
             let mut dup = std::collections::HashSet::new();
-            for (_, _, name, ..) in &tabs {
+            for (_, _, _, name, ..) in &tabs {
                 if !seen.insert(name.as_str()) {
                     dup.insert(name.clone());
                 }
@@ -349,7 +356,7 @@ impl Render for TabsBar {
             .into_iter()
             .enumerate()
             .map(
-                |(index, (id, method, name, folders, path, sending, scratch, viewers))| {
+                |(index, (id, method, status, name, folders, path, sending, scratch, viewers))| {
                     let active = opened.as_ref() == Some(&id);
                     let viewer_refs: Vec<&cyberapi_core::presence::ApiViewer> = viewers.iter().collect();
                     let presence_pills =
@@ -364,14 +371,27 @@ impl Render for TabsBar {
                                 path.clone()
                             }
                         });
-                    let tip = if !folders.is_empty() {
+                    let base_tip = if !folders.is_empty() {
                         format!("{folders} / {name}")
                     } else if !path.is_empty() {
                         format!("{name} · {path}")
                     } else {
                         name.clone()
                     };
-                    let label_color = if active { foreground } else { muted.opacity(0.88) };
+                    let tip = if status.is_none() {
+                        base_tip
+                    } else {
+                        format!("{base_tip} · {}", super::status_tags_bar::status_label(status))
+                    };
+                    let deprecated = status == ApiStatus::Deprecated;
+                    let status_indicator = super::status_tags_bar::render_tab_status_indicator(status, cx);
+                    let label_color = if deprecated {
+                        muted
+                    } else if active {
+                        foreground
+                    } else {
+                        muted.opacity(0.88)
+                    };
                     let method_tint = if active {
                         method_color(method, cx)
                     } else {
@@ -520,9 +540,11 @@ impl Render for TabsBar {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_color(label_color)
+                                .when(deprecated, |this| this.line_through())
                                 .when(active, |this| this.font_semibold())
                                 .child(crate::views::ellipsis_text(name.clone())),
                         )
+                        .when_some(status_indicator, |tab, indicator| tab.child(indicator))
                         .when_some(disambiguate, |tab, folder| {
                             tab.child(
                                 div()

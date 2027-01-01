@@ -1,10 +1,10 @@
 use super::vars::merge_folder_settings;
 use super::{
     ApiConflict, ApiSnapshot, ConflictKind, FolderConflict, FolderSnapshot, ItemConflictReason, MergeConflict,
-    OrderMap, merge_order, merge_scalar,
+    OrderMap, merge_id_set, merge_order, merge_scalar,
 };
 use crate::ItemId;
-use crate::model::{ApiSetting, Folder};
+use crate::model::{ApiSetting, ApiStatus, Folder, HttpRequest, normalize_tags};
 use crate::sync::ProjectConfig;
 use std::collections::{HashMap, HashSet};
 
@@ -169,6 +169,14 @@ fn merge_apis(sides: &Sides<'_>, unhydrated_base_apis: &HashSet<ItemId>) -> (Vec
     (auto, conflicts)
 }
 
+fn core_request(req: &HttpRequest) -> HttpRequest {
+    HttpRequest {
+        status: ApiStatus::None,
+        tags: Vec::new(),
+        ..req.clone()
+    }
+}
+
 fn merge_both_api(
     b: Option<&ApiSetting>,
     ma: &ApiSetting,
@@ -178,8 +186,27 @@ fn merge_both_api(
 ) -> Step<ApiSnapshot> {
     let name = merge_scalar(b.map(|a| &a.name), &ma.name, &ta.name);
     let category = merge_scalar(b.map(|a| &a.category), &ma.category, &ta.category);
-    let base_req = if unhydrated_body { None } else { b.map(|a| &a.request) };
-    let request = merge_scalar(base_req, &ma.request, &ta.request);
+    let base_core = if unhydrated_body {
+        None
+    } else {
+        b.map(|a| core_request(&a.request))
+    };
+    let core_req = merge_scalar(
+        base_core.as_ref(),
+        &core_request(&ma.request),
+        &core_request(&ta.request),
+    );
+    let status = merge_scalar(b.map(|a| &a.request.status), &ma.request.status, &ta.request.status);
+    let tags = normalize_tags(merge_id_set(
+        b.map(|a| a.request.tags.as_slice()),
+        &ma.request.tags,
+        &ta.request.tags,
+    ));
+    let request = core_req.zip(status).map(|(mut req, status)| {
+        req.status = status;
+        req.tags = tags;
+        req
+    });
     let parent = merge_scalar(ctx.bp.as_ref(), &ctx.mp, &ctx.tp);
     if let (Some(name), Some(category), Some(request), Some(parent)) =
         (name.clone(), category, request.clone(), parent.clone())

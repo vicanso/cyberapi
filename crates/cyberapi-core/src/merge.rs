@@ -1014,4 +1014,44 @@ mod tests {
             vec![mapping("127.0.0.1")]
         );
     }
+
+    #[test]
+    fn api_status_and_tags_merge_disjointly_and_conflict_on_concurrent_status_change() {
+        let base = base_cfg();
+        let mut mine = base.clone();
+        mine.apis[0].request.status = crate::model::ApiStatus::Deprecated;
+        mine.apis[0].request.tags = vec!["auth".into(), "legacy".into()];
+        let mut theirs = base.clone();
+        theirs.apis[0].request.uri = "/v2/login".into();
+        theirs.apis[0].request.tags = vec!["public".into()];
+
+        let auto = merge_configs(Some(&base), &mine, &theirs);
+        assert!(auto.conflicts.is_empty(), "{:?}", auto.conflicts);
+        let merged = auto
+            .merged
+            .apis
+            .iter()
+            .find(|a| a.id == "a-login".into())
+            .expect("login");
+        assert_eq!(merged.request.status, crate::model::ApiStatus::Deprecated);
+        assert_eq!(merged.request.uri, "/v2/login");
+        assert_eq!(merged.request.tags, vec!["auth", "legacy", "public"]);
+
+        let mut theirs_status = base.clone();
+        theirs_status.apis[0].request.status = crate::model::ApiStatus::Released;
+        let conflict = merge_configs(Some(&base), &mine, &theirs_status);
+        assert_eq!(conflict.conflicts.len(), 1);
+        assert!(conflict.conflicts[0].reasons().contains(&ItemConflictReason::Edited));
+        let (mine_diff, theirs_diff) = conflict.conflicts[0].diff_texts(&mine.folders, &theirs_status.folders);
+        assert!(mine_diff.contains("deprecated"));
+        assert!(theirs_diff.contains("released"));
+        assert_eq!(
+            conflict.apply_all(ConflictChoice::Mine).apis[0].request.status,
+            crate::model::ApiStatus::Deprecated
+        );
+        assert_eq!(
+            conflict.apply_all(ConflictChoice::Theirs).apis[0].request.status,
+            crate::model::ApiStatus::Released
+        );
+    }
 }

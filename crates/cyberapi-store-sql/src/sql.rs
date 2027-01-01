@@ -255,22 +255,26 @@ pub const APIS_OF: &str = "SELECT id, collection, name, category, request, creat
 pub const API_IDS_OF: &str = "SELECT id FROM apis WHERE collection = $1 ORDER BY seq";
 pub const API_GET: &str = "SELECT id, collection, name, category, request, created_at, updated_at \
     FROM apis WHERE id = $1 AND collection = $2";
-/// Method and URI out of `request`, not the document. A row that is not JSON
-/// yields empty strings, read as GET and no URI, so one damaged request does
-/// not hide the project. The first `"method"` / `"uri"` is the field: the
-/// body is written after them.
+/// Method, URI, extractions, status and tags out of `request`, not the body.
+/// A row that is not JSON yields defaults so one damaged request does not
+/// hide the project. The first `"method"` / `"uri"` is the field: the body
+/// is written after them.
 pub const API_HEADS: Pair = Pair {
     pg: "SELECT id, name, \
          COALESCE(substring(request from '\"method\"[[:space:]]*:[[:space:]]*\"([^\"]*)\"'), ''), \
          COALESCE(substring(request from '\"uri\"[[:space:]]*:[[:space:]]*\"([^\"]*)\"'), ''), \
          updated_at, \
-         CASE WHEN request LIKE '%\"extractions\"%' THEN request ELSE '' END \
+         CASE WHEN request LIKE '%\"extractions\"%' THEN request ELSE '' END, \
+         CASE WHEN request LIKE '%\"status\"%' THEN request ELSE '' END, \
+         CASE WHEN request LIKE '%\"tags\"%' THEN request ELSE '' END \
          FROM apis WHERE collection = $1 ORDER BY seq",
     my: "SELECT id, name, \
          CASE WHEN JSON_VALID(request) THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request, '$.method')), '') ELSE '' END, \
          CASE WHEN JSON_VALID(request) THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request, '$.uri')), '') ELSE '' END, \
          updated_at, \
-         CASE WHEN JSON_VALID(request) THEN COALESCE(CAST(JSON_EXTRACT(request, '$.extractions') AS CHAR), '') ELSE '' END \
+         CASE WHEN JSON_VALID(request) THEN COALESCE(CAST(JSON_EXTRACT(request, '$.extractions') AS CHAR), '') ELSE '' END, \
+         CASE WHEN JSON_VALID(request) THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request, '$.status')), '') ELSE '' END, \
+         CASE WHEN JSON_VALID(request) THEN COALESCE(CAST(JSON_EXTRACT(request, '$.tags') AS CHAR), '') ELSE '' END \
          FROM apis WHERE collection = ? ORDER BY seq",
 };
 pub const TOP_ORDER_OF: &str = "SELECT items FROM top_orders WHERE collection = $1";

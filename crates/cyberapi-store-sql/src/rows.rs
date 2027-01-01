@@ -2,7 +2,8 @@
 
 use crate::db;
 use cyberapi_core::model::{
-    ApiCategory, ApiSetting, Collection, Environment, Folder, HttpMethod, HttpRequest, Variable, VariableCategory,
+    ApiCategory, ApiSetting, ApiStatus, Collection, Environment, Folder, HttpMethod, HttpRequest, Variable,
+    VariableCategory, normalize_tags,
 };
 use cyberapi_core::sync::ApiHead;
 use cyberapi_core::{CollectionId, EnvironmentId, ItemId, TeamId, Timestamp, VariableId};
@@ -70,9 +71,33 @@ fn parse_head_extractions(raw: &str) -> Vec<cyberapi_core::assertions::Extractio
     }
 }
 
-/// `id, name, method, uri, updated_at, extractions`.
+fn parse_head_status(raw: &str) -> ApiStatus {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        ApiStatus::None
+    } else if trimmed.starts_with('{') {
+        HttpRequest::from_json_lenient(trimmed).status
+    } else {
+        ApiStatus::parse_lenient(trimmed)
+    }
+}
+
+fn parse_head_tags(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Vec::new()
+    } else if trimmed.starts_with('[') {
+        normalize_tags(serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_default())
+    } else {
+        HttpRequest::from_json_lenient(trimmed).tags
+    }
+}
+
+/// `id, name, method, uri, updated_at, extractions, status, tags`.
 pub fn api_head(row: &AnyRow) -> Result<ApiHead, StoreError> {
     let raw_extractions = text(row, 5)?;
+    let raw_status = text(row, 6)?;
+    let raw_tags = text(row, 7)?;
     Ok(ApiHead {
         id: ItemId::new(text(row, 0)?),
         name: text(row, 1)?,
@@ -80,6 +105,8 @@ pub fn api_head(row: &AnyRow) -> Result<ApiHead, StoreError> {
         uri: text(row, 3)?,
         updated_at: time(row, 4)?,
         extractions: parse_head_extractions(&raw_extractions),
+        status: parse_head_status(&raw_status),
+        tags: parse_head_tags(&raw_tags),
     })
 }
 

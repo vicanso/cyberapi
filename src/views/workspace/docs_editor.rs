@@ -4,6 +4,7 @@
 //! examples of what it returns.
 
 use super::docs_fields;
+use super::status_tags_bar::StatusTagsBar;
 use crate::states::{ApiEvent, ApiState};
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::assertions::Subject;
@@ -79,6 +80,7 @@ struct OpenExample {
 
 pub struct DocsEditor {
     api: Entity<ApiState>,
+    status_tags: Entity<StatusTagsBar>,
     description: Entity<EditorState>,
     /// F16: whether the description is shown as an editor (`true`) or as
     /// rendered Markdown (`false`) when non-empty.
@@ -97,6 +99,7 @@ impl DocsEditor {
             .upgrade()
             .is_none_or(|workspace| workspace.read(cx).editable());
         let editing_description = editable && text.trim().is_empty();
+        let status_tags = cx.new(|cx| StatusTagsBar::new(api.clone(), window, cx));
         let description = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .line_number(false)
@@ -139,6 +142,7 @@ impl DocsEditor {
         }
         Self {
             api,
+            status_tags,
             description,
             editing_description,
             open: None,
@@ -763,6 +767,7 @@ impl Render for DocsEditor {
             .px_3()
             .py_2()
             .gap_2()
+            .child(self.status_tags.clone())
             .child(
                 h_flex()
                     .items_center()
@@ -1129,5 +1134,49 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("render docs fields at 18px in narrow window");
+    }
+
+    #[gpui_kit::test]
+    async fn status_and_tags_propagate_and_render_without_panics(cx: &mut TestAppContext) {
+        use cyberapi_core::model::ApiStatus;
+        use cyberapi_core::search::ApiFilter;
+
+        let (workspace, api, _docs, window) = setup_docs_editor(HttpRequest::default(), cx);
+        api.update(cx, |api, cx| {
+            api.set_status(ApiStatus::Deprecated, cx);
+            api.set_tags(vec!["#Auth".into(), " v1 ".into(), "Auth".into()], cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |ws, _| {
+            assert!(ws.has_status_or_tags());
+            assert_eq!(ws.project_tags(), vec!["Auth", "v1"]);
+            assert_eq!(ws.tabs()[0].status, ApiStatus::Deprecated);
+            let id = ws.tabs()[0].id.clone();
+            assert_eq!(ws.tree().get(&id).expect("node").status(), ApiStatus::Deprecated);
+            assert_eq!(ws.tree().get(&id).expect("node").tags(), &["Auth", "v1"]);
+        });
+
+        workspace.update(cx, |ws, cx| {
+            ws.set_filter(
+                ApiFilter {
+                    status: Some(ApiStatus::Deprecated),
+                    tag: Some("auth".into()),
+                },
+                cx,
+            );
+            assert_eq!(ws.rows().len(), 1);
+            ws.set_status_filter(Some(ApiStatus::Released), cx);
+            assert!(ws.rows().is_empty());
+            ws.clear_filter(cx);
+            assert_eq!(ws.rows().len(), 1);
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(460.), px(600.)));
+            window.set_rem_size(px(18.));
+            window.render_frame(cx);
+        })
+        .expect("render docs with status and tags");
     }
 }

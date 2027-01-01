@@ -77,15 +77,17 @@ impl WorkspaceState {
         if let Some((of, rows)) = &*self.rows.borrow()
             && of.tree == self.tree_built
             && of.keyword == self.keyword
+            && of.filter == self.filter
             && of.expanded == self.prefs.expanded
         {
             return rows.clone();
         }
         let expanded: HashSet<ItemId> = self.prefs.expanded.iter().cloned().collect();
-        let rows: Rc<[Row]> = self.tree.rows(&expanded, &self.keyword).into();
+        let rows: Rc<[Row]> = self.tree.rows_filtered(&expanded, &self.keyword, &self.filter).into();
         let of = RowsOf {
             tree: self.tree_built,
             keyword: self.keyword.clone(),
+            filter: self.filter.clone(),
             expanded: self.prefs.expanded.clone(),
         };
         *self.rows.borrow_mut() = Some((of, rows.clone()));
@@ -324,9 +326,13 @@ impl WorkspaceState {
                 let name = std::mem::take(&mut api.name);
                 let method = api.request.method;
                 let uri = std::mem::take(&mut api.request.uri);
+                let status = api.request.status;
+                let tags = std::mem::take(&mut api.request.tags);
                 old.name = name;
                 old.request.method = method;
                 old.request.uri = uri;
+                old.request.status = status;
+                old.request.tags = tags;
                 *api = old;
                 continue;
             }

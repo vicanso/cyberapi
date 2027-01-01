@@ -5,8 +5,9 @@ use crate::states::run_serial;
 use cyberapi_core::ItemId;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::import::ImportItem;
-use cyberapi_core::model::{Folder, FolderSettings, HttpRequest, ProjectSettings};
+use cyberapi_core::model::{ApiStatus, Folder, FolderSettings, HttpRequest, ProjectSettings, normalize_tags};
 use cyberapi_core::prefs::Scratch;
+use cyberapi_core::search::ApiFilter;
 use cyberapi_core::tab_order;
 use cyberapi_core::tree::Placement;
 use cyberapi_store::StoreError;
@@ -17,6 +18,80 @@ impl WorkspaceState {
     pub fn set_keyword(&mut self, keyword: String, cx: &mut Context<Self>) {
         if self.keyword != keyword {
             self.keyword = keyword;
+            cx.notify();
+        }
+    }
+
+    pub fn filter(&self) -> &ApiFilter {
+        &self.filter
+    }
+
+    pub fn set_filter(&mut self, filter: ApiFilter, cx: &mut Context<Self>) {
+        if self.filter != filter {
+            self.filter = filter;
+            cx.notify();
+        }
+    }
+
+    pub fn set_status_filter(&mut self, status: Option<ApiStatus>, cx: &mut Context<Self>) {
+        if self.filter.status != status {
+            self.filter.status = status;
+            cx.notify();
+        }
+    }
+
+    pub fn set_tag_filter(&mut self, tag: Option<String>, cx: &mut Context<Self>) {
+        let next = tag.and_then(|raw| normalize_tags([raw]).into_iter().next());
+        if self.filter.tag != next {
+            self.filter.tag = next;
+            cx.notify();
+        }
+    }
+
+    pub fn clear_filter(&mut self, cx: &mut Context<Self>) {
+        if !self.filter.is_empty() {
+            self.filter = ApiFilter::default();
+            cx.notify();
+        }
+    }
+
+    pub fn has_status_or_tags(&self) -> bool {
+        !self.filter.is_empty()
+            || self
+                .data
+                .apis
+                .iter()
+                .any(|api| !api.request.status.is_none() || !api.request.tags.is_empty())
+    }
+
+    pub fn project_tags(&self) -> Vec<String> {
+        let mut tags = normalize_tags(
+            self.data
+                .apis
+                .iter()
+                .flat_map(|api| api.request.tags.iter().cloned())
+                .chain(
+                    self.prefs
+                        .scratches
+                        .iter()
+                        .flat_map(|scratch| scratch.request.tags.iter().cloned()),
+                ),
+        );
+        tags.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+        tags
+    }
+
+    pub fn api_meta_changed(&mut self, id: &ItemId, status: ApiStatus, tags: Vec<String>, cx: &mut Context<Self>) {
+        let mut updated = false;
+        if let Some(api) = self.data.apis.iter_mut().find(|api| &api.id == id)
+            && (api.request.status != status || api.request.tags != tags)
+        {
+            api.request.status = status;
+            api.request.tags = tags;
+            updated = true;
+        }
+        if updated {
+            self.build_tree();
             cx.notify();
         }
     }

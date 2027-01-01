@@ -5,7 +5,7 @@
 //! changes of a request ([`written`]), and the folder it names.
 
 use crate::ItemId;
-use crate::model::{ApiSetting, ContentType, HttpMethod, HttpRequest, KvParam};
+use crate::model::{ApiSetting, ApiStatus, ContentType, HttpMethod, HttpRequest, KvParam, normalize_tags};
 use crate::tree::{Tree, TreeData};
 use serde_json::Value;
 
@@ -196,6 +196,8 @@ pub struct Listed {
     /// An API's; `None` for a folder.
     pub method: Option<HttpMethod>,
     pub uri: Option<String>,
+    pub status: ApiStatus,
+    pub tags: Vec<String>,
 }
 
 /// The tree in display order, depth first, each item with its path.
@@ -223,6 +225,8 @@ pub fn listing(data: &TreeData) -> Vec<Listed> {
             path: path.clone(),
             method: api.map(|api| api.request.method),
             uri: api.map(|api| api.request.uri.clone()),
+            status: api.map_or(ApiStatus::None, |api| api.request.status),
+            tags: api.map(|api| api.request.tags.clone()).unwrap_or_default(),
         });
         for child in node.children().iter().rev() {
             stack.push((child.clone(), path.clone()));
@@ -400,6 +404,25 @@ pub fn written(request: &HttpRequest, arguments: &Value) -> Result<HttpRequest, 
     }
     if let Some(description) = given("description") {
         out.description = description.as_str().ok_or("description is text")?.to_string();
+    }
+    if let Some(status) = given("status") {
+        let raw = status
+            .as_str()
+            .ok_or("status is one of none, developing, released, deprecated")?;
+        out.status = ApiStatus::parse(raw).ok_or("status is one of none, developing, released, deprecated")?;
+    }
+    if let Some(tags) = given("tags") {
+        let items = tags
+            .as_array()
+            .ok_or("tags is a list of tag strings")?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "tags is a list of tag strings".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        out.tags = normalize_tags(items);
     }
     if let Some(schema) = given("requestSchema") {
         out.request_schema = match schema {
@@ -666,5 +689,34 @@ mod tests {
             crate::graphql::GraphQlBody::read(&masked_request_body(HttpMethod::Post, ContentType::GraphQl, &gql));
         assert!(!gql_masked.variables.contains("secret-tok"));
         assert!(gql_masked.variables.contains(MASK));
+    }
+
+    #[test]
+    fn written_updates_status_and_tags_and_listing_exposes_them() {
+        let req = written(
+            &HttpRequest::default(),
+            &json!({"method": "post", "url": "/v1/users", "status": "deprecated", "tags": ["#Auth", " v1 ", "Auth"]}),
+        )
+        .expect("written");
+        assert_eq!(req.status, ApiStatus::Deprecated);
+        assert_eq!(req.tags, vec!["Auth", "v1"]);
+
+        assert!(written(&req, &json!({"status": "archived"})).is_err());
+        assert!(written(&req, &json!({"tags": "auth"})).is_err());
+        assert!(written(&req, &json!({"tags": [123]})).is_err());
+
+        let data = TreeData {
+            top_order: vec!["a1".into()],
+            apis: vec![ApiSetting {
+                id: "a1".into(),
+                name: "Users".into(),
+                request: req,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let listed = listing(&data);
+        assert_eq!(listed[0].status, ApiStatus::Deprecated);
+        assert_eq!(listed[0].tags, vec!["Auth", "v1"]);
     }
 }

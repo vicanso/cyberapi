@@ -616,6 +616,8 @@ async fn requests_are_saved(storage: &Storage) {
         extra: HttpRequest::from_json_lenient(r#"{"laterField": {"kept": [1, "two"]}}"#).extra,
         pre_request_script: "pm.variables.set('pre', '1');".into(),
         post_response_script: "pm.test('ok', () => pm.response.to.have.status(200));".into(),
+        status: cyberapi_core::model::ApiStatus::Deprecated,
+        tags: vec!["auth".into(), "public".into()],
     };
     let saved = storage
         .tree()
@@ -3024,6 +3026,8 @@ async fn outlines_omit_bodies_and_merges_keep_the_rest(storage: &Storage) {
             target: "$.token".into(),
             ..Default::default()
         }],
+        status: cyberapi_core::model::ApiStatus::Deprecated,
+        tags: vec!["auth".into(), "legacy".into()],
         ..HttpRequest::default()
     };
     storage
@@ -3060,6 +3064,8 @@ async fn outlines_omit_bodies_and_merges_keep_the_rest(storage: &Storage) {
         (HttpMethod::Post, "/login")
     );
     assert_eq!(login_head.extractions, request.extractions);
+    assert_eq!(login_head.status, request.status);
+    assert_eq!(login_head.tags, request.tags);
     let whole = storage
         .tree()
         .api(collection.id.clone(), login.item.id.clone())

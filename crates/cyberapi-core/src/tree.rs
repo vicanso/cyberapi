@@ -13,8 +13,8 @@ pub use drop::DropPosition;
 pub use edit::{Placement, Removal, TreeChange, TreeError};
 
 use crate::ItemId;
-use crate::model::{ApiSetting, Folder, HttpMethod, ProjectSettings, split_env_prefix};
-use crate::search::matches_text_or_pinyin;
+use crate::model::{ApiSetting, ApiStatus, Folder, HttpMethod, ProjectSettings, split_env_prefix};
+use crate::search::{ApiFilter, SearchQuery, matches_text_or_pinyin};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -68,6 +68,8 @@ pub struct Node {
     name: String,
     method: HttpMethod,
     path: String,
+    status: ApiStatus,
+    tags: Vec<String>,
     parent: Option<ItemId>,
     children: Vec<ItemId>,
     api_count: usize,
@@ -99,6 +101,14 @@ impl Node {
     /// for a folder.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    pub fn status(&self) -> ApiStatus {
+        self.status
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.tags
     }
 
     pub fn parent(&self) -> Option<&ItemId> {
@@ -176,6 +186,8 @@ impl Tree {
                 name: api.name.clone(),
                 method: api.request.method,
                 path: path.to_string(),
+                status: api.request.status,
+                tags: api.request.tags.clone(),
                 parent: None,
                 children: Vec::new(),
                 api_count: 0,
@@ -188,6 +200,8 @@ impl Tree {
                 name: folder.name.clone(),
                 method: HttpMethod::Get,
                 path: String::new(),
+                status: ApiStatus::None,
+                tags: Vec::new(),
                 parent: None,
                 children: Vec::new(),
                 api_count: 0,
@@ -392,13 +406,19 @@ impl Tree {
     /// its method is the keyword (`post`), its path contains it, or its name
     /// does by text or pinyin.
     pub fn rows(&self, expanded: &HashSet<ItemId>, keyword: &str) -> Vec<Row> {
-        let keyword = keyword.trim().to_lowercase();
-        let visible = if keyword.is_empty() {
+        self.rows_filtered(expanded, keyword, &ApiFilter::default())
+    }
+
+    /// The rows to draw under both search `keyword` (supporting `#tag` and
+    /// `@developing` / `@released` / `@deprecated`) and structured `filter`.
+    pub fn rows_filtered(&self, expanded: &HashSet<ItemId>, keyword: &str, filter: &ApiFilter) -> Vec<Row> {
+        let query = SearchQuery::parse(keyword, filter);
+        let visible = if query.is_empty() {
             None
         } else {
             let mut visible = vec![false; self.nodes.len()];
             for &root in &self.roots {
-                self.mark_visible(root, &keyword, &mut visible);
+                self.mark_visible(root, &query, false, &mut visible);
             }
             Some(visible)
         };
@@ -451,30 +471,40 @@ impl Tree {
         }
     }
 
-    /// Marks what shows under `keyword` in the subtree at `at`; answers
-    /// whether `at` itself shows.
-    fn mark_visible(&self, at: usize, keyword: &str, visible: &mut [bool]) -> bool {
+    /// Marks what shows under `query` in the subtree at `at`; answers whether
+    /// `at` itself shows.
+    fn mark_visible(&self, at: usize, query: &SearchQuery, ancestor_text_matched: bool, visible: &mut [bool]) -> bool {
         let node = &self.nodes[at];
-        if self.matches(node, keyword) {
-            // A match shows everything inside it.
-            let mut stack = vec![at];
-            while let Some(at) = stack.pop() {
-                visible[at] = true;
-                stack.extend(self.nodes[at].children.iter().filter_map(|child| self.index.get(child)));
+        if !query.has_constraints() {
+            if self.matches_text(node, query.text()) {
+                // Plain text match on a folder shows everything inside it.
+                let mut stack = vec![at];
+                while let Some(at) = stack.pop() {
+                    visible[at] = true;
+                    stack.extend(self.nodes[at].children.iter().filter_map(|child| self.index.get(child)));
+                }
+                return true;
             }
-            return true;
+        } else if node.kind == ItemKind::Api {
+            let show = query.matches_constraints(node.status, &node.tags)
+                && (ancestor_text_matched || query.text().is_empty() || self.matches_text(node, query.text()));
+            visible[at] = show;
+            return show;
         }
+
+        let folder_text_matched =
+            ancestor_text_matched || (!query.text().is_empty() && self.matches_text(node, query.text()));
         let mut any = false;
         for child in &node.children {
             if let Some(&child_at) = self.index.get(child) {
-                any |= self.mark_visible(child_at, keyword, visible);
+                any |= self.mark_visible(child_at, query, folder_text_matched, visible);
             }
         }
         visible[at] = any;
         any
     }
 
-    fn matches(&self, node: &Node, keyword: &str) -> bool {
+    fn matches_text(&self, node: &Node, keyword: &str) -> bool {
         (node.kind == ItemKind::Api && node.method.as_str().eq_ignore_ascii_case(keyword))
             || crate::search::contains_lower_needle(&node.path, keyword)
             || matches_text_or_pinyin(&node.name, keyword)
@@ -709,5 +739,49 @@ mod tests {
         assert_eq!(tree.next_sibling(&"login".into()), Some(&"profile".into()));
         assert_eq!(tree.next_sibling(&"profile".into()), None);
         assert_eq!(tree.next_sibling(&"orders".into()), Some(&"health".into()));
+    }
+
+    #[test]
+    fn tree_filters_by_status_and_tag_tokens_and_structured_filter() {
+        let mut data = sample();
+        data.apis[0].request.status = ApiStatus::Deprecated;
+        data.apis[0].request.tags = vec!["Auth".into(), "v1".into()];
+        data.apis[1].request.status = ApiStatus::Released;
+        data.apis[1].request.tags = vec!["Profile".into()];
+        data.apis[2].request.status = ApiStatus::Developing;
+        data.apis[2].request.tags = vec!["auth".into()];
+
+        let tree = Tree::build(&data);
+        let none = HashSet::new();
+
+        assert_eq!(row_ids(&tree.rows(&none, "@deprecated")), ["users", "  login"]);
+        assert_eq!(
+            row_ids(&tree.rows(&none, "#auth")),
+            ["users", "  login", "orders", "  list"]
+        );
+        // Folder text match combined with tag narrows within that folder only.
+        assert_eq!(row_ids(&tree.rows(&none, "yh #auth")), ["users", "  login"]);
+        assert_eq!(
+            row_ids(&tree.rows_filtered(
+                &none,
+                "",
+                &ApiFilter {
+                    status: Some(ApiStatus::Released),
+                    tag: None,
+                },
+            )),
+            ["users", "  profile", "    me"]
+        );
+        assert_eq!(
+            row_ids(&tree.rows_filtered(
+                &none,
+                "",
+                &ApiFilter {
+                    status: Some(ApiStatus::Developing),
+                    tag: Some("AUTH".into()),
+                },
+            )),
+            ["orders", "  list"]
+        );
     }
 }

@@ -192,6 +192,8 @@ pub fn tool_list(can_send: bool, can_write: bool) -> Vec<Json> {
             "requestSchema": { "description": "A JSON Schema object (or its JSON text) describing the request body's fields; an empty string clears it." },
             "preRequestScript": { "type": "string", "description": "JavaScript pre-request script (up to 64 KiB)." },
             "postResponseScript": { "type": "string", "description": "JavaScript post-response / test script (up to 64 KiB)." },
+            "status": { "type": "string", "enum": ["none", "developing", "released", "deprecated"], "description": "API lifecycle status." },
+            "tags": { "type": "array", "items": { "type": "string" }, "description": "Custom tags for organizing and filtering the API." },
             "description": { "type": "string", "description": "What the API is for, as plain text." },
         });
         let mut create = written.clone();
@@ -405,6 +407,8 @@ pub async fn list_apis(storage: &Storage, arguments: &Json) -> Result<Json, Stri
                     "id": line.id,
                     "method": method.as_str(),
                     "url": line.uri,
+                    "status": line.status.as_str(),
+                    "tags": line.tags,
                 }),
             })
             .collect(),
@@ -582,6 +586,8 @@ pub async fn get_api(storage: &Storage, arguments: &Json) -> Result<Json, String
         "postResponseScript": (!request.post_response_script.trim().is_empty()).then(|| cut(&masked_body(&request.post_response_script), MAX_TEXT_CHARS)),
         "inheritedScripts": inherited_scripts,
         "assertions": request.assertions,
+        "status": request.status.as_str(),
+        "tags": request.tags,
         "description": request.description,
         "examples": request
             .examples
@@ -1518,6 +1524,77 @@ mod tests {
             .await;
             let send_text = send_reply.unwrap_or_default();
             assert!(send_text.contains("device code"), "{send_text}");
+        });
+    }
+
+    #[test]
+    fn mcp_exposes_and_updates_api_status_and_tags() {
+        pollster::block_on(async {
+            let storage = MemoryStore::new().storage();
+            storage
+                .collections()
+                .create(cyberapi_store::NewCollection {
+                    name: "Shop".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("collection");
+            let ctx = LocalMcpContext {
+                copies: None,
+                account: Arc::new(std::sync::RwLock::new(None)),
+                roles: Arc::new(std::sync::RwLock::new(Default::default())),
+                on_write: None,
+            };
+            let engine: Arc<dyn HttpEngine> = Arc::new(DummyEngine);
+
+            let (_, created) = handle_local_with_context(
+                &storage,
+                &engine,
+                &ctx,
+                true,
+                true,
+                br##"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_api","arguments":{"project":"Shop","name":"Legacy Users","method":"get","url":"/v1/users","status":"deprecated","tags":["#Auth","v1"]}}}"##,
+            )
+            .await;
+            let created_text = created.unwrap_or_default();
+            assert!(created_text.contains("Legacy Users"), "{created_text}");
+
+            let (_, listed) = handle_local_with_context(
+                &storage,
+                &engine,
+                &ctx,
+                false,
+                true,
+                br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_apis","arguments":{"project":"Shop"}}}"#,
+            )
+            .await;
+            let listed_text = listed.unwrap_or_default();
+            assert!(listed_text.contains("deprecated"), "{listed_text}");
+            assert!(listed_text.contains("Auth"), "{listed_text}");
+
+            let (_, updated_res) = handle_local_with_context(
+                &storage,
+                &engine,
+                &ctx,
+                true,
+                true,
+                br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update_api","arguments":{"project":"Shop","api":"Legacy Users","status":"released","tags":["v2"]}}}"#,
+            )
+            .await;
+            assert!(updated_res.is_some());
+
+            let (_, got) = handle_local_with_context(
+                &storage,
+                &engine,
+                &ctx,
+                false,
+                true,
+                br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_api","arguments":{"project":"Shop","api":"Legacy Users"}}}"#,
+            )
+            .await;
+            let got_text = got.unwrap_or_default();
+            assert!(got_text.contains("released"), "{got_text}");
+            assert!(got_text.contains("v2"), "{got_text}");
         });
     }
 }

@@ -4,8 +4,8 @@
 //! most recently changed first, up to [`OTHER_PROJECTS`] of them.
 
 use super::AppStore;
-use cyberapi_core::model::{ApiSetting, Collection, HttpMethod, split_env_prefix};
-use cyberapi_core::search::matches_text_or_pinyin;
+use cyberapi_core::model::{ApiSetting, ApiStatus, Collection, HttpMethod, split_env_prefix};
+use cyberapi_core::search::{ApiFilter, SearchQuery, matches_text_or_pinyin};
 use cyberapi_core::tree::{Tree, TreeData};
 use cyberapi_core::{CollectionId, ItemId};
 use gpui_kit::{AppContext as _, Context, Task};
@@ -21,6 +21,8 @@ pub struct FoundApi {
     pub api: ItemId,
     pub name: String,
     pub method: HttpMethod,
+    pub status: ApiStatus,
+    pub tags: Vec<String>,
     /// F8: its URI without an `{{ENV}}` prefix, as the tree searches it.
     pub path: String,
     /// Its folders' names, `/` between.
@@ -34,8 +36,15 @@ impl FoundApi {
     /// (and, for another project's API, that project's name), whole or word by
     /// word.
     pub fn matches(&self, query: &str, with_project: bool) -> bool {
-        let query = query.trim();
-        if query.is_empty() {
+        let parsed = SearchQuery::parse(query, &ApiFilter::default());
+        if parsed.is_empty() {
+            return true;
+        }
+        if !parsed.matches_constraints(self.status, &self.tags) {
+            return false;
+        }
+        let text_q = parsed.text();
+        if text_q.is_empty() {
             return true;
         }
         let text = if with_project {
@@ -43,9 +52,9 @@ impl FoundApi {
         } else {
             &self.search_own
         };
-        matches_text_or_pinyin(text, query)
-            || (query.contains(char::is_whitespace)
-                && query.split_whitespace().all(|part| matches_text_or_pinyin(text, part)))
+        matches_text_or_pinyin(text, text_q)
+            || (text_q.contains(char::is_whitespace)
+                && text_q.split_whitespace().all(|part| matches_text_or_pinyin(text, part)))
     }
 }
 
@@ -96,6 +105,8 @@ pub fn found_in(collection: &Collection, data: &TreeData) -> Vec<FoundApi> {
                 api: id,
                 name: api.name.clone(),
                 method: api.request.method,
+                status: api.request.status,
+                tags: api.request.tags.clone(),
                 path: path.to_string(),
                 folders: folders_str,
                 search_own,
@@ -323,5 +334,37 @@ mod tests {
         assert!(!entry.matches("API_HOST", false));
         assert!(!entry.matches("Shop /v1", false));
         assert!(entry.matches("Shop /v1", true));
+    }
+
+    #[test]
+    fn palette_matches_status_and_tag_tokens() {
+        let collection = Collection {
+            id: "c1".into(),
+            name: "Shop".into(),
+            ..Default::default()
+        };
+        let mut api = ApiSetting {
+            id: "a1".into(),
+            name: "Legacy Order".into(),
+            ..Default::default()
+        };
+        api.request.method = HttpMethod::Post;
+        api.request.uri = "/v1/orders".into();
+        api.request.status = ApiStatus::Deprecated;
+        api.request.tags = vec!["Orders".into(), "V1".into()];
+        let data = TreeData {
+            apis: vec![api],
+            folders: Vec::new(),
+            top_order: vec!["a1".into()],
+            settings: Default::default(),
+        };
+
+        let found = found_in(&collection, &data);
+        let entry = &found[0];
+        assert!(entry.matches("@deprecated", false));
+        assert!(entry.matches("#orders", false));
+        assert!(entry.matches("legacy #V1 @deprecated", false));
+        assert!(!entry.matches("@released", false));
+        assert!(!entry.matches("#missing", false));
     }
 }

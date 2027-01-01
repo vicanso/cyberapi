@@ -15,7 +15,8 @@ use crate::this_build;
 use cyberapi_core::ItemId;
 use cyberapi_core::code::CodeTarget;
 use cyberapi_core::export::ExportFormat;
-use cyberapi_core::model::HttpMethod;
+use cyberapi_core::model::{ApiStatus, HttpMethod};
+use cyberapi_core::search::{ApiFilter, SearchQuery};
 use cyberapi_core::tree::{DropPosition, ItemKind, Placement, Row};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::base::ScrollBounce;
@@ -557,6 +558,9 @@ impl TreePanel {
                             .prefix(Icon::new(IconName::Search).text_color(muted)),
                     ),
             )
+            .when_some(super::tree_filter::render_filter_button(&self.state, cx), |bar, btn| {
+                bar.child(btn)
+            })
             .child(
                 Button::new("tree-new")
                     .ghost()
@@ -623,6 +627,16 @@ impl TreePanel {
         let count = (row.kind == ItemKind::Folder)
             .then(|| state.tree().api_count(&row.id))
             .filter(|count| *count > 0);
+        let status = if row.kind == ItemKind::Api {
+            node.status()
+        } else {
+            ApiStatus::None
+        };
+        let status_indicator = super::status_tags_bar::render_tree_status_indicator(status, cx);
+        let deprecated = status == ApiStatus::Deprecated;
+        let highlight_keyword = SearchQuery::parse(state.keyword(), &ApiFilter::default())
+            .text()
+            .to_string();
         let (id, name, kind) = (row.id.clone(), node.name().to_string(), row.kind);
         let key = SharedString::from(format!("tree-row-{id}"));
 
@@ -679,7 +693,8 @@ impl TreePanel {
                 .min_w_0()
                 .overflow_hidden()
                 .when(selected, |this| this.font_medium())
-                .child(crate::views::ellipsis_marked(&name, state.keyword(), cx))
+                .when(deprecated, |this| this.line_through().text_color(muted))
+                .child(crate::views::ellipsis_marked(&name, &highlight_keyword, cx))
                 .into_any_element(),
         };
 
@@ -793,6 +808,7 @@ impl TreePanel {
             })
             .child(icon)
             .child(label)
+            .when_some(status_indicator, |this, indicator| this.child(indicator))
             .when_some(presence_pills, |this, pills| this.child(pills))
             // Not synced: the reader's alone.
             .when(own, |this| {
@@ -951,12 +967,30 @@ impl TreePanel {
                     actions.unwrap_or_default(),
                 )
             }
-            _ if rows.is_empty() => notice(
-                IconName::Search,
-                t!("workspace.no_match", keyword = keyword).to_string(),
-                String::new(),
-                Vec::new(),
-            ),
+            _ if rows.is_empty() => {
+                let has_filter = !state.filter().is_empty();
+                let title = if keyword.is_empty() && has_filter {
+                    t!("workspace.filter_no_match").to_string()
+                } else {
+                    t!("workspace.no_match", keyword = keyword).to_string()
+                };
+                let actions = if has_filter {
+                    let search = self.search.clone();
+                    vec![
+                        Button::new("tree-empty-clear-filter")
+                            .outline()
+                            .small()
+                            .label(t!("workspace.filter_clear").to_string())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.state.update(cx, |state, cx| state.clear_filter(cx));
+                                search.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+                            })),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                notice(IconName::Search, title, String::new(), actions)
+            }
             _ => {
                 if let Some(index) = self
                     .reveal
@@ -1746,6 +1780,10 @@ impl Render for TreePanel {
             .on_action(cx.listener(|this, _: &PasteCurl, window, cx| this.paste_here(window, cx)))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_here(ItemKind::Folder, window, cx)))
             .child(self.render_header(cx))
+            .when_some(
+                super::tree_filter::render_active_filter_strip(&self.state, cx),
+                |panel, strip| panel.child(strip),
+            )
             .child(self.render_body(focused, cx))
     }
 }

@@ -20,7 +20,7 @@
 | Bruno | `.bru` 请求或环境，或 OpenCollection 的 YAML 导出。`{{process.env.NAME}}` 变成 `{{env(NAME)}}`。常见的 `tests`、`script:post-response`、`vars:post-response` 和 `assert` 块转为断言和提取。 |
 | Paw / RapidAPI | Paw / RapidAPI 导出的 JSON：嵌套或父级引用的目录树、请求头、Query/路径参数、JSON/表单/multipart/GraphQL/二进制请求体、Basic/Bearer/API Key/Digest/OAuth 2.0/AWS SigV4 认证，以及 `environmentDomains`。环境变量、UUID 与时间戳动态值自动转为对应模板，其余未识别的 `com.luckymarmot.*` 动态扩展记入导入报告。 |
 | GraphQL SDL | `.graphql` / `.gql` Schema 文件：按 `Queries`、`Mutations`、`Subscriptions` 目录生成指向 `{{baseUrl}}/graphql` 的 `GraphQL` 请求，自动生成有界深度的字段选择集、默认变量 JSON 与说明（桌面版也可在 GraphQL 编辑器的 Schema 浏览器直接加载本地 SDL 文件用于补全和浏览）。 |
-| Swagger 2 / OpenAPI 3 | JSON 或 YAML。安全方案成为项目认证，值由你填。操作自己的方案写在那个接口上。第一个 2xx 的 JSON 响应 Schema 成为一条来自导入的 Schema 检查。 |
+| Swagger 2 / OpenAPI 3 | JSON 或 YAML。安全方案成为项目认证，值由你填。操作自己的方案写在那个接口上。`deprecated: true` 映射为“已废弃”状态，操作的 `tags` 导入为自定义标签（仍保留按首个标签分目录），第一个 2xx 的 JSON 响应 Schema 成为一条来自导入的 Schema 检查。 |
 | HAR | 浏览器开发者工具里的接口调用。页面加载的图片、脚本和样式不算。每个主机一个目录。 |
 | `.http` | VS Code REST Client 和 JetBrains HTTP Client（*0.4.1*）。`###` 分隔请求。`@名称 = 值` 成为各环境共用的变量。`http-client.env.json` 或 `rest-client.environmentVariables` 成为命名环境。`{{$uuid}}`、`{{$timestamp}}`、`{{$randomInt 1 10}}`、`{{$processEnv NAME}}` 等换成本应用的模板函数。`# @prompt` 在发送时询问。响应处理脚本不导入。私有文件 `http-client.private.env.json` 的值以明文导入，不要放进团队共用的项目。 |
 | cURL | 粘贴一条命令即成为一个接口。 |
@@ -60,6 +60,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 与 Hoppscotch 的前�
 - 来自导入的 Schema 检查会被这次导入的换掉。你已经自己写了 Schema 检查时，以你的为准，导入的那条不加进来。
 - 请求 Schema：导入有就用导入的，没有就留你的。
 - 你给接口起的名字留下。
+- 生命周期“已废弃”状态跟随导入文档的 `deprecated` 标志（文档未废弃时保留你本机的“开发中” / “已发布”状态）；导入的标签会与你本地添加的标签去重合并。
 
 新接口放进同名目录。已有的同名环境变量不再添加。正开着的接口会重建编辑器。更新后没有变化的接口不写入。
 
@@ -68,7 +69,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 与 Hoppscotch 的前�
 在项目的导出菜单中选择**CyberAPI 目录…**，桌面版会写出确定性、适合放进 Git 的 YAML 目录树，网页版会下载 `.cyberapi.zip` 压缩包：
 
 - **文件结构**：根目录 `cyberapi.yaml` 记录格式 `version`、项目 ID、设置、环境、共用与各环境变量及顶层 `order`；每个目录是一个子目录并包含 `_folder.yaml`（目录设置、目录变量与子项 `order`）；每个接口是一个 `<slug>.yaml`。文件名只便于阅读，对齐与排序一律以文件内记录的 ULID 和 `order` 为准。
-- **保留与省略的内容**：写入共享脚本（`shared_script`）、前置/后置脚本、断言、提取、请求/响应 Schema、响应示例、环境颜色与生产环境标记，换行统一为 `\n`、多行正文/说明/脚本用 `|` 块标量写出；不写入秘密变量明文（只保留名称与 `secret: true` 标记），也不写入 OAuth 令牌与响应历史。
+- **保留与省略的内容**：写入共享脚本（`shared_script`）、生命周期状态（`status`）、自定义标签（`tags`）、前置/后置脚本、断言、提取、请求/响应 Schema、响应示例、环境颜色与生产环境标记，换行统一为 `\n`、多行正文/说明/脚本用 `|` 块标量写出；不写入秘密变量明文（只保留名称与 `secret: true` 标记），也不写入 OAuth 令牌与响应历史。
 - **按 ID 导回（先预览差异再替换）**：在导入弹窗点击**选择目录…**（桌面版直接选 `cyberapi.yaml` 或 `.zip` 同样进入目录预览）或**选择 zip…**（网页版）；对于服务端已配置 Git 镜像的项目，编辑者也可直接从项目菜单选**从镜像仓库导入…**拉取镜像仓库中该项目的最新提交。导回不用上文的“按方法和路径合并”规则，而是先列出完整项目差异预览（新增、删除、改名、移动、环境变量与逐行请求变更）：
   - **项目 ID 相同**：按条目 ID 精确对齐，确认后整份替换。本地项目提供 10 秒撤销；服务器项目替换本地工作副本并标记为未同步，同时原样保留本机上的“仅本地”条目。
   - **项目 ID 不同（或“导入为新项目”）**：自动重新生成全部 ID 作为副本再替换或创建项目。
@@ -84,7 +85,7 @@ Postman、Bruno（`.bru` 与 OpenCollection）、Insomnia 与 Hoppscotch 的前�
 
 目录和项目还可以导出为 Postman 集合（v2.1，含集合/目录/接口级前置与测试脚本；外部格式均不带入共享脚本）、OpenAPI 3（YAML）、HAR 1.2（`.har`）、HTTP 文件（`.http`）、单文件离线 HTML 文档（`.html`）或独立 Markdown 文档（`.md`）：
 
-- OpenAPI：地址前面的变量成为 `servers`；请求体写成示例并带上从示例推断出的 schema；认证只写种类不写值（OAuth 2.0 写授权方式、令牌地址和范围，授权码另写授权地址和本机回调，*0.3.1*）；gRPC 和 WebSocket 调用不写进 OpenAPI 文档。
+- OpenAPI：地址前面的变量成为 `servers`；`已废弃`接口写出 `deprecated: true`，自定义标签直接写出为操作的 `tags`（为空时沿用所在目录名）；请求体写成示例并带上从示例推断出的 schema；认证只写种类不写值（OAuth 2.0 写授权方式、令牌地址和范围，授权码另写授权地址和本机回调，*0.3.1*）；gRPC 和 WebSocket 调用不写进 OpenAPI 文档。
 - HAR 1.2（`.har`）：尝试用当前环境的非秘密变量展开地址前缀，合并全局请求头、目录请求头和静态认证（Basic、Bearer、API Key），有示例时附带第一条响应，不导出秘密变量值，跳过 gRPC 和 WebSocket 调用。
 - HTTP 文件（`.http`）：将共用的非秘密变量写为顶部的 `@name = value`，合并全局请求头、目录请求头和静态认证，保留接口说明、`# @no-redirect`、HTTP/2、GraphQL 和 WebSocket 请求，跳过 gRPC 调用；绝不写出秘密变量的值。
 - Markdown 文档（`.md`）：生成包含目录导航、Base URL 对照表、继承参数与鉴权、请求/响应 Schema、响应示例和 cURL / grpcurl 代码示例的 GitHub Flavored Markdown，所有密钥值均保持脱敏（单接口也可直接在“说明”标签页点击**复制 Markdown**）。

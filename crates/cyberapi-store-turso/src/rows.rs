@@ -3,8 +3,8 @@
 //! default, never an error that hides a whole project.
 
 use cyberapi_core::model::{
-    ApiCategory, ApiSetting, Collection, Environment, Folder, HttpMethod, HttpRequest, Variable, VariableCategory,
-    legacy,
+    ApiCategory, ApiSetting, ApiStatus, Collection, Environment, Folder, HttpMethod, HttpRequest, Variable,
+    VariableCategory, legacy, normalize_tags,
 };
 use cyberapi_core::sync::{ApiHead, CopyBinding};
 use cyberapi_core::{AccountId, CollectionId, EnvironmentId, ItemId, Timestamp, VariableId};
@@ -110,6 +110,13 @@ pub fn api_head(row: &Row) -> ApiHead {
     } else {
         serde_json::from_str(&raw_extractions).unwrap_or_default()
     };
+    let status = ApiStatus::parse_lenient(&text(row, 6));
+    let raw_tags = text(row, 7);
+    let tags = if raw_tags.trim_start().starts_with('[') {
+        normalize_tags(serde_json::from_str::<Vec<String>>(&raw_tags).unwrap_or_default())
+    } else {
+        Vec::new()
+    };
     ApiHead {
         id: ItemId::new(text(row, 0)),
         name: text(row, 1),
@@ -117,6 +124,8 @@ pub fn api_head(row: &Row) -> ApiHead {
         uri: text(row, 3),
         updated_at: time(row, 4),
         extractions,
+        status,
+        tags,
     }
 }
 
