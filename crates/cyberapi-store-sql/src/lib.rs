@@ -19,6 +19,8 @@ mod monitors;
 mod rows;
 mod run_records;
 mod scoped;
+mod scoped_aux;
+mod scoped_tree;
 mod source_sync;
 mod sql;
 

@@ -130,6 +130,8 @@ pub mod secrets;
 pub mod self_check;
 #[cfg(feature = "full")]
 pub mod send;
+#[cfg(feature = "full")]
+mod send_prepare;
 #[cfg(not(feature = "full"))]
 pub mod send {
     pub use crate::send_lite::{

@@ -4,6 +4,8 @@
 
 mod ai;
 mod api;
+mod api_history;
+mod api_stream;
 mod app;
 mod comments;
 mod cookies;
