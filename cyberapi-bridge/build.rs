@@ -5,13 +5,17 @@
 
 use std::path::Path;
 
+fn is_hex12(s: &str) -> bool {
+    s.len() == 12 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn has_fingerprinted(names: &[String], stem: &str, ext: &str) -> bool {
     let prefix = format!("{stem}.");
     let suffix = format!(".{ext}");
     names.iter().any(|name| {
         name.strip_prefix(&prefix)
             .and_then(|rest| rest.strip_suffix(&suffix))
-            .is_some_and(|hash| hash.len() == 12 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .is_some_and(is_hex12)
     })
 }
 
@@ -21,6 +25,33 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed=../cyberapi-web/www");
+    let assets_dir = Path::new("../cyberapi-web/www/assets");
+    let asset_entries = std::fs::read_dir(assets_dir).unwrap_or_else(|error| {
+        panic!(
+            "missing hashed icon directory {}: {error}; run `scripts/web-bundle.sh --release` before a release build of the bridge",
+            assets_dir.display()
+        );
+    });
+    let has_hashed_icons = asset_entries.filter_map(|entry| entry.ok()).any(|entry| {
+        let name = entry.file_name();
+        let Some(rev) = name.to_str() else {
+            return false;
+        };
+        if !is_hex12(rev) {
+            return false;
+        }
+        let icons_dir = entry.path().join("assets/icons");
+        std::fs::read_dir(&icons_dir).is_ok_and(|dir| {
+            dir.filter_map(|item| item.ok())
+                .any(|item| item.path().extension().and_then(|ext| ext.to_str()) == Some("svg"))
+        })
+    });
+    if !has_hashed_icons {
+        panic!(
+            "missing <12-hex>/assets/icons/*.svg under {}: run `scripts/web-bundle.sh --release` before a release build of the bridge",
+            assets_dir.display()
+        );
+    }
     let manifest = "../cyberapi-web/www/wasm/asset-manifest.json";
     if !Path::new(manifest).exists() {
         panic!(

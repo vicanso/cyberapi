@@ -1109,7 +1109,9 @@ mod tests {
     async fn static_route_applies_immutable_caching_to_fingerprinted_filenames() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("wasm")).expect("wasm dir");
+        std::fs::create_dir_all(dir.path().join("assets/fedcba987654/assets/icons")).expect("icons dir");
         std::fs::write(dir.path().join("index.html"), b"<html></html>").expect("index");
+        std::fs::write(dir.path().join("assets/fedcba987654/assets/icons/globe.svg"), b"<svg/>").expect("svg");
         std::fs::write(dir.path().join("wasm/cyberapi_web_bg.a1b2c3d4e5f6.wasm"), b"raw").expect("wasm");
         std::fs::write(
             dir.path().join("wasm/cyberapi_web_bg.a1b2c3d4e5f6.wasm.br"),
@@ -1146,6 +1148,23 @@ mod tests {
             "public, max-age=31536000, immutable"
         );
         assert_eq!(matched.headers()[header::CONTENT_ENCODING], "br");
+
+        let icon = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/assets/fedcba987654/assets/icons/globe.svg")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(
+            icon.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
 
         let wrong_hash = router
             .clone()

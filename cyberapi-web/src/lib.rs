@@ -43,17 +43,19 @@ use tracing_subscriber::prelude::*;
 
 /// The browser entry point, called by `www/index.html`.
 ///
-/// `origin` is where the page was served from, without a trailing slash: the
-/// kit's icons are fetched from `{origin}/assets/icons/…`. `ui_font` is the
-/// bytes of the one family the web text system resolves the UI font to (IBM
-/// Plex Sans): that system starts with no fonts at all, so the page fetches
-/// the file and hands it in, and it is registered before the first frame
-/// measures any text. `prefs` is the account's settings as the bridge answered
-/// them (JSON; anything unreadable is the defaults): the first frame needs the
-/// language and the theme, and asking from here would put a frame before them.
+/// `origin` is where the page and `/v1/*` API live, without a trailing slash;
+/// `icons_origin` is the mapped icon base (`{origin}/assets/<12-hex>`, or
+/// `{origin}` when unmapped), from which the kit fetches `{icons_origin}/assets/icons/…`.
+/// `ui_font` is the bytes of the one family the web text system resolves the
+/// UI font to (IBM Plex Sans): that system starts with no fonts at all, so the
+/// page fetches the file and hands it in, and it is registered before the first
+/// frame measures any text. `prefs` is the account's settings as the bridge
+/// answered them (JSON; anything unreadable is the defaults): the first frame
+/// needs the language and the theme, and asking from here would put a frame
+/// before them.
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub fn run(origin: String, ui_font: Vec<u8>, prefs: String) {
+pub fn run(origin: String, icons_origin: String, ui_font: Vec<u8>, prefs: String) {
     // Panics and the platform's `log` output go to the console.
     gpui_kit::platform::web_init();
     // Straight to `set_global_default`, not `init()`: `init` would install
@@ -83,7 +85,7 @@ pub fn run(origin: String, ui_font: Vec<u8>, prefs: String) {
         CanvasFontFallback::EmojiAndCjk,
     ));
     let http_client = Arc::new(platform.fetch_http_client());
-    let transport = Arc::new(transport::FetchTransport::new(http_client.clone(), origin.clone()));
+    let transport = Arc::new(transport::FetchTransport::new(http_client.clone(), origin));
     let bridge = BridgeStore::new(transport.clone());
     let storage = bridge.storage();
     let sign_out: SignOut = {
@@ -110,7 +112,7 @@ pub fn run(origin: String, ui_font: Vec<u8>, prefs: String) {
     // Requests go out from the bridge (`docs/architecture.md` §5, D5).
     let engine = Arc::new(BridgeHttpEngine::new(transport));
     let prefs: AppPrefs = serde_json::from_str(&prefs).unwrap_or_default();
-    let web_assets = assets::WebAssets::new(&origin);
+    let web_assets = assets::WebAssets::new(&icons_origin);
     let icon_watch = web_assets.take_watch();
     let app = Application::with_platform(platform)
         .with_http_client(http_client)

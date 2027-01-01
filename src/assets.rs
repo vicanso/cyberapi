@@ -1,6 +1,6 @@
 //! The desktop's assets: the kit's own icons, and the Lucide icons this app
 //! uses beyond them, embedded. The browser fetches any icon from the page's
-//! `assets/icons/`, so it needs no list.
+//! `assets/<12-hex>/assets/icons/`, so it needs no list.
 
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;

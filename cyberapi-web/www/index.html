@@ -628,6 +628,9 @@
           // Dev builds (`make web-bundle`) keep plain filenames and an empty manifest.
         }
       }
+      const iconsRev =
+        typeof ASSET_REV["assets/icons"] === "string" ? ASSET_REV["assets/icons"].replace(/^\/+|\/+$/g, "") : "";
+      const iconsOrigin = iconsRev ? `${root}/${iconsRev}` : root;
       window.__CYBERAPI_WORKER_URL = url("/wasm/script_worker.js");
       // The UI font rides in with the call: the web text system has no fonts
       // of its own, and the first frame measures text.
@@ -684,7 +687,7 @@
       await yieldPaint();
       await mod.default({ module_or_path: wasmModule });
       $("loading").remove();
-      mod.run(root, new Uint8Array(font), JSON.stringify(prefs));
+      mod.run(root, iconsOrigin, new Uint8Array(font), JSON.stringify(prefs));
       // The editors' monospace font comes after the first frame; text drawn
       // before it lands uses the fallback.
       Promise.all(

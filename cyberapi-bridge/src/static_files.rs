@@ -9,13 +9,15 @@
 //! serves a directory instead, in either.
 //!
 //! Every answer carries its content hash as an ETag. The page (`index.html`),
-//! `wasm/asset-manifest.json`, and unhashed wasm files ask to be revalidated
-//! (`no-cache`). Fingerprinted `wasm/*` and `fonts/*` filenames matching
-//! `<stem>.<12-hex>.<ext>` (as produced by `scripts/web-bundle.sh --release`)
-//! are served with `Cache-Control: public, max-age=31536000, immutable`.
-//! Unhashed fonts and icons stay for a day and revalidate when the hash
-//! changes. A gzip or brotli file a release bundle stores beside a file is
-//! sent instead of it to a browser that accepts it.
+//! `wasm/asset-manifest.json`, unhashed wasm files, and unversioned icon paths
+//! ask to be revalidated (`no-cache`). Fingerprinted `wasm/*` and `fonts/*`
+//! filenames matching `<stem>.<12-hex>.<ext>` (as produced by
+//! `scripts/web-bundle.sh --release`) and hashed icon directories under
+//! `assets/<12-hex>/assets/icons/*.svg` are served with
+//! `Cache-Control: public, max-age=31536000, immutable`. Unhashed fonts stay
+//! for a day and revalidate when the hash changes. A gzip or brotli file a
+//! release bundle stores beside a file is sent instead of it to a browser that
+//! accepts it.
 //!
 //! Under `--base-path` the page lives at `/prefix/` and nowhere else
 //! ([`mounted`]): the page addresses everything relative to where it was
@@ -83,7 +85,7 @@ pub fn mounted<'a>(base: &str, path: &'a str) -> Mounted<'a> {
 fn default_cache_control(key: &str) -> &'static str {
     if key == PAGE || key.starts_with("wasm/") {
         "no-cache"
-    } else if key.starts_with("fonts/") || key.starts_with("assets/icons/") {
+    } else if key.starts_with("fonts/") {
         "public, max-age=86400"
     } else {
         "no-cache"
@@ -115,9 +117,22 @@ pub fn split_fingerprint(key: &str) -> Option<(String, &str)> {
     Some((logical, hash))
 }
 
+/// Extracts the 12-hex directory hash from `assets/<12-hex>/assets/icons/<name>.svg`.
+pub fn split_icon_rev(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("assets/")?;
+    let (rev, icon) = rest.split_once("/assets/icons/")?;
+    if !is_hex_fingerprint(rev) {
+        return None;
+    }
+    let stem = icon.strip_suffix(".svg")?;
+    (!stem.is_empty() && !stem.contains('/')).then_some(rev)
+}
+
 /// `Cache-Control` policy for a static asset path below the mount.
 pub fn cache_control_for_key(key: &str) -> &'static str {
-    if (key.starts_with("wasm/") || key.starts_with("fonts/")) && split_fingerprint(key).is_some() {
+    if ((key.starts_with("wasm/") || key.starts_with("fonts/")) && split_fingerprint(key).is_some())
+        || split_icon_rev(key).is_some()
+    {
         return "public, max-age=31536000, immutable";
     }
     default_cache_control(key)
@@ -211,6 +226,10 @@ pub fn asset_map_from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTree
             && let Some((logical, _hash)) = split_fingerprint(base)
         {
             map.insert(logical, base.to_string());
+        } else if let Some(rev) = split_icon_rev(base)
+            && !map.contains_key("assets/icons")
+        {
+            map.insert("assets/icons".to_string(), format!("assets/{rev}"));
         }
     }
     map
@@ -355,7 +374,7 @@ mod tests {
         assert_eq!(default_cache_control("index.html"), "no-cache");
         assert_eq!(default_cache_control("wasm/cyberapi_web_bg.wasm"), "no-cache");
         assert_eq!(default_cache_control("fonts/IBMPlexSans.ttf"), "public, max-age=86400");
-        assert_eq!(default_cache_control("assets/icons/globe.svg"), "public, max-age=86400");
+        assert_eq!(default_cache_control("assets/icons/globe.svg"), "no-cache");
     }
 
     #[test]
@@ -390,9 +409,28 @@ mod tests {
         );
         assert_eq!(cache_control_for_key("wasm/cyberapi_web_bg.wasm"), "no-cache");
         assert_eq!(cache_control_for_key("wasm/asset-manifest.json"), "no-cache");
+        assert_eq!(
+            split_icon_rev("assets/a1b2c3d4e5f6/assets/icons/globe.svg"),
+            Some("a1b2c3d4e5f6")
+        );
+        assert_eq!(
+            split_icon_rev("assets/0123456789ab/assets/icons/arrow-down-0-1.svg"),
+            Some("0123456789ab")
+        );
+        assert_eq!(split_icon_rev("assets/icons/globe.svg"), None);
+        assert_eq!(split_icon_rev("assets/A1B2C3D4E5F6/assets/icons/globe.svg"), None);
+        assert_eq!(split_icon_rev("assets/abc/assets/icons/globe.svg"), None);
+        assert_eq!(split_icon_rev("assets/a1b2c3d4e5f6/assets/icons/sub/globe.svg"), None);
+        assert_eq!(split_icon_rev("assets/a1b2c3d4e5f6/assets/icons/.svg"), None);
+        assert_eq!(split_icon_rev("assets/a1b2c3d4e5f6/assets/icons/globe.png"), None);
+
+        assert_eq!(
+            cache_control_for_key("assets/a1b2c3d4e5f6/assets/icons/globe.svg"),
+            "public, max-age=31536000, immutable"
+        );
         assert_eq!(cache_control_for_key("index.html"), "no-cache");
         assert_eq!(cache_control_for_key("fonts/IBMPlexSans.ttf"), "public, max-age=86400");
-        assert_eq!(cache_control_for_key("assets/icons/globe.svg"), "public, max-age=86400");
+        assert_eq!(cache_control_for_key("assets/icons/globe.svg"), "no-cache");
 
         let mapped = asset_map_from_keys([
             "index.html",
@@ -403,10 +441,12 @@ mod tests {
             "fonts/IBMPlexSans.ttf",
             "fonts/IBMPlexSans.ffeeddccbbaa.ttf",
             "fonts/IBMPlexSans.ffeeddccbbaa.ttf.br",
+            "assets/fedcba987654/assets/icons/globe.svg",
         ]);
         assert_eq!(
             mapped,
             BTreeMap::from([
+                ("assets/icons".to_string(), "assets/fedcba987654".to_string()),
                 (
                     "fonts/IBMPlexSans.ttf".to_string(),
                     "fonts/IBMPlexSans.ffeeddccbbaa.ttf".to_string(),

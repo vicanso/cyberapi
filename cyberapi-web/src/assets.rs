@@ -1,7 +1,8 @@
 //! The kit's icons, fetched, and a repaint when one lands.
 //!
 //! On the desktop the kit embeds its icons. In a page it fetches each from
-//! `{origin}/assets/icons/…` the first time it is asked for, answering
+//! `{origin}/assets/<12-hex>/assets/icons/…` (or `{origin}/assets/icons/…` when
+//! unmapped) the first time it is asked for, answering
 //! "not yet" until the download lands — and nothing tells the window when it
 //! does, so an icon on a quiet screen stayed missing until something else
 //! repainted (step 4 drew the empty state without its icon). This source
@@ -46,11 +47,11 @@ pub struct WebAssets {
 }
 
 impl WebAssets {
-    /// `origin` is where the kit fetches from.
-    pub fn new(origin: &str) -> Self {
+    /// `endpoint` is where the kit fetches `{endpoint}/assets/icons/…` from.
+    pub fn new(endpoint: &str) -> Self {
         let (wake, watch) = unbounded();
         Self {
-            kit: gpui_kit::assets::Assets::new(origin.to_string()),
+            kit: gpui_kit::assets::Assets::new(endpoint.to_string()),
             awaited: Awaited::default(),
             wake,
             watch: Mutex::new(Some(watch)),

@@ -49,14 +49,44 @@ if [ "$(uname -s)" = Darwin ] && [ -z "${DYLD_FALLBACK_LIBRARY_PATH:-}" ]; then
   export DYLD_FALLBACK_LIBRARY_PATH="$(cd cyberapi-web && rustc --print sysroot)/lib"
 fi
 
-# The kit's icons are fetched by the page (`/assets/icons/<name>.svg`), not
-# embedded, so they are copied from wherever cargo has the crate.
-kit_manifest=$(cargo metadata --format-version 1 2>/dev/null \
-  | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["manifest_path"] for p in m["packages"] if p["name"]=="gpui-kit-assets"))')
-kit_dir=$(dirname "$kit_manifest")
-mkdir -p cyberapi-web/www/assets/icons
-cp "$kit_dir"/assets/icons/*.svg cyberapi-web/www/assets/icons/
-echo "icons: $(ls cyberapi-web/www/assets/icons | wc -l | tr -d ' ') from $kit_dir"
+# The kit's icons are fetched on demand from `/assets/<12-hex>/assets/icons/<name>.svg`,
+# where `<12-hex>` is a deterministic SHA-256 prefix over all `*.svg` files sorted by
+# UTF-8 filename, mapped via `"assets/icons": "assets/<12-hex>"` in `ASSET_REV` /
+# `wasm/asset-manifest.json` so browsers and CDNs can cache them as `immutable`.
+{
+  IFS= read -r icons_rev
+  IFS= read -r icons_src
+} < <(
+  cargo metadata --format-version 1 2>/dev/null \
+    | python3 -c '
+import hashlib, json, sys
+from pathlib import Path
+
+m = json.load(sys.stdin)
+manifest_path = Path(next(p["manifest_path"] for p in m["packages"] if p["name"] == "gpui-kit-assets"))
+icons_src = manifest_path.parent / "assets" / "icons"
+svg_files = sorted(
+    (p for p in icons_src.iterdir() if p.is_file() and p.name.endswith(".svg")),
+    key=lambda p: p.name.encode("utf-8"),
+)
+if not svg_files:
+    raise SystemExit(f"no .svg files found in {icons_src}")
+h = hashlib.sha256()
+for svg in svg_files:
+    data = svg.read_bytes()
+    h.update(svg.name.encode("utf-8"))
+    h.update(b"\0")
+    h.update(f"{len(data)}\0".encode("ascii"))
+    h.update(data)
+print(h.hexdigest()[:12])
+print(icons_src)
+'
+)
+icons_dir="cyberapi-web/www/assets/${icons_rev}/assets/icons"
+rm -rf cyberapi-web/www/assets
+mkdir -p "$icons_dir"
+cp "$icons_src"/*.svg "$icons_dir"/
+echo "icons: $(ls "$icons_dir" | wc -l | tr -d ' ') (rev ${icons_rev}) from $icons_src"
 
 # The editors' monospace font, shared with the desktop build, which embeds it,
 # and the page's UI font. Both live under resources/fonts so a clean of
@@ -247,9 +277,10 @@ if [ "$mode" = release ]; then
 
   rm -f cyberapi-web/www/wasm/*.d.ts cyberapi-web/www/wasm/package.json cyberapi-web/www/wasm/.gitignore
 
-  python3 - <<'PY'
+  ICONS_REV="$icons_rev" python3 - <<'PY'
 import hashlib
 import json
+import os
 from pathlib import Path
 
 www = Path("cyberapi-web/www")
@@ -307,6 +338,9 @@ for font_file in ("IBMPlexSans.ttf", "JetBrainsMono-Regular.ttf", "JetBrainsMono
     (fonts_dir / hashed_name).write_bytes(data)
     manifest[f"fonts/{font_file}"] = f"fonts/{hashed_name}"
 
+# 4. Icons directory prefix.
+manifest["assets/icons"] = f"assets/{os.environ['ICONS_REV']}"
+
 (wasm_dir / "asset-manifest.json").write_text(
     json.dumps(manifest, indent=2, sort_keys=True) + "\n",
     encoding="utf-8",
@@ -315,6 +349,7 @@ PY
 
   while IFS= read -r rel_asset; do
     asset="cyberapi-web/www/$rel_asset"
+    [ -f "$asset" ] || continue
     gzip -9 -k -f "$asset"
     brotli -q 11 -k -f "$asset"
   done < <(python3 -c 'import json; m=json.load(open("cyberapi-web/www/wasm/asset-manifest.json")); print("\n".join(m.values()))')
@@ -329,7 +364,7 @@ PY
   echo "wasm ($mode): $(mib "$(size "$fp_web_wasm")")"
   echo "worker wasm ($mode): $(kib "$(size "$fp_worker_wasm")")"
 else
-  printf '{}\n' > cyberapi-web/www/wasm/asset-manifest.json
+  printf '{\n  "assets/icons": "assets/%s"\n}\n' "$icons_rev" > cyberapi-web/www/wasm/asset-manifest.json
   echo "wasm ($mode): $(mib "$(size "$wasm")")"
   echo "worker wasm ($mode): $(kib "$(size "$worker_wasm")")"
 fi
