@@ -975,4 +975,43 @@ mod tests {
         let kept_theirs = conflict.apply_all(ConflictChoice::Theirs);
         assert!(!kept_theirs.settings.restrict_delete_to_managers);
     }
+
+    #[test]
+    fn host_mappings_merge_disjointly_and_conflict_on_concurrent_edits() {
+        let base = base_cfg();
+        let mapping = |ip: &str| crate::host_map::HostMapping {
+            enabled: true,
+            host: "api.example.com".into(),
+            port: Some(443),
+            address: ip.into(),
+            description: String::new(),
+        };
+
+        let mut mine = base.clone();
+        mine.apis[0].request.body = r#"{"u":"edited"}"#.into();
+        let mut theirs = base.clone();
+        theirs.settings.host_mappings = vec![mapping("127.0.0.1")];
+
+        let auto = merge_configs(Some(&base), &mine, &theirs);
+        assert!(auto.conflicts.is_empty(), "{:?}", auto.conflicts);
+        assert_eq!(auto.merged.settings.host_mappings, vec![mapping("127.0.0.1")]);
+
+        let mut mine_conflict = base.clone();
+        mine_conflict.settings.host_mappings = vec![mapping("10.0.0.1")];
+        let conflict = merge_configs(Some(&base), &mine_conflict, &theirs);
+        assert!(
+            conflict
+                .conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::ProjectSettings(_)))
+        );
+        assert_eq!(
+            conflict.apply_all(ConflictChoice::Mine).settings.host_mappings,
+            vec![mapping("10.0.0.1")]
+        );
+        assert_eq!(
+            conflict.apply_all(ConflictChoice::Theirs).settings.host_mappings,
+            vec![mapping("127.0.0.1")]
+        );
+    }
 }

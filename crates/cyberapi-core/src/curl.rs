@@ -41,6 +41,26 @@ fn word(text: &str) -> String {
 /// Where one option ends and the next begins.
 const NEXT: &str = " \\\n  ";
 
+fn append_resolve_flag(parts: &mut Vec<String>, prepared: &PreparedRequest) {
+    let Some(ip) = prepared.host_override else {
+        return;
+    };
+    let Ok(url) = url::Url::parse(&prepared.url) else {
+        return;
+    };
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return;
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return;
+    };
+    let addr = match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    parts.push(format!("--resolve {}", word(&format!("{host}:{port}:{addr}"))));
+}
+
 /// `request` is what the API holds, for its multipart fields.
 pub fn curl(
     prepared: &PreparedRequest,
@@ -60,6 +80,7 @@ pub fn curl(
         format!("curl --request {}", prepared.method.as_str()),
         format!("--url {}", word(&prepared.url)),
     ];
+    append_resolve_flag(&mut parts, prepared);
     if follow_redirects {
         parts.push("--location".to_string());
     }
@@ -374,6 +395,29 @@ mod tests {
         assert_eq!(
             curl(&prepared, &web_request, &[], false),
             "curl --request POST \\\n  --url https://api.test/upload \\\n  --header 'Content-Type: image/png' \\\n  --data-binary '@report.pdf'"
+        );
+    }
+
+    #[test]
+    fn host_override_emits_resolve_for_ipv4_and_ipv6() {
+        let ipv4 = PreparedRequest {
+            url: "https://api.example.com/v1/users".into(),
+            host_override: Some("127.0.0.1".parse().expect("ipv4")),
+            ..Default::default()
+        };
+        assert_eq!(
+            curl(&ipv4, &HttpRequest::default(), &[], false),
+            "curl --request GET \\\n  --url https://api.example.com/v1/users \\\n  --resolve api.example.com:443:127.0.0.1"
+        );
+
+        let ipv6 = PreparedRequest {
+            url: "http://api.example.com:8080/ping".into(),
+            host_override: Some("::1".parse().expect("ipv6")),
+            ..Default::default()
+        };
+        assert_eq!(
+            curl(&ipv6, &HttpRequest::default(), &[], false),
+            "curl --request GET \\\n  --url http://api.example.com:8080/ping \\\n  --resolve 'api.example.com:8080:[::1]'"
         );
     }
 }

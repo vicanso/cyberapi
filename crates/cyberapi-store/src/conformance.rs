@@ -705,6 +705,13 @@ async fn settings_are_kept(storage: &Storage) {
         pre_request_script: "console.log('project pre');".into(),
         post_response_script: "console.log('project post');".into(),
         shared_script: "export function pSign(x) { return x; }".into(),
+        host_mappings: vec![cyberapi_core::host_map::HostMapping {
+            enabled: true,
+            host: "api.example.com".into(),
+            port: Some(8443),
+            address: "127.0.0.1".into(),
+            description: "local override".into(),
+        }],
     };
     tree.set_project_settings(collection.id.clone(), project.clone())
         .await

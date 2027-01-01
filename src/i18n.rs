@@ -205,6 +205,9 @@ pub fn send_failure(failure: &cyberapi_service::SendFailure) -> String {
         SendFailure::Prepare {
             source: PrepareError::GraphQlVariables { message },
         } => t!("editor.graphql_variables_broken", reason = message).into(),
+        SendFailure::Prepare {
+            source: PrepareError::HostMapping { host, address },
+        } => t!("editor.host_mapping_invalid", host = host, address = address).into(),
         other => other.to_string(),
     }
 }

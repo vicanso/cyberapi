@@ -101,6 +101,9 @@ struct RunArgs {
     /// Accepts any certificate: self-signed, expired, another name's.
     #[arg(long)]
     insecure: bool,
+    /// Maps HOST:PORT directly to IP without DNS, like `curl --resolve`.
+    #[arg(long = "resolve", value_name = "HOST:PORT:IP", value_parser = cyberapi_core::host_map::parse_resolve)]
+    resolves: Vec<cyberapi_core::host_map::HostMapping>,
 }
 
 /// `NAME=VALUE`.
@@ -397,6 +400,11 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
             from_file = Some(environment.name.clone());
         }
     }
+    if !args.resolves.is_empty() {
+        let mut combined = args.resolves;
+        combined.extend(std::mem::take(&mut config.settings.host_mappings));
+        config.settings.host_mappings = combined;
+    }
     let tree_data = config.tree();
     let tree = Tree::build(&tree_data);
     let within = match &args.folder {
@@ -472,7 +480,11 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         .collect();
     let sender = Sender {
         storage,
-        engine: Arc::new(NativeEngine::new(handle, TargetPolicy::Anywhere).with_proxies()),
+        engine: Arc::new(
+            NativeEngine::new(handle, TargetPolicy::Anywhere)
+                .with_proxies()
+                .with_host_mappings(),
+        ),
         files: Arc::new(Files { base }),
         env: Arc::new(ProcessEnv),
         op: Arc::new(ProcessOp::default()),
@@ -739,6 +751,7 @@ mod tests {
             bail: true,
             follow_redirects: false,
             insecure: false,
+            resolves: vec![],
         };
         assert!(
             runtime
@@ -752,5 +765,118 @@ mod tests {
         );
         server.join().expect("server");
         assert_eq!(*seen_sigs.lock().expect("sigs"), ["f:p:cli", "json:cli"]);
+    }
+
+    #[test]
+    fn cli_run_honors_resolve_precedence_and_preserves_host_header() {
+        use clap::Parser as _;
+        use cyberapi_core::import::export_project;
+        use cyberapi_core::model::{ApiSetting, HttpMethod, HttpRequest, ProjectSettings};
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let parsed = Cli::try_parse_from([
+            "cyberapi-cli",
+            "run",
+            "project.json",
+            "--resolve",
+            "example.invalid:443:[::1]",
+            "--resolve",
+            "*.example.invalid:8443:127.0.0.1",
+        ])
+        .expect("clap parses bracketed IPv6 and wildcard --resolve");
+        let Command::Run(parsed_args) = parsed.command;
+        assert_eq!(parsed_args.resolves.len(), 2);
+        assert_eq!(parsed_args.resolves[0].address, "::1");
+        assert_eq!(parsed_args.resolves[1].host, "*.example.invalid");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen_host = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_host_srv = seen_host.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).expect("read");
+            let req = String::from_utf8_lossy(&buf[..n]);
+            for line in req.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("host")
+                {
+                    *seen_host_srv.lock().expect("host") = v.trim().to_string();
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+
+        let aid = cyberapi_core::ItemId::new("01ARZ3NDEKTSV4RRFFQ69G5FB1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json_path = dir.path().join("project.json");
+        let json_export = export_project(
+            &cyberapi_core::tree::TreeData {
+                folders: vec![],
+                apis: vec![ApiSetting {
+                    id: aid.clone(),
+                    collection: cyberapi_core::CollectionId::default(),
+                    name: "mapped".into(),
+                    request: HttpRequest {
+                        method: HttpMethod::Get,
+                        uri: format!("http://example.invalid:{}/ping", addr.port()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+                top_order: vec![aid],
+                settings: ProjectSettings {
+                    // Project rule at same specificity would fail if not overridden by CLI --resolve.
+                    host_mappings: vec![cyberapi_core::host_map::HostMapping {
+                        enabled: true,
+                        host: "example.invalid".into(),
+                        port: Some(addr.port()),
+                        address: "192.0.2.1".into(),
+                        description: String::new(),
+                    }],
+                    ..Default::default()
+                },
+            },
+            "Resolve CLI",
+            &[],
+            &[],
+        );
+        std::fs::write(&json_path, json_export).expect("write json");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let resolve = cyberapi_core::host_map::parse_resolve(&format!("example.invalid:{}:127.0.0.1", addr.port()))
+            .expect("parse resolve");
+        let args = RunArgs {
+            file: json_path,
+            folder: None,
+            env: None,
+            env_files: vec![],
+            vars: vec![],
+            data: None,
+            prompts: vec![],
+            junit: None,
+            html: None,
+            delay_ms: 0,
+            retries: 0,
+            bail: true,
+            follow_redirects: false,
+            insecure: false,
+            resolves: vec![resolve],
+        };
+        assert!(
+            runtime
+                .block_on(run(args, runtime.handle().clone()))
+                .expect("cli resolve run")
+        );
+        server.join().expect("server");
+        assert_eq!(
+            seen_host.lock().expect("seen host").as_str(),
+            format!("example.invalid:{}", addr.port())
+        );
     }
 }

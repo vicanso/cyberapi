@@ -85,7 +85,7 @@ cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 ```
 
 - The input can be CyberAPI's own JSON export, a CyberAPI YAML directory (or its `cyberapi.yaml` / `.cyberapi.zip`), or anything the app imports. When running a directory, relative `file://` paths resolve against that directory root.
-- Each send is printed as it ends. `--delay-ms`, `--retries` and `--bail` match the dialog. `--junit` writes JUnit XML. `--html` writes an HTML report.
+- Each send is printed as it ends. `--delay-ms`, `--retries` and `--bail` match the dialog. `--junit` writes JUnit XML. `--html` writes an HTML report. `--resolve HOST:PORT:IP` (repeatable, supporting IPv4, `[::1]` / `::1`, `*.domain`, and `*`) overrides DNS resolution directly on that run, taking precedence over the project's configured host mappings.
 - The exit code is non-zero when something did not hold.
 
 ## Load test

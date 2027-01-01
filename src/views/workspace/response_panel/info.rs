@@ -238,6 +238,13 @@ impl super::ResponsePanel {
                             }),
                     ),
             )
+            .when_some(sent.host_override.as_ref(), |this, ip| {
+                this.child(field_rows(
+                    "response-sent-host-override",
+                    vec![(t!("response.host_override").to_string(), ip.clone())],
+                    cx,
+                ))
+            })
             .child(if has_headers && rows.is_empty() {
                 div()
                     .px_2()

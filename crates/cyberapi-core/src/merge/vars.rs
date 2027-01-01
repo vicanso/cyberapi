@@ -31,6 +31,7 @@ struct MergedSettingsFields {
     pre_request_script: Option<String>,
     post_response_script: Option<String>,
     shared_script: Option<String>,
+    host_mappings: Option<Vec<crate::host_map::HostMapping>>,
     secret_variables: Vec<crate::VariableId>,
     protected_environments: Vec<crate::EnvironmentId>,
     colors: MergedEnvColors,
@@ -83,6 +84,13 @@ impl MergedSettingsFields {
                 .shared_script
                 .clone()
                 .unwrap_or_else(|| pick(&mine.shared_script, &theirs.shared_script)),
+            host_mappings: self.host_mappings.clone().unwrap_or_else(|| {
+                if mine_side {
+                    mine.host_mappings.clone()
+                } else {
+                    theirs.host_mappings.clone()
+                }
+            }),
         }
     }
 }
@@ -141,6 +149,14 @@ pub(super) fn merge_project_settings(
                 base.map(|b| &b.shared_script),
                 &mine.shared_script,
                 &theirs.shared_script,
+            ),
+            &mut conflicted,
+        ),
+        host_mappings: pick_opt(
+            merge_scalar(
+                base.map(|b| &b.host_mappings),
+                &mine.host_mappings,
+                &theirs.host_mappings,
             ),
             &mut conflicted,
         ),

@@ -394,9 +394,73 @@ async fn project_settings_restrict_delete_toggle_respects_role_and_local_scope(c
         let editors = project_settings_editors(&edt_ws, window, cx);
         assert!(editors.server_project && !editors.can_manage && editors.restrict_delete.read(cx).checked);
         editors.restrict_delete.update(cx, |toggle, _| toggle.checked = false);
-        save_project_settings_editors(&edt_ws, &editors, cx);
+        assert!(save_project_settings_editors(&edt_ws, &editors, cx));
     })
     .expect("save editor");
     cx.run_until_parked();
     edt_ws.read_with(cx, |ws, _| assert!(ws.project_settings().restrict_delete_to_managers));
+}
+
+#[gpui_kit::test]
+async fn project_settings_dialog_saves_host_mappings_and_preserves_other_fields(cx: &mut TestAppContext) {
+    use cyberapi_core::host_map::HostMapping;
+
+    let store = MemoryStore::new();
+    let storage = store.storage();
+    let col = pollster::block_on(storage.collections().create(NewCollection {
+        name: "host-map-proj".into(),
+        ..Default::default()
+    }))
+    .expect("create col");
+    pollster::block_on(storage.tree().set_project_settings(
+        col.id.clone(),
+        ProjectSettings {
+            public_docs: true,
+            host_mappings: vec![HostMapping {
+                enabled: true,
+                host: "api.example.com".into(),
+                port: Some(8443),
+                address: "127.0.0.1".into(),
+                description: "local".into(),
+            }],
+            ..Default::default()
+        },
+    ))
+    .expect("set settings");
+    let col = pollster::block_on(storage.collections().get(col.id)).expect("get col");
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let engine = Arc::new(CountingEngine(Arc::new(AtomicUsize::new(0))));
+        AppStore::init(storage.clone(), engine, AppPrefs::default(), Extras::default(), cx);
+    });
+    let ws = cx.new(|cx| WorkspaceState::new(AppStore::global(cx).sender(cx), col, cx));
+    cx.run_until_parked();
+
+    let window = open_blank_window(cx);
+    cx.update_window(window, |_, window, cx| {
+        let editors = project_settings_editors(&ws, window, cx);
+        let collected = editors.host_mappings.read(cx).validate_and_collect(cx).expect("valid");
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].host, "api.example.com");
+
+        // Adding a blank-host/malformed row prevents saving and reveals errors.
+        editors.host_mappings.update(cx, |hm, cx| hm.add_empty(window, cx));
+        assert!(editors.host_mappings.read(cx).validate_and_collect(cx).is_ok());
+
+        // Making the new row malformed blocks saving (`returns false`) without clobbering settings.
+        let bad_host = editors.host_mappings.read(cx).row_inputs(1).0.clone();
+        bad_host.update(cx, |input, cx| input.set_value("invalid host", window, cx));
+        assert!(!save_project_settings_editors(&ws, &editors, cx));
+
+        // Clearing the invalid row lets saving succeed and preserves `public_docs`.
+        bad_host.update(cx, |input, cx| input.set_value("", window, cx));
+        assert!(save_project_settings_editors(&ws, &editors, cx));
+    })
+    .expect("check project host mappings");
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.project_settings().public_docs);
+        assert_eq!(ws.project_settings().host_mappings.len(), 1);
+    });
 }

@@ -463,12 +463,14 @@ pub(crate) async fn resolve_shared_templates(args: ResolveSharedArgs<'_>) -> Res
     let mut logs = Vec::new();
     let mut cached_cookies: Option<BTreeMap<String, String>> = None;
     for _ in 0..MAX_ROUNDS {
-        let pending = send::pending_shared_calls(
+        let (effective_inherited, global_host_mappings) = args.sender.effective_host_mappings();
+        let pending = send::pending_shared_calls_with_host_mappings(
             args.request,
             args.variables,
-            &args.sender.inherited,
+            &effective_inherited,
             args.inputs,
             args.sender.files.as_ref(),
+            global_host_mappings,
         );
         if pending.is_empty() {
             break;

@@ -18,6 +18,7 @@ struct Engine {
     answer: Result<Exchange, SendError>,
     routes: Mutex<HashMap<String, Exchange>>,
     sent: Mutex<Vec<PreparedRequest>>,
+    host_mappings: bool,
 }
 
 impl HttpEngine for Engine {
@@ -28,6 +29,10 @@ impl HttpEngine for Engine {
         }
         let answer = routed.map(Ok).unwrap_or_else(|| self.answer.clone());
         Box::pin(async move { answer })
+    }
+
+    fn supports_host_mappings(&self) -> bool {
+        self.host_mappings
     }
 }
 
@@ -64,6 +69,7 @@ fn setup(answer: Result<Exchange, SendError>) -> Setup {
         answer,
         routes: Mutex::default(),
         sent: Mutex::new(Vec::new()),
+        host_mappings: false,
     });
     let collection = pollster::block_on(storage.collections().create(NewCollection {
         name: "p".into(),
@@ -2326,4 +2332,128 @@ fn issue_109_send_and_curl_resolve_environment_vars_in_self_ref_path_params_and_
         curl2.contains("https://iam.test/auth/realms/acme/protocol/openid-connect/token"),
         "{curl2}"
     );
+}
+
+#[test]
+fn host_mappings_resolve_templates_precedence_redirects_and_honor_engine_capability() {
+    use cyberapi_core::host_map::HostMapping;
+
+    let setup = setup(ok(200, "{}"));
+    variable(&setup, VariableCategory::Custom, "GLOBAL_IP", "10.0.0.9");
+    variable(&setup, VariableCategory::Environment, "GRAY_IP", "127.0.0.1");
+    let api = new_api(&setup, "mapped");
+    let req = HttpRequest {
+        method: HttpMethod::Get,
+        uri: "https://api.example.com:8443/v1/ping".into(),
+        ..Default::default()
+    };
+
+    // 1. Engine without host mapping support (bridge/web): never sets host_override and never
+    // evaluates host-mapping templates even if project/global rules contain them.
+    let mut disabled_sender = setup.sender.clone();
+    disabled_sender.inherited.host_mappings = vec![HostMapping {
+        enabled: true,
+        host: "api.example.com".into(),
+        port: Some(8443),
+        address: "{{missing_or_env}}".into(),
+        description: String::new(),
+    }];
+    let disabled_res = pollster::block_on(send(
+        disabled_sender,
+        setup.collection.clone(),
+        api.clone(),
+        req.clone(),
+        Answers::default(),
+    ))
+    .expect("disabled engine ignores host_mappings");
+    assert_eq!(
+        disabled_res.sent.as_ref().and_then(|s| s.host_override.as_deref()),
+        None
+    );
+
+    // 2. Engine with host mappings enabled (desktop/CLI): project overrides global,
+    // template inside address renders, SentRequest records host_override, cURL emits --resolve,
+    // and redirect across hosts resolves the redirect target's host mapping too.
+    let enabled_engine = Arc::new(Engine {
+        answer: Ok(Exchange {
+            status: 200,
+            body: b"{}".to_vec(),
+            stats: HttpStats {
+                version: "HTTP/1.1".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        routes: Mutex::new(HashMap::from([(
+            "https://api.example.com:8443/v1/ping".to_string(),
+            Exchange {
+                status: 302,
+                headers: vec![("Location".into(), "https://next.example.com/final".into())],
+                stats: HttpStats {
+                    version: "HTTP/1.1".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )])),
+        sent: Mutex::new(Vec::new()),
+        host_mappings: true,
+    });
+    let mut sender = setup.sender.clone();
+    sender.engine = enabled_engine.clone();
+    sender.sending.follow_redirects = true;
+    sender.sending.host_mappings = vec![
+        HostMapping {
+            enabled: true,
+            host: "api.example.com".into(),
+            port: None,
+            address: "{{GLOBAL_IP}}".into(),
+            description: String::new(),
+        },
+        HostMapping {
+            enabled: true,
+            host: "next.example.com".into(),
+            port: Some(443),
+            address: "::1".into(),
+            description: String::new(),
+        },
+    ];
+    sender.inherited.host_mappings = vec![HostMapping {
+        enabled: true,
+        host: "*.example.com".into(),
+        port: Some(8443),
+        address: "{{GRAY_IP}}".into(),
+        description: String::new(),
+    }];
+
+    let res = pollster::block_on(send(
+        sender.clone(),
+        setup.collection.clone(),
+        api,
+        req.clone(),
+        Answers::default(),
+    ))
+    .expect("mapped redirect send");
+
+    let sent_reqs = enabled_engine.sent.lock().expect("sent");
+    assert_eq!(sent_reqs.len(), 2);
+    assert_eq!(
+        sent_reqs[0].host_override,
+        Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+    );
+    assert_eq!(
+        sent_reqs[1].host_override,
+        Some(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))
+    );
+    assert_eq!(res.sent.as_ref().and_then(|s| s.host_override.as_deref()), Some("::1"));
+
+    let curl = pollster::block_on(code(
+        sender,
+        setup.collection,
+        req,
+        Answers::default(),
+        CodeTarget::Curl,
+    ))
+    .expect("curl with resolve");
+    assert!(curl.contains("--resolve api.example.com:8443:127.0.0.1"), "{curl}");
 }

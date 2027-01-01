@@ -85,7 +85,7 @@ cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 ```
 
 - 输入可以是 CyberAPI 自己的 JSON 导出、CyberAPI YAML 目录（或其 `cyberapi.yaml` / `.cyberapi.zip`），或任何应用能导入的格式；直接运行目录时，其中的相对路径按该目录根目录解析。
-- 每个请求结束就打印一行。`--delay-ms`、`--retries`、`--bail` 和弹窗里的间隔、重试、遇失败即停对应。`--junit` 写 JUnit XML，`--html` 写 HTML 报告。
+- 每个请求结束就打印一行。`--delay-ms`、`--retries`、`--bail` 和弹窗里的间隔、重试、遇失败即停对应。`--junit` 写 JUnit XML，`--html` 写 HTML 报告。`--resolve HOST:PORT:IP`（可重复指定，支持 IPv4、`[::1]` / `::1`、`*.域名` 与 `*`）在当次运行中直接覆盖 DNS 解析，优先级高于项目配置里的 Host 映射规则。
 - 有没通过的就以非零退出码结束。
 
 ## 压测

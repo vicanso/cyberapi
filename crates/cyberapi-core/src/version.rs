@@ -66,7 +66,8 @@ pub const VERSION: &str = match option_env!("CYBERAPI_VERSION") {
 /// 30: server-side scheduled source auto-sync intervals (`ImportSource::auto_sync_minutes`, `FolderSettings::source_auto_sync_minutes`).
 /// 31: opt-in setting restricting synced item deletion to managers (#103, `ProjectSettings::restrict_delete_to_managers`).
 /// 32: OAuth 2.0 Device Authorization Grant and `private_key_jwt` client authentication (R6, `Grant::DeviceCode`, `ClientAuth::PrivateKeyJwt`).
-pub const MODEL: u32 = 32;
+/// 33: custom host mappings (`ProjectSettings::host_mappings`).
+pub const MODEL: u32 = 33;
 
 /// The commit's short hash, when the build was told it.
 pub const COMMIT: Option<&str> = match option_env!("CYBERAPI_COMMIT") {
@@ -110,7 +111,7 @@ mod tests {
     #[test]
     fn build_metadata_constants_are_populated() {
         assert!(!VERSION.is_empty());
-        assert_eq!(MODEL, 32);
+        assert_eq!(MODEL, 33);
         assert!(BUILD_TIME.is_some_and(|time| time.ends_with("UTC")));
     }
 

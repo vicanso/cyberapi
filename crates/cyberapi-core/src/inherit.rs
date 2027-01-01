@@ -111,6 +111,8 @@ pub struct Inherited {
     pub post_scripts: Vec<ScriptLayer>,
     /// A13: inherited shared ES module scripts (`Project -> outermost -> ... -> nearest folder`).
     pub shared_scripts: Vec<ScriptLayer>,
+    /// Project-level custom host mappings inherited by every API in the project.
+    pub host_mappings: Vec<crate::host_map::HostMapping>,
 }
 
 impl Inherited {
@@ -367,6 +369,7 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
         pre_scripts,
         post_scripts,
         shared_scripts,
+        host_mappings: tree.settings.host_mappings.clone(),
     }
 }
 

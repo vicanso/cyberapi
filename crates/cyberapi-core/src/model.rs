@@ -140,6 +140,9 @@ pub struct ProjectSettings {
     /// A13: shared ES module helpers/template functions exported across this project.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub shared_script: String,
+    /// Custom host-to-IP mappings (desktop and CLI only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_mappings: Vec<crate::host_map::HostMapping>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -740,6 +743,34 @@ mod tests {
             !serde_json::to_string(&ProjectSettings::default())
                 .expect("empty")
                 .contains("restrictDeleteToManagers")
+        );
+    }
+
+    #[test]
+    fn host_mappings_default_empty_and_round_trip() {
+        let stored: ProjectSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(stored.host_mappings.is_empty());
+        assert!(stored.is_empty());
+
+        let mapped = ProjectSettings {
+            host_mappings: vec![crate::host_map::HostMapping {
+                enabled: true,
+                host: "api.example.com".into(),
+                port: Some(443),
+                address: "127.0.0.1".into(),
+                description: "local override".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(!mapped.is_empty());
+        let text = serde_json::to_string(&mapped).expect("json");
+        assert!(text.contains("hostMappings"), "{text}");
+        let back: ProjectSettings = serde_json::from_str(&text).expect("back");
+        assert_eq!(back, mapped);
+        assert!(
+            !serde_json::to_string(&ProjectSettings::default())
+                .expect("empty")
+                .contains("hostMappings")
         );
     }
 

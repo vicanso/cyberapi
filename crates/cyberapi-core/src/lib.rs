@@ -60,6 +60,8 @@ pub mod graphql_ws;
 #[cfg(feature = "full")]
 pub mod grpc;
 #[cfg(feature = "full")]
+pub mod host_map;
+#[cfg(feature = "full")]
 pub mod html_docs;
 mod id;
 #[cfg(feature = "full")]

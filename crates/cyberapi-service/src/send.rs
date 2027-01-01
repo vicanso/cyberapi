@@ -131,6 +131,20 @@ pub struct Sender {
 }
 
 impl Sender {
+    pub(crate) fn effective_host_mappings(
+        &self,
+    ) -> (std::borrow::Cow<'_, Inherited>, &[cyberapi_core::host_map::HostMapping]) {
+        if self.engine.supports_host_mappings() {
+            (std::borrow::Cow::Borrowed(&self.inherited), &self.sending.host_mappings)
+        } else if self.inherited.host_mappings.is_empty() {
+            (std::borrow::Cow::Borrowed(&self.inherited), &[])
+        } else {
+            let mut inherited = self.inherited.clone();
+            inherited.host_mappings.clear();
+            (std::borrow::Cow::Owned(inherited), &[])
+        }
+    }
+
     /// The sender of `request`: its own sending settings in place of the
     /// settings' where it has them (#71). Every way a request goes out
     /// starts here.
@@ -292,11 +306,12 @@ pub(crate) async fn send_detailed_inner(
         working_runtime = rt;
         effective_sender.runtime = working_runtime.to_pairs();
     }
-    let (mut prepared, globals, template_logs, effective_secrets) = (
+    let (mut prepared, globals, template_logs, effective_secrets, host_inputs) = (
         prepared_outcome.prepared,
         prepared_outcome.globals,
         prepared_outcome.template_logs,
         prepared_outcome.effective_secrets,
+        prepared_outcome.host_inputs,
     );
     // E3: a subscription whose address is a WebSocket is opened by the
     // desktop, not sent from here. A run, the command line and an assistant
@@ -314,6 +329,7 @@ pub(crate) async fn send_detailed_inner(
         prepared: &mut prepared,
         globals: &globals,
         effective_secrets: &effective_secrets,
+        host_inputs: &host_inputs,
         watch: options.watch.as_ref(),
         pooled,
         pre_logs: pre.logs,
@@ -403,6 +419,7 @@ struct ExecuteBuildArgs<'a> {
     prepared: &'a mut PreparedRequest,
     globals: &'a [String],
     effective_secrets: &'a SecretValues,
+    host_inputs: &'a Inputs,
     watch: Option<&'a Watch>,
     pooled: bool,
     pre_logs: Vec<cyberapi_core::script::ScriptLogEntry>,
@@ -420,6 +437,7 @@ async fn execute_and_build_response(args: ExecuteBuildArgs<'_>) -> Result<HttpRe
         prepared,
         globals,
         effective_secrets,
+        host_inputs,
         watch,
         pooled,
         pre_logs,
@@ -427,7 +445,15 @@ async fn execute_and_build_response(args: ExecuteBuildArgs<'_>) -> Result<HttpRe
         pre_tests,
     } = args;
     let grpc = (effective_request.method == HttpMethod::Grpc).then(|| GrpcBody::read(&effective_request.body));
-    let exchange_run = execute_http_exchange(effective_sender, prepared, watch, grpc.is_none(), pooled).await?;
+    let exchange_run = execute_http_exchange(
+        effective_sender,
+        prepared,
+        watch,
+        grpc.is_none(),
+        pooled,
+        Some((host_inputs, effective_secrets)),
+    )
+    .await?;
     let mut response = build_http_response(
         BuildResponseArgs {
             sender: effective_sender,
@@ -713,6 +739,7 @@ pub(crate) struct PreparedOutcome {
     pub template_logs: Vec<cyberapi_core::script::ScriptLogEntry>,
     pub effective_secrets: SecretValues,
     pub updated_runtime: Option<cyberapi_core::script::RuntimeValues>,
+    pub host_inputs: Inputs,
 }
 
 /// Everything before the engine but the cookies: the variables, the
@@ -823,6 +850,7 @@ async fn prepare_with_overrides(
     })
     .await?;
     let boundary = boundary();
+    let (effective_inherited, global_host_mappings) = sender.effective_host_mappings();
     let cx = send::Context {
         variables: &variables,
         template: &inputs,
@@ -833,8 +861,9 @@ async fn prepare_with_overrides(
         http_version: sender.sending.http_version,
         proxy: &sender.sending.proxy,
         boundary: &boundary,
-        inherited: &sender.inherited,
+        inherited: &effective_inherited,
         environment: sender.environment.as_ref().map(|found| found.name.as_str()),
+        host_mappings: global_host_mappings,
     };
     let mut prepared = match overrides.grpc_call {
         Some((path, body)) => send::grpc_call(request, &cx, path, body),
@@ -850,6 +879,7 @@ async fn prepare_with_overrides(
         template_logs,
         effective_secrets,
         updated_runtime,
+        host_inputs: inputs,
     })
 }
 
@@ -884,6 +914,7 @@ impl LoadTemplate {
             ..self.inputs.clone()
         };
         let boundary = boundary();
+        let (effective_inherited, global_host_mappings) = sender.effective_host_mappings();
         let cx = send::Context {
             variables: &self.variables,
             template: &inputs,
@@ -894,8 +925,9 @@ impl LoadTemplate {
             http_version: sender.sending.http_version,
             proxy: &sender.sending.proxy,
             boundary: &boundary,
-            inherited: &sender.inherited,
+            inherited: &effective_inherited,
             environment: sender.environment.as_ref().map(|found| found.name.as_str()),
+            host_mappings: global_host_mappings,
         };
         let mut prepared = send::prepare(request, &cx).map_err(|source| SendFailure::Prepare {
             source: secrets::mask_prepare_error(source, &self.effective_secrets),
@@ -941,7 +973,9 @@ pub(crate) async fn prepare_load(
         );
         inputs.custom = send::custom_and_env_values(&variables);
     }
-    let dynamic = send::has_dynamic_templates(request, &variables, &sender.inherited);
+    let (effective_inherited, global_host_mappings) = sender.effective_host_mappings();
+    let dynamic =
+        send::has_dynamic_templates_with_host_mappings(request, &variables, &effective_inherited, global_host_mappings);
     let template = LoadTemplate {
         variables,
         inputs,

@@ -61,6 +61,11 @@ pub(super) fn not_sent(failure: SendFailure) -> ApiEvent {
             source: PrepareError::GraphQlVariables { message },
         } => ApiEvent::GraphQlVariables(message),
         SendFailure::Prepare {
+            source: PrepareError::HostMapping { host, address },
+        } => {
+            ApiEvent::NotSent(rust_i18n::t!("editor.host_mapping_invalid", host = host, address = address).to_string())
+        }
+        SendFailure::Prepare {
             source: PrepareError::Template {
                 source: TemplateError::EnvUnset { name },
             },

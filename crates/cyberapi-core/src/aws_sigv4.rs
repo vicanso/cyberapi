@@ -441,6 +441,7 @@ mod tests {
             boundary: "boundary",
             inherited: &inherited,
             environment: None,
+            host_mappings: &[],
         };
         let prepared = prepare(&request, &cx).expect("prepared");
         assert!(

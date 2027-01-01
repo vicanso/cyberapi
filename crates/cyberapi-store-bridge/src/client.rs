@@ -112,6 +112,7 @@ impl EngineTransport {
             aws_sigv4: None,
             jwt_bearer: false,
             tls: Default::default(),
+            host_override: None,
         }
     }
 }
@@ -362,6 +363,7 @@ async fn exchange(
         aws_sigv4: None,
         jwt_bearer: false,
         tls: Default::default(),
+        host_override: None,
     };
     let exchange = engine.send(request).await.map_err(|error| error.to_string())?;
     Ok(crate::Response {

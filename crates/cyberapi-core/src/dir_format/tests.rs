@@ -284,6 +284,13 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
             pre_request_script: "console.log('project pre');".into(),
             post_response_script: "console.log('project post');".into(),
             shared_script: "export function sign(v) {\n  return 'p:' + v;\n}".into(),
+            host_mappings: vec![crate::host_map::HostMapping {
+                enabled: true,
+                host: "api.example.com".into(),
+                port: Some(8443),
+                address: "127.0.0.1".into(),
+                description: "local gateway".into(),
+            }],
         },
         environments: vec![
             Environment {

@@ -193,7 +193,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // certificates and authorities (C5); desktop oversized response spill dir.
     let mut engine = cyberapi_http::NativeEngine::new(runtime.handle().clone(), cyberapi_http::TargetPolicy::Anywhere)
         .with_proxies()
-        .with_certificates();
+        .with_certificates()
+        .with_host_mappings();
     if let Some(dir) = paths::spills_dir() {
         cyberapi_http::clean_stale_spills(&dir);
         engine = engine.with_spill_dir(dir);

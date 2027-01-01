@@ -395,6 +395,7 @@ mod macos {
                 Desktop {
                     proxies: false,
                     certificates,
+                    host_mappings: false,
                 },
                 Reading {
                     limit: PAC_MAX_BYTES,

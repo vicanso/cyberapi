@@ -136,6 +136,7 @@ pub fn mask_sent(sent: SentRequest, values: &SecretValues) -> SentRequest {
             })
             .collect(),
         body: sent.body.map(|body| mask(&body, values)),
+        host_override: sent.host_override.map(|ip| mask(&ip, values)),
         ..sent
     }
 }
@@ -210,6 +211,10 @@ pub fn mask_prepare_error(error: crate::send::PrepareError, values: &SecretValue
         },
         PrepareError::Jwt { message } => PrepareError::Jwt {
             message: mask(&message, values),
+        },
+        PrepareError::HostMapping { host, address } => PrepareError::HostMapping {
+            host: mask(&host, values),
+            address: mask(&address, values),
         },
     }
 }

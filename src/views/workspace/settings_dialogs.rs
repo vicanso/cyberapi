@@ -9,8 +9,10 @@ use super::request_editor::{COMMON_HEADERS, HEADER_EXAMPLE};
 use super::scripts_editor::ScriptFields;
 use super::shared_script_editor::SharedScriptEditor;
 use crate::states::WorkspaceState;
+use crate::this_build;
 use crate::views::kv_editor::{KvEditor, KvOptions};
 use crate::views::name_dialog::ok_button;
+use crate::views::settings::host_mappings::HostMappingsEditor;
 use crate::views::template_hints::HintSource;
 use cyberapi_core::model::{FolderSettings, ProjectSettings};
 use cyberapi_core::prefs::{DEFAULT_SOURCE_SYNC_MINUTES, SOURCE_SYNC_INTERVALS, clamp_source_sync_minutes};
@@ -518,13 +520,14 @@ struct ProjectEditors {
     auth: Entity<AuthEditor>,
     scripts: Entity<ScriptFields>,
     shared: Entity<SharedScriptEditor>,
+    host_mappings: Entity<HostMappingsEditor>,
     restrict_delete: Entity<DeleteRestrictionToggle>,
 }
 
 /// #66 / A5 / A13 / #103: the project's inherited auth, shared script,
-/// pre/post scripts, and manager-only deletion setting.
+/// pre/post scripts, custom host mappings, and manager-only deletion setting.
 fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) -> ProjectEditors {
-    let (editable, server_project, can_manage, restrict_delete_to_managers, pre, post, shared_src) = {
+    let (editable, server_project, can_manage, restrict_delete_to_managers, pre, post, shared_src, host_mappings) = {
         let ws = workspace.read(cx);
         let settings = ws.project_settings();
         let server_project = ws.is_server_copy();
@@ -537,6 +540,7 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
             settings.pre_request_script.clone(),
             settings.post_response_script.clone(),
             settings.shared_script.clone(),
+            settings.host_mappings.clone(),
         )
     };
     let shared_signatures: Vec<String> = parse_exports(&shared_src, &ScriptScope::Project)
@@ -555,6 +559,7 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
         SharedScriptEditor::new(shared_src, ScriptScope::Project, Vec::new(), editable, window, cx)
             .with_workspace(workspace.clone())
     });
+    let host_mappings = cx.new(|cx| HostMappingsEditor::new("project-hm", &host_mappings, editable, true, window, cx));
     let restrict_delete = cx.new(|_| DeleteRestrictionToggle {
         checked: restrict_delete_to_managers,
         can_manage,
@@ -566,14 +571,26 @@ fn project_settings_editors(workspace: &Entity<WorkspaceState>, window: &mut Win
         auth,
         scripts,
         shared,
+        host_mappings,
         restrict_delete,
     }
 }
 
-fn save_project_settings_editors(workspace: &Entity<WorkspaceState>, editors: &ProjectEditors, cx: &mut App) {
+fn save_project_settings_editors(workspace: &Entity<WorkspaceState>, editors: &ProjectEditors, cx: &mut App) -> bool {
+    let current = workspace.read(cx).project_settings().clone();
+    let host_mappings = if this_build::supports_host_mappings() {
+        match editors.host_mappings.read(cx).validate_and_collect(cx) {
+            Ok(mappings) => mappings,
+            Err(_) => {
+                editors.host_mappings.update(cx, |editor, cx| editor.reveal_errors(cx));
+                return false;
+            }
+        }
+    } else {
+        current.host_mappings.clone()
+    };
     let (pre_request_script, post_response_script) = editors.scripts.read(cx).values(cx);
     let shared_script = editors.shared.read(cx).value(cx);
-    let current = workspace.read(cx).project_settings().clone();
     let restrict_delete_to_managers = if editors.can_manage {
         editors.restrict_delete.read(cx).checked
     } else {
@@ -586,9 +603,11 @@ fn save_project_settings_editors(workspace: &Entity<WorkspaceState>, editors: &P
         pre_request_script,
         post_response_script,
         shared_script,
+        host_mappings,
         ..current
     };
     workspace.update(cx, |state, cx| state.set_project_settings(settings, cx));
+    true
 }
 
 pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
@@ -599,10 +618,10 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
         let save = {
             let (editors, workspace) = (editors.clone(), workspace.clone());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                if let Some(workspace) = workspace.upgrade() {
-                    save_project_settings_editors(&workspace, &editors, cx);
-                }
-                true
+                let Some(workspace) = workspace.upgrade() else {
+                    return true;
+                };
+                save_project_settings_editors(&workspace, &editors, cx)
             }
         };
         crate::views::design::standard_dialog(dialog, cx)
@@ -635,6 +654,12 @@ pub fn open_project_auth(workspace: &Entity<WorkspaceState>, window: &mut Window
                         t!("editor.scripts").to_string(),
                         t!("project_auth.scripts_hint").to_string(),
                         editors.scripts.clone(),
+                        cx,
+                    ))
+                    .child(section(
+                        t!("host_mappings.project_title").to_string(),
+                        t!("host_mappings.project_hint").to_string(),
+                        editors.host_mappings.clone(),
                         cx,
                     )),
             ))

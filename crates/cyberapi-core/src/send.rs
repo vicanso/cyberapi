@@ -90,6 +90,10 @@ pub struct PreparedRequest {
     /// files of its own for anyone.
     #[serde(skip)]
     pub tls: crate::certificates::Tls,
+    /// Custom host mapping override IP (desktop and CLI only; never sent across
+    /// the wire to `cyberapi-bridge`).
+    #[serde(skip)]
+    pub host_override: Option<std::net::IpAddr>,
 }
 
 impl PreparedRequest {
@@ -123,6 +127,9 @@ pub enum PrepareError {
     /// R6: signing a JWT Bearer token failed (missing secret, bad JSON, bad PEM).
     #[snafu(display("{message}"))]
     Jwt { message: String },
+    /// A matching custom host mapping rule resolved to an invalid IP address.
+    #[snafu(display("invalid host mapping address for {host}: {address:?}"))]
+    HostMapping { host: String, address: String },
 }
 
 /// What [`prepare`] takes besides the request.
@@ -146,6 +153,9 @@ pub struct Context<'a> {
     /// The named environment it is sent in (#61), for what an error says:
     /// `variables` are already the ones it reads (`environments::effective`).
     pub environment: Option<&'a str>,
+    /// Global custom host mappings (`SendPrefs::host_mappings`); project rules
+    /// come from `inherited.host_mappings`.
+    pub host_mappings: &'a [crate::host_map::HostMapping],
 }
 
 fn preview_templates(text: &str, custom: &[(String, String)], depth: usize) -> String {
@@ -402,15 +412,49 @@ pub fn pending_shared_calls(
     inputs: &Inputs,
     files: &dyn FileReader,
 ) -> Vec<crate::script::SharedTemplateCall> {
-    let texts = collect_templated_texts(request, variables, inherited, &inputs.custom, true);
+    pending_shared_calls_with_host_mappings(request, variables, inherited, inputs, files, &[])
+}
+
+/// Like [`pending_shared_calls`], also inspecting any matching rule in
+/// `global_host_mappings` alongside `inherited.host_mappings`.
+pub fn pending_shared_calls_with_host_mappings(
+    request: &HttpRequest,
+    variables: &[Variable],
+    inherited: &Inherited,
+    inputs: &Inputs,
+    files: &dyn FileReader,
+    global_host_mappings: &[crate::host_map::HostMapping],
+) -> Vec<crate::script::SharedTemplateCall> {
+    let mut texts = collect_templated_texts(request, variables, inherited, &inputs.custom, true);
+    if let Some(addr) = matching_host_mapping_address(request, variables, inherited, global_host_mappings)
+        && addr.contains("{{")
+    {
+        texts.push(addr.into());
+    }
     template::pending_shared_calls(&texts, inputs, files)
 }
 
 /// What the request's template functions need gathered before [`prepare`].
 pub fn needs(request: &HttpRequest, variables: &[Variable], inherited: &Inherited) -> Needs {
+    needs_with_host_mappings(request, variables, inherited, &[])
+}
+
+/// Like [`needs`], also scanning any matching rule in `global_host_mappings`
+/// alongside `inherited.host_mappings`.
+pub fn needs_with_host_mappings(
+    request: &HttpRequest,
+    variables: &[Variable],
+    inherited: &Inherited,
+    global_host_mappings: &[crate::host_map::HostMapping],
+) -> Needs {
     let mut needs = Needs::default();
     for text in templated_texts(request, variables, inherited) {
         needs.add(template::needs(&text));
+    }
+    if let Some(addr) = matching_host_mapping_address(request, variables, inherited, global_host_mappings)
+        && addr.contains("{{")
+    {
+        needs.add(template::needs(addr));
     }
     // F9 / R1: an imported `file://` multipart field or binary body with no
     // path yet asks for one as `{{openFile()}}` does.
@@ -431,9 +475,61 @@ pub fn needs(request: &HttpRequest, variables: &[Variable], inherited: &Inherite
 /// dynamic template function (`uuid`, `random`, `randomString`, `now`,
 /// `timestamp`, `ts`).
 pub fn has_dynamic_templates(request: &HttpRequest, variables: &[Variable], inherited: &Inherited) -> bool {
+    has_dynamic_templates_with_host_mappings(request, variables, inherited, &[])
+}
+
+/// Like [`has_dynamic_templates`], also checking any matching rule in
+/// `global_host_mappings` alongside `inherited.host_mappings`.
+pub fn has_dynamic_templates_with_host_mappings(
+    request: &HttpRequest,
+    variables: &[Variable],
+    inherited: &Inherited,
+    global_host_mappings: &[crate::host_map::HostMapping],
+) -> bool {
     templated_texts(request, variables, inherited)
         .iter()
         .any(|text| template::has_dynamic(text))
+        || matching_host_mapping_address(request, variables, inherited, global_host_mappings)
+            .is_some_and(template::has_dynamic)
+}
+
+fn matching_host_mapping_address<'a>(
+    request: &HttpRequest,
+    variables: &[Variable],
+    inherited: &'a Inherited,
+    global_host_mappings: &'a [crate::host_map::HostMapping],
+) -> Option<&'a str> {
+    if inherited.host_mappings.is_empty() && global_host_mappings.is_empty() {
+        return None;
+    }
+    let preview = preview_uri(request, variables, inherited);
+    let candidate = match request.method {
+        HttpMethod::Grpc => grpc::address_url(&preview),
+        HttpMethod::WebSocket => crate::ws::address(&preview),
+        _ => with_scheme(&preview),
+    };
+    let url = url::Url::parse(&candidate).ok()?;
+    let url::Host::Domain(host) = url.host()? else {
+        return None;
+    };
+    let port = url.port_or_known_default()?;
+    crate::host_map::matching_rule(&inherited.host_mappings, global_host_mappings, host, port)
+        .map(|rule| rule.address.as_str())
+}
+
+fn resolve_url_host_override(url: &url::Url, cx: &Context<'_>) -> Result<Option<std::net::IpAddr>, PrepareError> {
+    if cx.inherited.host_mappings.is_empty() && cx.host_mappings.is_empty() {
+        return Ok(None);
+    }
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return Ok(None);
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return Ok(None);
+    };
+    crate::host_map::resolve_host_mapping(&cx.inherited.host_mappings, cx.host_mappings, host, port, |text| {
+        template::render(text, cx.template, cx.files)
+    })
 }
 
 fn toggle_single_line(
@@ -763,6 +859,7 @@ pub fn grpc_call(
     headers.set("Content-Type", "application/grpc");
     headers.set("TE", "trailers");
     let oauth = oauth_login(request, cx, &headers)?;
+    let host_override = resolve_url_host_override(&url, cx)?;
     Ok(PreparedRequest {
         method: HttpMethod::Post,
         url: url.to_string(),
@@ -779,6 +876,7 @@ pub fn grpc_call(
         aws_sigv4: None,
         jwt_bearer,
         tls: Default::default(),
+        host_override,
     })
 }
 
@@ -844,6 +942,7 @@ pub fn prepare(request: &HttpRequest, cx: &Context<'_>) -> Result<PreparedReques
             headers.set(&name, &value);
         }
     }
+    let host_override = resolve_url_host_override(&url, cx)?;
     Ok(PreparedRequest {
         method: request.method,
         url: url.to_string(),
@@ -861,6 +960,7 @@ pub fn prepare(request: &HttpRequest, cx: &Context<'_>) -> Result<PreparedReques
         jwt_bearer,
         // By host, as each hop goes (the service's).
         tls: Default::default(),
+        host_override,
     })
 }
 

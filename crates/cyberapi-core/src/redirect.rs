@@ -67,6 +67,7 @@ pub fn next(request: &PreparedRequest, status: u16, headers: &[(String, String)]
         next.digest = None;
         next.oauth = None;
         next.jwt_bearer = false;
+        next.host_override = None;
     }
     next.url = to.to_string();
     Some(next)
@@ -112,6 +113,7 @@ mod tests {
             aws_sigv4: None,
             jwt_bearer: false,
             tls: Default::default(),
+            host_override: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
         }
     }
 
@@ -187,9 +189,17 @@ mod tests {
             let next = next(&request, 307, &location(elsewhere)).expect("followed");
             assert_eq!(names(&next), vec!["X-Trace"], "{elsewhere}");
             assert_eq!(next.digest, None, "a Digest login too: {elsewhere}");
+            assert_eq!(
+                next.host_override, None,
+                "host override clears across origin: {elsewhere}"
+            );
         }
         let same = next(&request, 307, &location("https://api.test:443/v1/me")).expect("followed");
         assert!(same.digest.is_some());
+        assert_eq!(
+            same.host_override,
+            Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        );
         assert_eq!(
             names(&same),
             vec!["Host", "authorization", "X-Trace"],

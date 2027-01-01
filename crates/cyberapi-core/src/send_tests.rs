@@ -66,6 +66,7 @@ fn prepare_inheriting(
             boundary: "XYZ",
             inherited,
             environment: None,
+            host_mappings: &[],
         },
     )
 }
@@ -730,6 +731,7 @@ fn multipart_sends_files_by_name() {
             boundary: "XYZ",
             inherited: &Inherited::default(),
             environment: None,
+            host_mappings: &[],
         },
     )
     .expect("picked file");
@@ -771,6 +773,7 @@ fn multipart_sends_files_by_name() {
             boundary: "XYZ",
             inherited: &Inherited::default(),
             environment: None,
+            host_mappings: &[],
         },
     )
     .expect("page file");
@@ -799,6 +802,7 @@ fn multipart_sends_files_by_name() {
                 boundary: "B",
                 inherited: &Inherited::default(),
                 environment: None,
+                host_mappings: &[],
             }
         ),
         Err(PrepareError::Template {
@@ -952,6 +956,7 @@ fn path_params_fall_back_when_blank_and_evaluate_templates_from_folder_or_run_va
             boundary: "B",
             inherited: &inherited,
             environment: None,
+            host_mappings: &[],
         },
     )
     .expect("prepared");
@@ -977,6 +982,7 @@ fn path_params_fall_back_when_blank_and_evaluate_templates_from_folder_or_run_va
             boundary: "B",
             inherited: &inherited,
             environment: None,
+            host_mappings: &[],
         },
     )
     .expect("direct prepared");
@@ -1026,6 +1032,7 @@ fn binary_body_sends_file_bytes_with_guessed_or_overridden_content_type() {
                 boundary: "B",
                 inherited: &inherited,
                 environment: None,
+                host_mappings: &[],
             },
         )
     };
@@ -1137,6 +1144,7 @@ fn jwt_bearer_signs_header_and_query_with_templates_and_respects_overrides() {
                 boundary: "XYZ",
                 inherited: &inherited,
                 environment: None,
+                host_mappings: &[],
             },
         )
     };
@@ -1230,6 +1238,7 @@ fn issue_109_self_ref_path_params_and_url_templates_resolve_environment_variable
                 boundary: "B",
                 inherited: &Inherited::default(),
                 environment: None,
+                host_mappings: &[],
             },
         )
     };
@@ -1331,4 +1340,88 @@ fn preview_uri_expands_path_params_templates_and_keeps_masked_secrets() {
         preview_uri(&secret_path_req, &variables, &inherited),
         "https://auth.test/realms/••••/tokens"
     );
+}
+
+#[test]
+fn prepare_populates_host_override_with_project_precedence_and_skips_wire_serialization() {
+    use crate::host_map::HostMapping;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let mapping = |host: &str, port: Option<u16>, address: &str| HostMapping {
+        enabled: true,
+        host: host.into(),
+        port,
+        address: address.into(),
+        description: String::new(),
+    };
+    let inherited = Inherited {
+        host_mappings: vec![mapping("*.example.com", None, "{{GRAY_IP}}")],
+        ..Default::default()
+    };
+    let global = vec![
+        mapping("api.example.com", Some(443), "10.0.0.99"),
+        mapping("global.test", Some(8080), "::1"),
+    ];
+    let inputs = Inputs {
+        custom: vec![("GRAY_IP".into(), "127.0.0.2".into())],
+        ..Default::default()
+    };
+    let proxy = ProxyPrefs::default();
+
+    let project_req = HttpRequest {
+        uri: "https://api.example.com/v1/users".into(),
+        ..Default::default()
+    };
+    let prepared = prepare(
+        &project_req,
+        &Context {
+            variables: &[],
+            template: &inputs,
+            files: &OneFile,
+            user_agent: "CyberAPI/test",
+            timeouts: Timeouts::default(),
+            accept_invalid_certs: false,
+            http_version: HttpVersion::Auto,
+            proxy: &proxy,
+            boundary: "B",
+            inherited: &inherited,
+            environment: None,
+            host_mappings: &global,
+        },
+    )
+    .expect("prepared project override");
+    assert_eq!(prepared.host_override, Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))));
+
+    // `host_override` MUST NEVER cross the wire to cyberapi-bridge!
+    let wire_json = serde_json::to_string(&prepared).expect("json");
+    assert!(!wire_json.contains("hostOverride"), "{wire_json}");
+    assert!(!wire_json.contains("127.0.0.2"), "{wire_json}");
+
+    let sent = sent_request(&prepared, &project_req, &inherited, &[], false, "HTTP/1.1");
+    assert_eq!(sent.host_override.as_deref(), Some("127.0.0.2"));
+
+    // Falls back to global rule when project has no match.
+    let global_req = HttpRequest {
+        uri: "http://global.test:8080/ping".into(),
+        ..Default::default()
+    };
+    let global_prepared = prepare(
+        &global_req,
+        &Context {
+            variables: &[],
+            template: &inputs,
+            files: &OneFile,
+            user_agent: "CyberAPI/test",
+            timeouts: Timeouts::default(),
+            accept_invalid_certs: false,
+            http_version: HttpVersion::Auto,
+            proxy: &proxy,
+            boundary: "B",
+            inherited: &inherited,
+            environment: None,
+            host_mappings: &global,
+        },
+    )
+    .expect("prepared global override");
+    assert_eq!(global_prepared.host_override, Some("::1".parse().expect("v6")));
 }

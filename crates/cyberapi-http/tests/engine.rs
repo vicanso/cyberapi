@@ -1280,3 +1280,79 @@ async fn large_responses_spill_to_disk_when_enabled_and_truncate_without_spill_d
     assert_eq!(remaining_spills, 0);
     let _ = std::fs::remove_dir_all(&spill_root);
 }
+
+#[tokio::test]
+async fn host_override_bypasses_dns_only_when_engine_enabled() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let service = service_fn(|request: hyper::Request<hyper::body::Incoming>| async move {
+                    let mut lines = vec![format!("{} {}", request.method(), request.uri())];
+                    for (name, value) in request.headers() {
+                        lines.push(format!("{name}: {}", value.to_str().unwrap_or("?")));
+                    }
+                    Ok::<_, hyper::Error>(hyper::Response::new(Full::new(Bytes::from(lines.join("\n")))))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+
+    let url = format!("http://example.invalid:{}/echo", address.port());
+    let mut request = PreparedRequest {
+        method: HttpMethod::Get,
+        url,
+        timeouts: Timeouts {
+            connect: 1,
+            read: 1,
+            write: 1,
+        }
+        .effective(),
+        http_version: HttpVersion::Http1,
+        host_override: Some(address.ip()),
+        ..Default::default()
+    };
+
+    // Bridge-like engine (`host_mappings = false`) ignores `host_override` and never hits 127.0.0.1.
+    let bridge = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere);
+    assert!(!bridge.supports_host_mappings());
+    let bridge_err = bridge.send(request.clone()).await;
+    assert!(
+        bridge_err.is_err(),
+        "expected bridge engine to avoid host_override, got {bridge_err:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Desktop/CLI engine (`with_host_mappings()`) connects straight to `host_override` and keeps `Host`.
+    let desktop = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere).with_host_mappings();
+    assert!(desktop.supports_host_mappings());
+    let answer = desktop.send(request.clone()).await.expect("mapped send");
+    assert_eq!(answer.status, 200);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(answer.stats.remote_addr, address.to_string());
+    assert!(answer.stats.dns.is_zero());
+    let echoed = String::from_utf8_lossy(&answer.body);
+    assert!(echoed.contains(&format!("host: example.invalid:{}", address.port())));
+
+    // `TargetPolicy::PublicOnly` still guards `host_override` IP if ever reached.
+    let guarded = NativeEngine::new(
+        tokio::runtime::Handle::current(),
+        TargetPolicy::PublicOnly { allowed: vec![] },
+    )
+    .with_host_mappings();
+    request.host_override = Some(address.ip());
+    assert!(matches!(guarded.send(request).await, Err(SendError::Forbidden { .. })));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

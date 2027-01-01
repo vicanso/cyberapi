@@ -137,6 +137,7 @@ pub fn sent_request(
         headers,
         body,
         body_size: prepared.body.len() as u64,
+        host_override: prepared.host_override.map(|ip| ip.to_string()),
     }
 }
 

@@ -219,6 +219,9 @@ pub struct SentRequest {
     pub body: Option<String>,
     /// The whole body's length, in bytes.
     pub body_size: u64,
+    /// Desktop/CLI only: target IP resolved from a matching host mapping rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_override: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1091,6 +1094,7 @@ mod tests {
             ],
             body: Some(r#"{"name":"tree"}"#.into()),
             body_size: 15,
+            host_override: None,
         });
         assert_eq!(
             exchange.exchange(false),

@@ -85,7 +85,13 @@ impl LoadState {
             return Vec::new();
         };
         let workspace = workspace.read(cx);
-        send::needs(&request, &workspace.global_headers(), &workspace.inherited(&self.api)).prompts
+        send::needs_with_host_mappings(
+            &request,
+            &workspace.global_headers(),
+            &workspace.inherited(&self.api),
+            crate::states::active_host_mappings(cx),
+        )
+        .prompts
     }
 
     /// D6: whether starting is asked about first.

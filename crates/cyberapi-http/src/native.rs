@@ -71,6 +71,7 @@ pub struct NativeEngine {
     spill_max: u64,
     proxies: bool,
     certificates: bool,
+    host_mappings: bool,
     pool: Arc<crate::pool::ConnectionPool>,
 }
 
@@ -84,6 +85,7 @@ impl NativeEngine {
             spill_max: DESKTOP_SPILL_MAX,
             proxies: false,
             certificates: false,
+            host_mappings: false,
             pool: Arc::new(crate::pool::ConnectionPool::default()),
         }
     }
@@ -99,6 +101,14 @@ impl NativeEngine {
     /// engine, not the bridge's.
     pub fn with_certificates(mut self) -> Self {
         self.certificates = true;
+        self
+    }
+
+    /// Connects directly to `PreparedRequest::host_override` for matching
+    /// domains instead of DNS lookup: desktop GUI and `cyberapi-cli` only,
+    /// never enabled on `cyberapi-bridge`.
+    pub fn with_host_mappings(mut self) -> Self {
+        self.host_mappings = true;
         self
     }
 
@@ -136,6 +146,10 @@ impl HttpEngine for NativeEngine {
         self.spawned(request, Some(watch))
     }
 
+    fn supports_host_mappings(&self) -> bool {
+        self.host_mappings
+    }
+
     /// E1: dropped before it is open, the opening stops; once open, the
     /// socket carries on until its `outgoing` goes.
     fn open_socket(&self, request: PreparedRequest) -> OpenFuture {
@@ -145,6 +159,7 @@ impl HttpEngine for NativeEngine {
             Desktop {
                 proxies: self.proxies,
                 certificates: self.certificates,
+                host_mappings: self.host_mappings,
             },
         ));
         let guard = AbortOnDrop(task.abort_handle());
@@ -167,6 +182,7 @@ impl HttpEngine for NativeEngine {
             Desktop {
                 proxies: self.proxies,
                 certificates: self.certificates,
+                host_mappings: self.host_mappings,
             },
         ));
         let guard = AbortOnDrop(task.abort_handle());
@@ -189,6 +205,7 @@ impl NativeEngine {
             Desktop {
                 proxies: self.proxies,
                 certificates: self.certificates,
+                host_mappings: self.host_mappings,
             },
             Reading {
                 limit: self.body_limit,
@@ -218,6 +235,7 @@ impl NativeEngine {
             Desktop {
                 proxies: self.proxies,
                 certificates: self.certificates,
+                host_mappings: self.host_mappings,
             },
             Reading {
                 limit: self.body_limit,
@@ -366,6 +384,7 @@ pub(crate) struct Reading {
 pub(crate) struct Desktop {
     pub proxies: bool,
     pub certificates: bool,
+    pub host_mappings: bool,
 }
 
 pub(crate) async fn exchange(
@@ -469,18 +488,21 @@ pub(crate) async fn dial(
         let addresses: Vec<SocketAddr> = match &dial {
             Host::Ipv4(ip) => vec![SocketAddr::new((*ip).into(), dial_port)],
             Host::Ipv6(ip) => vec![SocketAddr::new((*ip).into(), dial_port)],
-            Host::Domain(name) => {
-                let resolving = Instant::now();
-                let found = tokio::net::lookup_host((name.as_str(), dial_port))
-                    .await
-                    .map_err(|error| SendError::Dns {
-                        host: name.to_string(),
-                        message: error.to_string(),
-                    })?
-                    .collect();
-                stats.dns = resolving.elapsed();
-                found
-            }
+            Host::Domain(name) => match (desktop.host_mappings && via.is_none(), request.host_override) {
+                (true, Some(ip)) => vec![SocketAddr::new(ip, dial_port)],
+                _ => {
+                    let resolving = Instant::now();
+                    let found = tokio::net::lookup_host((name.as_str(), dial_port))
+                        .await
+                        .map_err(|error| SendError::Dns {
+                            host: name.to_string(),
+                            message: error.to_string(),
+                        })?
+                        .collect();
+                    stats.dns = resolving.elapsed();
+                    found
+                }
+            },
         };
         let refused = addresses.first().map(SocketAddr::ip);
         let permitted: Vec<SocketAddr> = addresses.into_iter().filter(|a| policy.permits(a.ip())).collect();

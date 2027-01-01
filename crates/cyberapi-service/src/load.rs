@@ -161,7 +161,8 @@ async fn prepare_script_load_base(
         &[],
         &[],
     );
-    let needs = send::needs(request, &merged, &sender.inherited);
+    let (effective_inherited, global_host_mappings) = sender.effective_host_mappings();
+    let needs = send::needs_with_host_mappings(request, &merged, &effective_inherited, global_host_mappings);
     let missing = answers.unanswered(&needs.prompts);
     if !missing.is_empty() {
         return Err(SendFailure::Unanswered {
@@ -296,6 +297,7 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
     .map_err(|failure| secrets::mask(&failure.to_string(), &base.effective_secrets))?;
     let mut prepared = {
         let b = boundary();
+        let (effective_inherited, global_host_mappings) = effective_sender.effective_host_mappings();
         let cx = send::Context {
             variables: &variables,
             template: &inputs,
@@ -306,8 +308,9 @@ async fn prepare_virtual_turn(sender: &Sender, base: &ScriptLoadBase, turn: u32)
             http_version: effective_sender.sending.http_version,
             proxy: &effective_sender.sending.proxy,
             boundary: &b,
-            inherited: &effective_sender.inherited,
+            inherited: &effective_inherited,
             environment: effective_sender.environment.as_ref().map(|e| e.name.as_str()),
+            host_mappings: global_host_mappings,
         };
         send::prepare(&effective_req, &cx).map_err(|source| {
             SendFailure::Prepare {

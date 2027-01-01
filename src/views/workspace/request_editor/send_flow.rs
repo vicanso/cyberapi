@@ -109,7 +109,12 @@ impl RequestEditor {
         let workspace = self.workspace.read(cx);
         let inherited = workspace.inherited(api.api());
         let effective_env = api.effective_environment(workspace).map(|env| &env.id);
-        let needs = send::needs(api.request(), &workspace.global_headers_for(effective_env), &inherited);
+        let needs = send::needs_with_host_mappings(
+            api.request(),
+            &workspace.global_headers_for(effective_env),
+            &inherited,
+            crate::states::active_host_mappings(cx),
+        );
         let picks_file = needs.picks_file && this_build::reads_files();
         if needs.prompts.is_empty() {
             self.pick_and_send(picks_file, HashMap::new(), cx);
@@ -445,10 +450,11 @@ impl RequestEditor {
         };
         let inherited = workspace.inherited(&producer_id);
         let effective_env = self.api.read(cx).effective_environment(workspace).map(|env| &env.id);
-        let needs = send::needs(
+        let needs = send::needs_with_host_mappings(
             &producer_request,
             &workspace.global_headers_for(effective_env),
             &inherited,
+            crate::states::active_host_mappings(cx),
         );
         let picks_file = needs.picks_file && this_build::reads_files();
         if needs.prompts.is_empty() {

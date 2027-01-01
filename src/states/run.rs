@@ -149,7 +149,12 @@ impl RunState {
             let Some(api) = workspace.tree_data().apis.iter().find(|api| api.id == planned.api) else {
                 continue;
             };
-            let needs = send::needs(&api.request, &headers, &workspace.inherited(&api.id));
+            let needs = send::needs_with_host_mappings(
+                &api.request,
+                &headers,
+                &workspace.inherited(&api.id),
+                crate::states::active_host_mappings(cx),
+            );
             for prompt in needs.prompts {
                 if !prompts.iter().any(|known| known.label == prompt.label) {
                     prompts.push(prompt);

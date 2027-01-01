@@ -265,6 +265,9 @@ pub struct SendPrefs {
     pub proxy: crate::proxy::ProxyPrefs,
     /// C5: on the desktop, as the proxy.
     pub certificates: crate::certificates::CertificatePrefs,
+    /// Custom host-to-IP mappings (desktop and CLI only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_mappings: Vec<crate::host_map::HostMapping>,
     /// D4: how many responses each API keeps; `0` is the default
     /// ([`crate::response::HISTORY_LIMIT`]). Read by [`Self::history_size`].
     pub history_size: u32,
@@ -337,6 +340,7 @@ impl RequestSettings {
             http_version: self.http_version.unwrap_or(sending.http_version),
             proxy: sending.proxy.clone(),
             certificates: sending.certificates.clone(),
+            host_mappings: sending.host_mappings.clone(),
             history_size: sending.history_size,
             display_mib: sending.display_mib,
         }
@@ -837,14 +841,32 @@ mod tests {
             follow_redirects: false,
             accept_invalid_certs: true,
             http_version: HttpVersion::Auto,
+            host_mappings: vec![crate::host_map::HostMapping {
+                enabled: true,
+                host: "api.example.com".into(),
+                port: Some(443),
+                address: "127.0.0.1".into(),
+                description: "staging".into(),
+            }],
             ..Default::default()
         };
         let over = own.sending_over(&sending);
         assert!(over.follow_redirects);
         assert!(over.accept_invalid_certs, "not set here: the settings'");
         assert_eq!(over.http_version, HttpVersion::Http1);
+        assert_eq!(over.host_mappings, sending.host_mappings);
         assert_eq!(RequestSettings::default().sending_over(&sending), sending);
         assert_eq!(RequestSettings::default().timeouts_over(settings), settings);
+
+        let serialized = serde_json::to_string(&sending).expect("serialize");
+        assert!(serialized.contains("hostMappings"), "{serialized}");
+        let round_tripped: SendPrefs = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(round_tripped.host_mappings, sending.host_mappings);
+        assert!(
+            !serde_json::to_string(&SendPrefs::default())
+                .expect("empty")
+                .contains("hostMappings")
+        );
     }
 
     /// The panel shows 1 MiB of a text body unless the settings say 2, and

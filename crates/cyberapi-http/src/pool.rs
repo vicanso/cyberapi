@@ -41,6 +41,7 @@ struct PoolKey {
     accept_invalid_certs: bool,
     proxy: ProxyKey,
     tls: Option<(Option<ClientCertificate>, Vec<String>)>,
+    host_override: Option<std::net::IpAddr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +228,7 @@ fn pool_key(request: &PreparedRequest, url: &Url, desktop: &Desktop) -> Result<P
         }
     };
     let tls = (https && desktop.certificates).then(|| (request.tls.client.clone(), request.tls.authorities.clone()));
+    let host_override = desktop.host_mappings.then_some(request.host_override).flatten();
     Ok(PoolKey {
         scheme,
         host,
@@ -235,6 +237,7 @@ fn pool_key(request: &PreparedRequest, url: &Url, desktop: &Desktop) -> Result<P
         accept_invalid_certs: request.accept_invalid_certs,
         proxy,
         tls,
+        host_override,
     })
 }
 
@@ -586,5 +589,72 @@ mod tests {
         );
         let err = denied.send_pooled(req(addr, HttpVersion::Http1)).await;
         assert!(matches!(err, Err(SendError::Forbidden { .. })));
+    }
+
+    #[test]
+    fn pool_key_isolates_host_override_when_desktop_enabled() {
+        let mut r_none = req(SocketAddr::from(([127, 0, 0, 1], 8080)), HttpVersion::Http1);
+        r_none.url = "http://api.example.invalid:8080/ping".into();
+        let mut r_a = r_none.clone();
+        r_a.host_override = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let mut r_b = r_none.clone();
+        r_b.host_override = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2)));
+
+        let url = Url::parse(&r_none.url).expect("url");
+        let desktop = Desktop {
+            proxies: false,
+            certificates: false,
+            host_mappings: true,
+        };
+        let k_none = pool_key(&r_none, &url, &desktop).expect("k_none");
+        let k_a = pool_key(&r_a, &url, &desktop).expect("k_a");
+        let k_b = pool_key(&r_b, &url, &desktop).expect("k_b");
+        assert_ne!(k_none, k_a);
+        assert_ne!(k_a, k_b);
+        assert_ne!(k_none, k_b);
+
+        let bridge = Desktop {
+            proxies: false,
+            certificates: false,
+            host_mappings: false,
+        };
+        assert_eq!(
+            pool_key(&r_none, &url, &bridge).expect("bridge none"),
+            pool_key(&r_a, &url, &bridge).expect("bridge mapped")
+        );
+    }
+
+    #[tokio::test]
+    async fn send_pooled_isolates_connections_by_host_override() {
+        let (addr, accepts) = serve(false, false, false).await;
+        let engine = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere).with_host_mappings();
+
+        let mut mapped = PreparedRequest {
+            method: HttpMethod::Get,
+            url: format!("http://example.invalid:{}/ping", addr.port()),
+            timeouts: Timeouts::default().effective(),
+            http_version: HttpVersion::Http1,
+            host_override: Some(addr.ip()),
+            ..Default::default()
+        };
+        let first = engine.send_pooled(mapped.clone()).await.expect("mapped 1").body;
+        let second = engine.send_pooled(mapped.clone()).await.expect("mapped 2").body;
+        assert_eq!(first, second);
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+        // Removing `host_override` must NOT reuse the `127.0.0.1`-mapped pooled socket.
+        mapped.host_override = None;
+        mapped.timeouts = Timeouts {
+            connect: 1,
+            read: 1,
+            write: 1,
+        }
+        .effective();
+        let unmapped = engine.send_pooled(mapped).await;
+        assert!(
+            unmapped.is_err(),
+            "expected unmapped pooled request to miss the 127.0.0.1 pool bucket, got {unmapped:?}"
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
     }
 }

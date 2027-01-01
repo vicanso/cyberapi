@@ -498,6 +498,17 @@ pub fn sizes_window() -> bool {
     false
 }
 
+/// Whether custom host mappings (`curl --resolve`) work here: desktop only,
+/// never enabled on browser/bridge sends.
+#[cfg(not(target_family = "wasm"))]
+pub fn supports_host_mappings() -> bool {
+    true
+}
+#[cfg(target_family = "wasm")]
+pub fn supports_host_mappings() -> bool {
+    false
+}
+
 /// Where the data is kept, for the settings' Data section (F1.7).
 #[cfg(not(target_family = "wasm"))]
 pub fn data_location() -> String {

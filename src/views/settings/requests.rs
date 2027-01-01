@@ -1,7 +1,7 @@
 //! Requests and Window section state initialization, commit helpers, and row
 //! rendering for [`SettingsView`].
 
-use super::{COMMIT_DELAY, Choices, SettingsView, certificates, setting_row};
+use super::{COMMIT_DELAY, Choices, SettingsView, certificates, host_mappings, setting_row};
 use crate::states::AppStore;
 use crate::this_build;
 use cyberapi_core::prefs::{AppPrefs, HttpVersion, SendPrefs, Timeouts, WindowPrefs};
@@ -60,6 +60,7 @@ pub(super) struct RequestsInit {
     pub proxy_mode: Choices,
     pub proxy_url: Entity<InputState>,
     pub proxy_bypass: Entity<InputState>,
+    pub host_mappings: Entity<host_mappings::HostMappingsEditor>,
     pub connect: Entity<InputState>,
     pub write: Entity<InputState>,
     pub read: Entity<InputState>,
@@ -120,6 +121,30 @@ fn number_field(
         }),
     );
     input
+}
+
+fn init_host_mappings(
+    prefs: &AppPrefs,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+    subscriptions: &mut Vec<Subscription>,
+) -> Entity<host_mappings::HostMappingsEditor> {
+    let host_mappings = cx.new(|cx| {
+        host_mappings::HostMappingsEditor::new("settings-hm", &prefs.sending.host_mappings, true, false, window, cx)
+    });
+    subscriptions.push(
+        cx.subscribe(&host_mappings, |_, editor, _: &host_mappings::HostMappingsEvent, cx| {
+            if let Ok(mappings) = editor.read(cx).validate_and_collect(cx) {
+                let app = AppStore::global(cx).state().clone();
+                let mut sending = app.read(cx).prefs().sending.clone();
+                if sending.host_mappings != mappings {
+                    sending.host_mappings = mappings;
+                    app.update(cx, |app, cx| app.set_sending(sending, cx));
+                }
+            }
+        }),
+    );
+    host_mappings
 }
 
 pub(super) fn init(
@@ -221,11 +246,13 @@ pub(super) fn init(
         cx,
         subscriptions,
     );
+    let host_mappings = init_host_mappings(prefs, window, cx, subscriptions);
     RequestsInit {
         http_version,
         proxy_mode,
         proxy_url,
         proxy_bypass,
+        host_mappings,
         connect,
         write,
         read,
@@ -408,6 +435,7 @@ pub(super) fn render_requests(
         true => certificates::rows(&prefs.sending.certificates, cx),
         false => Vec::new(),
     })
+    .chain(host_mappings::settings_rows(view, cx))
     .collect()
 }
 

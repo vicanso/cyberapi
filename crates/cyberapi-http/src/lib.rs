@@ -281,6 +281,12 @@ pub trait HttpEngine: Send + Sync {
         self.send(request)
     }
 
+    /// Whether this engine honors `PreparedRequest::host_override` without DNS
+    /// (enabled only on desktop GUI and `cyberapi-cli`, never on bridge/web).
+    fn supports_host_mappings(&self) -> bool {
+        false
+    }
+
     /// E1: a WebSocket opened with `request`. Only the desktop's engine
     /// opens one; a page's bridge does not relay them (yet).
     fn open_socket(&self, request: PreparedRequest) -> OpenFuture {

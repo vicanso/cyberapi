@@ -33,6 +33,17 @@ mod workspace_runtime;
 pub use ai::{AiRoute, AiState, AiStreamProgress, run_ai_chat, test_local_ai_connection};
 pub use api::{ApiEvent, ApiState, GrpcDefinitions, remember_typed, typed_prompts};
 pub use app::{AppEvent, AppState, AppStore, Route};
+
+/// Global custom host mappings active in this build (`SendPrefs::host_mappings`).
+pub fn active_host_mappings(cx: &gpui_kit::App) -> &[cyberapi_core::host_map::HostMapping] {
+    if crate::this_build::supports_host_mappings()
+        && let Some(store) = cx.try_global::<AppStore>()
+    {
+        &store.state().read(cx).prefs().sending.host_mappings
+    } else {
+        &[]
+    }
+}
 pub use comments::{UnreadMentionsState, open_mention};
 pub use cookies::{CookieKey, CookiesEvent, CookiesState, cookie_key};
 pub use copy::{ServerCopy, keep_due_drafts};

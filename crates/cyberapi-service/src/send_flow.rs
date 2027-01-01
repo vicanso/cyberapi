@@ -159,6 +159,7 @@ pub(crate) async fn execute_http_exchange(
     watch: Option<&Watch>,
     can_redirect: bool,
     pooled: bool,
+    host_inputs: Option<(&Inputs, &SecretValues)>,
 ) -> Result<ExchangeRun, SendFailure> {
     let from_jar = prepared.header("cookie").is_none();
     let own_cookie = prepared.header("cookie").map(str::to_string);
@@ -228,6 +229,15 @@ pub(crate) async fn execute_http_exchange(
             answered_digest = false;
         }
         next.tls = certificates::tls_for(&sender.sending.certificates, &next.url);
+        if sender.engine.supports_host_mappings()
+            && let Ok(parsed) = url::Url::parse(&next.url)
+            && let Some((inputs, secrets)) = host_inputs
+        {
+            next.host_override =
+                resolve_redirect_host_override(sender, &parsed, inputs).map_err(|source| SendFailure::Prepare {
+                    source: secrets::mask_prepare_error(source, secrets),
+                })?;
+        }
         if from_jar {
             next.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
         }
@@ -244,6 +254,29 @@ pub(crate) async fn execute_http_exchange(
         digest_notice,
         started,
     })
+}
+
+fn resolve_redirect_host_override(
+    sender: &Sender,
+    url: &url::Url,
+    inputs: &Inputs,
+) -> Result<Option<std::net::IpAddr>, send::PrepareError> {
+    if sender.inherited.host_mappings.is_empty() && sender.sending.host_mappings.is_empty() {
+        return Ok(None);
+    }
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return Ok(None);
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return Ok(None);
+    };
+    cyberapi_core::host_map::resolve_host_mapping(
+        &sender.inherited.host_mappings,
+        &sender.sending.host_mappings,
+        host,
+        port,
+        |text| cyberapi_core::template::render(text, inputs, sender.files.as_ref()),
+    )
 }
 
 pub(crate) struct BuildResponseArgs<'a> {
@@ -482,7 +515,8 @@ pub(crate) async fn gather_inputs(
     unanswered: Unanswered,
     prereq: Option<PrereqCtx<'_>>,
 ) -> Result<(Inputs, SecretValues, u64, Option<RuntimeValues>), SendFailure> {
-    let needs = send::needs(request, variables, &sender.inherited);
+    let (effective_inherited, global_host_mappings) = sender.effective_host_mappings();
+    let needs = send::needs_with_host_mappings(request, variables, &effective_inherited, global_host_mappings);
     let missing = answers.unanswered(&needs.prompts);
     if unanswered == Unanswered::Stops && !missing.is_empty() {
         return Err(SendFailure::Unanswered {

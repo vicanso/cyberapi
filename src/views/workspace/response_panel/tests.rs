@@ -374,3 +374,93 @@ async fn response_panel_renders_compact_summary_at_240px_and_18px_font(cx: &mut 
     })
     .expect("render 240px column at 18px rem");
 }
+
+#[gpui_kit::test]
+async fn info_tab_shows_sent_host_override(cx: &mut TestAppContext) {
+    use super::ResponseTab;
+    use cyberapi_core::response::SentRequest;
+
+    let store = MemoryStore::new();
+    let storage = store.storage();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        AppStore::init(
+            storage.clone(),
+            Arc::new(NoEngine),
+            AppPrefs::default(),
+            Extras::default(),
+            cx,
+        );
+    });
+    let collection = pollster::block_on(storage.collections().create(NewCollection {
+        name: "p".into(),
+        ..Default::default()
+    }))
+    .expect("create collection");
+    let inserted =
+        pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "users".into())).expect("create api");
+    let api_id = inserted.item.id;
+    let resp = pollster::block_on(storage.history().add(
+        HttpResponse {
+            collection: collection.id.clone(),
+            api: api_id.clone(),
+            status: Some(200),
+            sent: Some(SentRequest {
+                method: "GET".into(),
+                url: "https://api.example.com/v1".into(),
+                host_override: Some("127.0.0.1".into()),
+                headers: Vec::new(),
+                body: None,
+                body_size: 0,
+            }),
+            ..Default::default()
+        },
+        10,
+    ))
+    .expect("add response");
+
+    let sender = Sender {
+        storage,
+        engine: Arc::new(NoEngine),
+        files: Arc::new(NoFiles("no files in tests")),
+        env: Arc::new(cyberapi_core::template::NoEnv("no environment in tests")),
+        op: Arc::new(cyberapi_core::template::NoOp("no 1Password in tests")),
+        user_agent: "CyberAPI/test".into(),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs::default(),
+        inherited: Default::default(),
+        environment: None,
+        tokens: Default::default(),
+        secrets: Default::default(),
+        runtime: Vec::new(),
+        cookie_scope: Default::default(),
+        scripts: Default::default(),
+    };
+    let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.select(&api_id, cx));
+    cx.run_until_parked();
+    let api = workspace.read_with(cx, |ws, _| ws.api().expect("api").clone());
+    api.update(cx, |api, cx| api.choose_response(&resp.id, cx));
+    cx.run_until_parked();
+
+    let mut built: Option<Entity<ResponsePanel>> = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(720.), px(600.)), |window, cx| {
+            let panel = cx.new(|cx| {
+                let mut panel = ResponsePanel::new(workspace.clone(), api.clone(), window, cx);
+                panel.tab = ResponseTab::Info;
+                panel
+            });
+            built = Some(panel.clone());
+            Root::new(panel, window, cx)
+        })
+        .into();
+    let _panel = built.expect("panel");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("response-sent-host-override", 0usize)).is_some());
+    })
+    .expect("rendered sent host_override row");
+}

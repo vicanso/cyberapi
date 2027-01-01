@@ -818,4 +818,20 @@ mod tests {
         assert!(diff.settings);
         assert_eq!(diff.summary().modified, 1);
     }
+
+    #[test]
+    fn project_settings_host_mappings_change_is_detected() {
+        let base = old();
+        let mut next = base.clone();
+        next.settings.host_mappings.push(crate::host_map::HostMapping {
+            enabled: true,
+            host: "api.example.com".into(),
+            port: Some(443),
+            address: "127.0.0.1".into(),
+            description: String::new(),
+        });
+        let diff = changes(&base, &next);
+        assert!(diff.settings);
+        assert_eq!(diff.summary().modified, 1);
+    }
 }
