@@ -2087,14 +2087,18 @@ dependencies = [
 name = "cyberapi-cli"
 version = "0.10.0"
 dependencies = [
+ "axum",
  "clap",
  "cyberapi-core",
  "cyberapi-http",
  "cyberapi-service",
  "cyberapi-store",
+ "cyberapi-store-bridge",
  "pretty_assertions",
+ "serde_json",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

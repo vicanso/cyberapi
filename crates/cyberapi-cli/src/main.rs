@@ -9,6 +9,7 @@
 //! printed as it ends; `--junit` writes the run as JUnit XML. The exit code
 //! is 0 when every send held, 1 when one did not, 2 when nothing could run.
 
+mod remote;
 mod report;
 
 use clap::{Parser, Subcommand};
@@ -18,6 +19,7 @@ use cyberapi_core::inherit;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::run::{self as rules, Values};
 use cyberapi_core::run_plan::{RunPlan, find_plan};
+use cyberapi_core::secrets::{self, SecretValues};
 use cyberapi_core::sync::ProjectConfig;
 use cyberapi_core::template::{Answers, BaseDir, Env, EnvReader, FileReader, Op, OpReader, is_valid_op_ref};
 use cyberapi_core::tree::{ItemKind, Tree};
@@ -25,7 +27,6 @@ use cyberapi_core::{ItemId, version};
 use cyberapi_http::{NativeEngine, TargetPolicy};
 use cyberapi_service::dir_zip::{MAX_ZIP_ENTRIES, MAX_ZIP_TOTAL_BYTES, unpack_dir_zip};
 use cyberapi_service::{PlannedStep, RunPlanExecution, RunStep, Sender, StepResult};
-use cyberapi_store::{MemoryStore, NewCollection};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,8 +57,20 @@ enum Command {
 struct RunArgs {
     /// The project: a CyberAPI YAML directory (or zip), CyberAPI's JSON
     /// export, a Postman collection, an Insomnia export, an OpenAPI document,
-    /// a Bruno or Hoppscotch file…
-    file: PathBuf,
+    /// a Bruno or Hoppscotch file… (omit when using --server, --token, and --project)
+    file: Option<PathBuf>,
+    /// CyberAPI bridge URL (`http://…` or `https://…`) to run a server project directly.
+    #[arg(long, env = "CYBERAPI_SERVER", value_name = "URL")]
+    server: Option<String>,
+    /// Account MCP token (`cat_…`) used to authenticate with `--server`.
+    #[arg(long, env = "CYBERAPI_TOKEN", hide_env_values = true, value_name = "TOKEN")]
+    token: Option<String>,
+    /// Server project ULID id or case-insensitive name on `--server`.
+    #[arg(long, value_name = "ID_OR_NAME")]
+    project: Option<String>,
+    /// Secret variable value (`NAME=VALUE`, repeatable). Also resolved from `CYBERAPI_SECRET_<NAME>`.
+    #[arg(long = "secret", value_name = "NAME=VALUE", value_parser = pair)]
+    secrets: Vec<(String, String)>,
     /// Runs only the folder of this path (`users/admin`) or id.
     #[arg(long, conflicts_with = "plan")]
     folder: Option<String>,
@@ -506,33 +519,41 @@ fn load_cli_rows(data_file: Option<&Path>, cli_vars: &[(String, String)]) -> Res
         .collect())
 }
 
+struct ReportTargets<'a> {
+    junit: Option<&'a Path>,
+    html: Option<&'a Path>,
+    secrets: &'a SecretValues,
+}
+
 fn write_cli_reports(
     suite: &str,
     results: &[StepResult],
     built: &BuiltSteps,
     passes: usize,
-    junit: Option<&Path>,
-    html: Option<&Path>,
+    targets: ReportTargets<'_>,
 ) -> Result<(), String> {
-    if junit.is_none() && html.is_none() {
+    if targets.junit.is_none() && targets.html.is_none() {
         return Ok(());
     }
+    let masked_suite = secrets::mask(suite, targets.secrets);
     let cases: Vec<rules::Case> = results
         .iter()
         .map(|result| {
-            report::case(
+            report::masked_case(
                 result,
                 &built.places[result.step],
                 passes > 1,
                 &built.assertions[result.step],
+                targets.secrets,
             )
         })
         .collect();
-    if let Some(file) = junit {
-        std::fs::write(file, rules::junit(suite, &cases)).map_err(|error| format!("{}: {error}", file.display()))?;
+    if let Some(file) = targets.junit {
+        std::fs::write(file, rules::junit(&masked_suite, &cases))
+            .map_err(|error| format!("{}: {error}", file.display()))?;
     }
-    if let Some(file) = html {
-        std::fs::write(file, rules::html_report(suite, &cases))
+    if let Some(file) = targets.html {
+        std::fs::write(file, rules::html_report(&masked_suite, &cases))
             .map_err(|error| format!("{}: {error}", file.display()))?;
     }
     Ok(())
@@ -557,44 +578,71 @@ fn resolve_cli_environment(
         })
 }
 
-fn build_cli_sender(
+struct CliSenderArgs {
     storage: cyberapi_store::Storage,
-    handle: tokio::runtime::Handle,
+    engine: Arc<NativeEngine>,
     base: PathBuf,
     environment: Option<cyberapi_core::model::Environment>,
+    secrets: SecretValues,
     follow_redirects: bool,
     insecure: bool,
-) -> Sender {
+}
+
+fn build_cli_sender(args: CliSenderArgs) -> Sender {
     Sender {
-        storage,
-        engine: Arc::new(
-            NativeEngine::new(handle, TargetPolicy::Anywhere)
-                .with_proxies()
-                .with_host_mappings(),
-        ),
-        files: Arc::new(Files { base }),
+        storage: args.storage,
+        engine: args.engine,
+        files: Arc::new(Files { base: args.base }),
         env: Arc::new(ProcessEnv),
         op: Arc::new(ProcessOp::default()),
         user_agent: format!("CyberAPI/{} (cli)", version::VERSION),
         timeouts: Timeouts::default(),
         sending: SendPrefs {
-            follow_redirects,
-            accept_invalid_certs: insecure,
+            follow_redirects: args.follow_redirects,
+            accept_invalid_certs: args.insecure,
             ..Default::default()
         },
         inherited: Default::default(),
-        environment,
+        environment: args.environment,
         tokens: Default::default(),
-        secrets: Default::default(),
+        secrets: args.secrets,
         runtime: Vec::new(),
         cookie_scope: Default::default(),
         scripts: Default::default(),
     }
 }
 
+async fn load_source_project(
+    args: &RunArgs,
+    engine: &NativeEngine,
+) -> Result<(Option<cyberapi_core::model::Collection>, ProjectConfig, PathBuf), String> {
+    match remote::validate_source(
+        args.file.as_deref(),
+        args.server.as_deref(),
+        args.token.as_deref(),
+        args.project.as_deref(),
+    )? {
+        remote::ProjectSource::File(path) => {
+            let (config, base) = load_project(path)?;
+            Ok((None, config, base))
+        }
+        remote::ProjectSource::Remote { server, token, project } => {
+            let snapshot =
+                remote::fetch_snapshot(engine, server, token, project, args.insecure, &args.resolves).await?;
+            let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            Ok((Some(snapshot.collection), snapshot.config, base))
+        }
+    }
+}
+
 /// Runs it; whether every non-skipped send held, or why it could not run.
 async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, String> {
-    let (mut config, base) = load_project(&args.file)?;
+    let engine = Arc::new(
+        NativeEngine::new(handle, TargetPolicy::Anywhere)
+            .with_proxies()
+            .with_host_mappings(),
+    );
+    let (remote_collection, mut config, base) = load_source_project(&args, &engine).await?;
     let mut from_file = None;
     for file in &args.env_files {
         let bundle: ImportBundle =
@@ -616,27 +664,25 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
     let rows = load_cli_rows(args.data.as_deref(), &args.vars)?;
     let passes = rows.len().max(1);
 
-    let storage = MemoryStore::new().storage();
-    let collection = storage
-        .collections()
-        .create(NewCollection {
-            name: config.name.clone(),
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    storage
-        .tree()
-        .replace(collection.id.clone(), config.clone(), None)
-        .await
-        .map_err(|error| error.to_string())?;
+    let secret_res = remote::resolve_secrets(&config, &args.secrets);
+    let (storage, collection_id) =
+        remote::prepare_memory_storage(remote_collection.as_ref(), &config, &secret_res.store_values).await?;
 
-    let sender = build_cli_sender(storage, handle, base, environment, args.follow_redirects, args.insecure);
+    let sender = build_cli_sender(CliSenderArgs {
+        storage,
+        engine,
+        base,
+        environment,
+        secrets: secret_res.store_values,
+        follow_redirects: args.follow_redirects,
+        insecure: args.insecure,
+    });
     let started = Instant::now();
     let results: Arc<Mutex<Vec<StepResult>>> = Arc::default();
     let told = results.clone();
     let printed = built.places.clone();
     let assertions_for_log = built.assertions.clone();
+    let mask_secrets = secret_res.mask_values.clone();
     let plan_opts = built.plan.as_ref().map(RunPlan::options).unwrap_or_default();
     let options = rules::RunOptions {
         delay_ms: args.delay_ms.unwrap_or(plan_opts.delay_ms),
@@ -647,7 +693,7 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
     cyberapi_service::run_planned_with_options(
         sender,
         RunPlanExecution {
-            collection: collection.id,
+            collection: collection_id,
             steps: built.steps.clone(),
             rows,
             answers: Answers {
@@ -658,9 +704,12 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
             sleep: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
             report: Arc::new(move |result| {
                 let place = &printed[result.step];
-                println!("{}", report::line(&result, place, passes > 1));
+                println!(
+                    "{}",
+                    secrets::mask(&report::line(&result, place, passes > 1), &mask_secrets)
+                );
                 for detail in report::details(&result, &assertions_for_log[result.step]) {
-                    println!("    {detail}");
+                    println!("    {}", secrets::mask(&detail, &mask_secrets));
                 }
                 if let Ok(mut results) = told.lock() {
                     results.push(result);
@@ -690,8 +739,11 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         &results,
         &built,
         passes,
-        args.junit.as_deref(),
-        args.html.as_deref(),
+        ReportTargets {
+            junit: args.junit.as_deref(),
+            html: args.html.as_deref(),
+            secrets: &secret_res.mask_values,
+        },
     )?;
     Ok(failed == 0)
 }
@@ -862,7 +914,11 @@ mod tests {
             .build()
             .expect("rt");
         let run_args = |file: PathBuf| RunArgs {
-            file,
+            file: Some(file),
+            server: None,
+            token: None,
+            project: None,
+            secrets: vec![],
             folder: None,
             plan: None,
             env: None,
@@ -978,7 +1034,11 @@ mod tests {
         let resolve = cyberapi_core::host_map::parse_resolve(&format!("example.invalid:{}:127.0.0.1", addr.port()))
             .expect("parse resolve");
         let args = RunArgs {
-            file: json_path,
+            file: Some(json_path),
+            server: None,
+            token: None,
+            project: None,
+            secrets: vec![],
             folder: None,
             plan: None,
             env: None,
@@ -1029,7 +1089,7 @@ mod tests {
         let parsed_flag = Cli::try_parse_from(["cyberapi-cli", "run", "--bail", "p.json", "--plan", "Smoke"])
             .expect("parse --bail flag without eating file arg");
         let Command::Run(flag_args) = parsed_flag.command;
-        assert_eq!(flag_args.file, PathBuf::from("p.json"));
+        assert_eq!(flag_args.file, Some(PathBuf::from("p.json")));
         assert_eq!(flag_args.bail, Some(true));
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -1189,7 +1249,11 @@ mod tests {
         let passed = runtime
             .block_on(run(
                 RunArgs {
-                    file: json_path.clone(),
+                    file: Some(json_path.clone()),
+                    server: None,
+                    token: None,
+                    project: None,
+                    secrets: vec![],
                     folder: None,
                     plan: Some("  smoke flow ".into()),
                     env: None,
@@ -1217,7 +1281,11 @@ mod tests {
         let bail_overridden = runtime
             .block_on(run(
                 RunArgs {
-                    file: json_path,
+                    file: Some(json_path),
+                    server: None,
+                    token: None,
+                    project: None,
+                    secrets: vec![],
                     folder: None,
                     plan: Some("01CLIP_PLAN000000000000002".into()),
                     env: None,

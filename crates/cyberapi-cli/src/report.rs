@@ -4,6 +4,7 @@
 use cyberapi_core::assertions::Assertion;
 use cyberapi_core::response::format_duration;
 pub use cyberapi_core::run::{Case, Place, place};
+use cyberapi_core::secrets::{self, SecretValues};
 use cyberapi_service::StepResult;
 
 /// `a, b and c`; `none` for nothing.
@@ -80,6 +81,26 @@ pub fn case(result: &StepResult, place: &Place, numbered: bool, assertions: &[As
         assertions,
         &result.script_tests,
     )
+}
+
+/// [`case`] with any secret values masked across all fields before writing JUnit/HTML.
+pub fn masked_case(
+    result: &StepResult,
+    place: &Place,
+    numbered: bool,
+    assertions: &[Assertion],
+    secrets: &SecretValues,
+) -> Case {
+    let mut item = case(result, place, numbered, assertions);
+    if !secrets.is_empty() {
+        item.name = secrets::mask(&item.name, secrets);
+        item.group = secrets::mask(&item.group, secrets);
+        item.path = secrets::mask(&item.path, secrets);
+        item.status = secrets::mask(&item.status, secrets);
+        item.failure = item.failure.map(|text| secrets::mask(&text, secrets));
+        item.skipped = item.skipped.map(|text| secrets::mask(&text, secrets));
+    }
+    item
 }
 
 #[cfg(test)]

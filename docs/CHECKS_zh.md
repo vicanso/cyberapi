@@ -84,12 +84,15 @@
 ```sh
 cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 cyberapi-cli run project.json --plan "冒烟流程" --env staging --bail=false
+cyberapi-cli run --server https://cyberapi.example.com --token "$CYBERAPI_TOKEN" --project "Shop API" --plan "冒烟流程" --secret API_KEY=… --junit results.xml
 ```
 
-- 输入可以是 CyberAPI 自己的 JSON 导出、CyberAPI YAML 目录（或其 `cyberapi.yaml` / `.cyberapi.zip`），或任何应用能导入的格式；直接运行目录时，其中的相对路径按该目录根目录解析。
+- **本地项目：** 传入位置参数 `<FILE>`——可以是 CyberAPI 自己的 JSON 导出、CyberAPI YAML 目录（或其 `cyberapi.yaml` / `.cyberapi.zip`），或任何应用能导入的格式；直接运行目录时，其中的相对路径按该目录根目录解析。
+- **服务器项目：** 省略 `<FILE>` 并传入 `--server <URL>`（或环境变量 `CYBERAPI_SERVER`，支持保留反代子路径如 `https://host/cyberapi`）、`--token <TOKEN>`（或环境变量 `CYBERAPI_TOKEN`，账号签发的 `cat_…` MCP 令牌）以及 `--project <ID_OR_NAME>`（精确 ULID ID 或唯一的不区分大小写项目名）。位置参数 `<FILE>` 不能与 `--server` / `--token` / `--project` 同时使用，否则返回退出码 `2`。CLI 通过 `POST <server>/v1/cli/project` 拉取只读快照（遵守 `--insecure` 与 `--resolve`，并保留服务端 ULID，使 `--plan` 与 `{{g(api_id, …)}}` 完全生效），随后从执行机本地发出请求。
+- **秘密变量注入（`--secret` 与 `CYBERAPI_SECRET_*`）：** 对 `secret_variables` 中的每个秘密变量，按名称依优先级解析取值：CLI 参数 `--secret NAME=VALUE`（可重复指定）、精确环境变量 `CYBERAPI_SECRET_<NAME>`、以及规范化大写环境变量 `CYBERAPI_SECRET_<UPPER_ALNUM_OR_UNDERSCORE>`（ASCII 字母数字转为大写，其余字符转为 `_`）。该机制同时适用于服务器项目与本地项目文件；命令行绝不打印或记录 `--token` 与秘密变量值，并在标准输出、JUnit XML 与 HTML 报告中统一打码为 `••••`。
 - `--folder` 按树顺序运行单个目录；`--plan <名称或ID>`（与 `--folder` 互斥）按 ULID ID 优先、否则按不区分大小写的方案名称运行已保存的**运行方案**，遵循方案的步骤顺序和跳过条件，并在未显式传入 `--delay-ms`、`--retries` 或 `--bail=false` 时回退使用方案里保存的参数。
 - 每个步骤结束就打印一行（跳过的步骤显示 `- … skipped: …`）。`--delay-ms`、`--retries`、`--bail` 和弹窗里的间隔、重试、遇失败即停对应。`--junit` 写 JUnit XML（跳过步骤输出 `<skipped/>`），`--html` 写 HTML 报告。`--resolve HOST:PORT:IP`（可重复指定，支持 IPv4、`[::1]` / `::1`、`*.域名` 与 `*`）在当次运行中直接覆盖 DNS 解析，优先级高于项目配置里的 Host 映射规则。
-- 跳过的步骤不会导致失败；只有执行失败时才以非零退出码结束。
+- 跳过的步骤不会导致失败；只有执行失败时才以非零退出码结束（参数无效或准备/拉取失败时退出码为 `2`）。
 
 ## 压测
 

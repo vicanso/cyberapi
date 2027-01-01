@@ -84,12 +84,15 @@ Server projects have **Monitors…** (in the project menu and command palette on
 ```sh
 cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
 cyberapi-cli run project.json --plan "Smoke Flow" --env staging --bail=false
+cyberapi-cli run --server https://cyberapi.example.com --token "$CYBERAPI_TOKEN" --project "Shop API" --plan "Smoke Flow" --secret API_KEY=… --junit results.xml
 ```
 
-- The input can be CyberAPI's own JSON export, a CyberAPI YAML directory (or its `cyberapi.yaml` / `.cyberapi.zip`), or anything the app imports. When running a directory, relative `file://` paths resolve against that directory root.
+- **Local projects:** pass a positional `<FILE>` — CyberAPI's own JSON export, a CyberAPI YAML directory (or its `cyberapi.yaml` / `.cyberapi.zip`), or anything the app imports. When running a directory, relative `file://` paths resolve against that directory root.
+- **Server projects:** omit `<FILE>` and pass `--server <URL>` (or `CYBERAPI_SERVER`, preserving any reverse-proxy sub-path such as `https://host/cyberapi`), `--token <TOKEN>` (or `CYBERAPI_TOKEN`, an account's `cat_…` MCP token), and `--project <ID_OR_NAME>` (exact ULID ID or unique case-insensitive project name). Combining `<FILE>` with `--server` / `--token` / `--project` is rejected with exit code `2`. The CLI fetches a read-only snapshot from `POST <server>/v1/cli/project` (honoring `--insecure` and `--resolve`, and preserving all server ULIDs so `--plan` and `{{g(api_id, …)}}` work identically) and runs requests directly from the runner host.
+- **Secret variables (`--secret` and `CYBERAPI_SECRET_*`):** for every variable listed in `secret_variables`, the CLI resolves its runtime value by variable name in priority order: `--secret NAME=VALUE` (repeatable), exact `CYBERAPI_SECRET_<NAME>`, then normalized `CYBERAPI_SECRET_<UPPER_ALNUM_OR_UNDERSCORE>` (ASCII alphanumeric uppercased, all other characters replaced with `_`). Secret injection works for both server projects and local project files; resolved secrets and `--token` are never printed or logged, and secret values are masked (`••••`) across stdout, JUnit XML, and HTML reports.
 - `--folder` runs one folder in tree order; `--plan <NAME_OR_ID>` (mutually exclusive with `--folder`) runs a saved **Run plan** matched by ULID ID or case-insensitive name, honoring custom step order and skip conditions and falling back to the plan's `delay_ms`, `retries`, and `bail` unless overridden via `--delay-ms`, `--retries`, or `--bail=false`.
 - Each send is printed as it ends (`- … skipped: …` for skipped steps). `--delay-ms`, `--retries` and `--bail` match the dialog. `--junit` writes JUnit XML (including `<skipped/>` tags). `--html` writes an HTML report. `--resolve HOST:PORT:IP` (repeatable, supporting IPv4, `[::1]` / `::1`, `*.domain`, and `*`) overrides DNS resolution directly on that run, taking precedence over the project's configured host mappings.
-- Skipped steps do not fail the run; the exit code is non-zero when any executed step fails.
+- Skipped steps do not fail the run; the exit code is non-zero when any executed step fails (exit code `2` on invalid arguments or setup/fetch errors).
 
 ## Load test
 

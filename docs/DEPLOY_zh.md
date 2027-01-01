@@ -271,7 +271,7 @@ bridge 总是自己连接每台服务器，不经过代理：既不读它所在�
 
 *0.2.2*。bridge 在 `/v1/mcp`（有子路径时在子路径下）提供 [Model Context Protocol](https://modelcontextprotocol.io) 服务，Claude Code、Cursor 等 MCP 客户端可以读取你的接口项目。它通过普通 HTTP 应答 JSON-RPC：一次请求一次应答，没有推送流，也没有会话；只提供工具（tools），没有 resources 和 prompts。
 
-**令牌。** AI 助手用账号的 **MCP 令牌**登录，而不是账号密码。在设置菜单 → **MCP 令牌…** 里，按机器或客户端给令牌起名（如 `claude-laptop`），选有效期（30 天、90 天、1 年或直到吊销）后签发。令牌（`cat_…`）只显示这一次，同时给出添加到 Claude Code 的命令；bridge 只保存它的 SHA-256。令牌只能在 `/v1/mcp` 登录，不能登录页面，也不能调用页面用的接口；在同一个弹窗里吊销后，客户端下一次调用就会被拒绝。令牌随账号：账号被停用后，它的令牌都不能再登录。
+**令牌。** AI 助手用账号的 **MCP 令牌**登录，而不是账号密码。在设置菜单 → **MCP 令牌…** 里，按机器或客户端给令牌起名（如 `claude-laptop`），选有效期（30 天、90 天、1 年或直到吊销）后签发。令牌（`cat_…`）只显示这一次，同时给出添加到 Claude Code 的命令；bridge 只保存它的 SHA-256。MCP 令牌永远不能登录网页版页面，也不能调用 `/v1/store` 或 `/v1/send`（除 `/v1/mcp` 外，只可用于 `/v1/mock/…`、`/v1/docs/…` 与 `/v1/cli/project`）；在同一个弹窗里吊销后，客户端下一次调用就会被拒绝。令牌随账号：账号被停用后，它的令牌都不能再登录。
 
 ```bash
 claude mcp add --transport http cyberapi https://cyberapi.example.com/v1/mcp \
@@ -281,6 +281,17 @@ claude mcp add --transport http cyberapi https://cyberapi.example.com/v1/mcp \
 **能做什么。** 令牌看到的就是它的账号能看到的，工具都是读取：`list_projects`、`list_apis`（项目的目录和接口，带路径和 id）、`get_api`（接口保存的请求，带上它从目录和项目继承的请求头、认证与上级脚本 `inheritedScripts`，以及接口自身的 `preRequestScript` / `postResponseScript`、断言、说明和示例（*0.3.1*））、`get_variables`（环境变量、自定义变量、全局请求头，各自注明所在的命名环境；以及项目的命名环境和该账号当前用的那个）和 `get_history`（接口最近的响应）。签发时勾选了**允许发送请求**的令牌还有 `send_api`：先在隔离的 `--script-worker` 沙箱子进程（清空环境变量 `env_clear()`、`1,000 ms` 超时强杀、`64 MiB` 堆内存上限、传给脚本的响应体上限 `2 MiB`）中执行前置与后置脚本，由 bridge 带着项目的变量和调用者账号持久化的会话级运行时变量发送已保存接口（用参数指定的命名环境，没指定时用该账号在这个项目里最后选的环境，*0.2.2*；同样受[请求能发往哪里](#请求能发往哪里)和每个账号同时发送数量的限制），仅更新调用者自己的运行时变量（不递增项目修订号），响应记入账号的历史。接口启用了断言或脚本里有 `pm.test` 检查时，这次回答还列出每条断言结果、`scriptTests` 与脱敏后的 `console` 输出，这些结果不记入历史（*0.3.1*）。定时监控同样在 `--script-worker` 沙箱中执行脚本，但仅在当次监控的临时运行时层中流转变量，运行完即丢弃。授权码登录不在这里完成：`send_api` 不会打开浏览器，没有刷新令牌时回答先在桌面版授权（*0.3.1*）。只能在账号至少是编辑者的项目里发送。勾选了**允许修改**的令牌（*0.3.1*）还有 `create_api`（在某个目录或顶层新建一个接口，带上给出的请求）和 `update_api`（用给出的部分——方法、地址、Query、请求头、请求体、`preRequestScript`、`postResponseScript`、说明——替换接口原来的，给了新名字就改名），同样只能在账号至少是编辑者的项目里用；不能删除任何东西。没有这一项的令牌，工具不会修改任何项目。
 
 **会看到什么。** 看起来像密钥的值会显示为 `***`：`Authorization`、`Cookie` 之类的请求头，接口认证用的密码、令牌和 API Key，名字像 token、key、password、secret 的变量和表单 / JSON 字段；用模板写的值（`Bearer {{TOKEN}}`）按原样显示。响应体超过 8 KB 截断，整个结果超过 200 KB 截断，不是文本的响应体只给描述。每个账号每分钟最多调用 120 次，每次调用在 bridge 日志里记一行（`mcp call`，带账号、令牌名和工具名）。
+
+**命令行直接运行服务器项目（`POST /v1/cli/project`）。** `cyberapi-cli` 可在 CI 中直接拉取并运行任何可见的服务器项目，无需先导出文件：
+
+```bash
+CYBERAPI_SERVER=https://cyberapi.example.com \
+CYBERAPI_TOKEN=cat_… \
+CYBERAPI_SECRET_API_KEY=… \
+  cyberapi-cli run --project "Shop API" --plan "冒烟流程" --junit results.xml
+```
+
+`POST /v1/cli/project`（设置 `--base-path` 时位于子路径下）**仅接受**放在请求头 `Authorization: Bearer cat_…` 或 `X-CyberAPI-Token: cat_…` 中的 `cat_…` MCP 令牌（任何浏览器登录 Cookie、桌面版 Bearer 会话令牌或 URL 查询参数均以 `401` 拒绝），与 `/v1/mcp` 共用每账号每分钟 120 次调用限制；按精确项目 ID 优先、否则不区分大小写的项目名称匹配调用者可见项目（同名有多个时返回 `400` 并列出全部 `<id> (<name>)` 供消歧，不存在或无权访问返回 `404`），返回剥离了全部 `secret_variables` 取值（置为 `""`）的 `CliProjectSnapshot`（含 `collection`、`revision`、`config`，从不读取任何账号的 `PrefStore` 秘密变量值或 OAuth 令牌）。运行器通过 `--secret NAME=VALUE` 或 `CYBERAPI_SECRET_*` 在本地注入秘密变量并从 CLI 所在主机直接发出请求（不经过 `/v1/send`）。详见[命令行](./CHECKS_zh.md#命令行)。
 
 ## 升级
 

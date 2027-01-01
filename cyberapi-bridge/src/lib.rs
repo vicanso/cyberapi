@@ -25,6 +25,7 @@
 //! | `POST /v1/self-check` | ephemeral post-deployment self-check diagnostics (`G10`, [`self_check`], system admin only) |
 //! | `POST /v1/git-mirror`, `POST /v1/git-mirror/import` | Git mirror status and subdirectory YAML import snapshot (`G9b`, [`git_mirror`]) |
 //! | `POST /v1/presence` | ephemeral active-API teammate presence heartbeat ([`presence`]) |
+//! | `POST /v1/cli/project` | read-only CLI project snapshot ([`cli_project`]), signed in by MCP token (`cat_…`) |
 //! | anything else | the page's files ([`static_files`]) |
 //!
 //! Under `--base-path /prefix` all of it is below the prefix — `/prefix/`,
@@ -41,6 +42,7 @@
 
 mod ai;
 mod auth;
+mod cli_project;
 mod docs;
 mod git_mirror;
 mod git_repo;
@@ -74,9 +76,9 @@ use cyberapi_http::{HttpEngine, PreparedRequest, Watch, stop_signal};
 use cyberapi_service::ScriptEngine;
 use cyberapi_store::{Refusal, StoreError};
 use cyberapi_store_bridge::{
-    AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, Call, GIT_MIRROR_IMPORT_PATH, GIT_MIRROR_STATUS_PATH, LoginForm,
-    MODEL_HEADER, PRESENCE_PATH, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, SOURCE_SYNC_STATUS_PATH,
-    STORE_PATH, SendReply, StreamReply, dispatch, refused_as_too_old,
+    AI_STATUS_PATH, AI_STREAM_PATH, BearerSession, CLI_PROJECT_PATH, Call, GIT_MIRROR_IMPORT_PATH,
+    GIT_MIRROR_STATUS_PATH, LoginForm, MODEL_HEADER, PRESENCE_PATH, Reply, SELF_CHECK_PATH, SEND_PATH,
+    SEND_STREAM_PATH, SOURCE_SYNC_STATUS_PATH, STORE_PATH, SendReply, StreamReply, dispatch, refused_as_too_old,
 };
 use cyberapi_store_sql::{Acceptance, Account, NewAccount, NewSession, SqlStore};
 use futures::StreamExt as _;
@@ -478,6 +480,7 @@ impl Bridge {
             .route(&at(GIT_MIRROR_IMPORT_PATH), post(git_mirror::import_dir))
             .route(&at(SOURCE_SYNC_STATUS_PATH), post(source_sync::status))
             .route(&at(PRESENCE_PATH), post(presence::handle))
+            .route(&at(CLI_PROJECT_PATH), post(cli_project::handle))
             .route(
                 &at("/v1/mcp"),
                 post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed),

@@ -12,14 +12,18 @@ publish = false
 # never the GUI crate. The project is held in memory: no database, no
 # server.
 [dependencies]
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.7", features = ["derive", "env"] }
 cyberapi-core = { workspace = true }
 cyberapi-http = { workspace = true }
 cyberapi-service = { workspace = true }
 cyberapi-store = { workspace = true }
+cyberapi-store-bridge = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
+axum = "0.8.9"
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
 

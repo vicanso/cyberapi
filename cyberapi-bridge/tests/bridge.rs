@@ -2224,3 +2224,414 @@ async fn admin_force_sign_out_revokes_account_sessions_and_refuses_non_admin() {
     let bearer_resp = router.oneshot(bearer_req).await.expect("resp");
     assert_eq!(bearer_resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+async fn post_cli_project(
+    router: &Router,
+    path: &str,
+    auth: Option<&str>,
+    x_token: Option<&str>,
+    cookie: Option<&str>,
+    body: Value,
+) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(auth) = auth {
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    if let Some(x_token) = x_token {
+        request = request.header("x-cyberapi-token", x_token);
+    }
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    let request = request.body(Body::from(body.to_string())).expect("request");
+    let response = router.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = response.into_body().collect().await.expect("body").to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn cli_project_snapshot_enforces_mcp_auth_visibility_disambiguation_and_scrubs_secrets() {
+    use cyberapi_core::access::{CollectionRole, Grantee};
+    use cyberapi_core::directory::NewMcpToken;
+    use cyberapi_core::model::{HttpRequest, ProjectSettings, VariableCategory};
+    use cyberapi_core::oauth::{KeptToken, KeptTokens};
+    use cyberapi_core::run_plan::{RunPlan, RunPlanStep, StepCondition};
+    use cyberapi_core::secrets::SecretValues;
+    use cyberapi_store::{NewCollection, NewVariable};
+    use cyberapi_store_bridge::{CLI_PROJECT_PATH, CliProjectSnapshot};
+    use cyberapi_store_sql::NewAccount;
+    use std::collections::BTreeMap;
+
+    let Some(bridge) = fresh_bridge_at(vec![], "/cyberapi".into()).await else {
+        return;
+    };
+    let router = bridge.router(None);
+    let store = bridge.store();
+
+    // Setup admin first (before creating accounts) so we can obtain both a web cookie and desktop bearer token.
+    let (status, set_cookie, _) = send(
+        &router,
+        "POST",
+        "/cyberapi/v1/setup",
+        None,
+        Some(json!({"token": SETUP_TOKEN, "name": "admin", "password": "long enough"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let admin_cookie = cookie_pair(&set_cookie.expect("cookie"));
+    let (status, _, desktop_body) = send(
+        &router,
+        "POST",
+        "/cyberapi/v1/login",
+        None,
+        Some(json!({"name": "admin", "password": "long enough", "bearer": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let desktop_bearer = serde_json::from_str::<Value>(&desktop_body).expect("json")["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    let account = |name: &str| NewAccount {
+        name: name.into(),
+        display_name: name.into(),
+        password_hash: "unused".into(),
+        admin: false,
+    };
+    let ann = store.create_account(account("ann")).await.expect("ann");
+    let bob = store.create_account(account("bob")).await.expect("bob");
+    let carol = store.create_account(account("carol")).await.expect("carol");
+
+    let ann_store = store.scoped(ann.clone());
+    let orders_one = ann_store
+        .collections()
+        .create(NewCollection {
+            name: "Orders".into(),
+            description: "Primary orders".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("orders 1");
+    let orders_two = ann_store
+        .collections()
+        .create(NewCollection {
+            name: "orders".into(),
+            description: "Duplicate name".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("orders 2");
+
+    let login_api = ann_store
+        .tree()
+        .create_api(orders_one.id.clone(), None, "login".into())
+        .await
+        .expect("api")
+        .item;
+    ann_store
+        .tree()
+        .save_request(
+            orders_one.id.clone(),
+            login_api.id.clone(),
+            HttpRequest {
+                method: HttpMethod::Post,
+                uri: "{{HOST}}/login".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("save req");
+
+    let host_var = ann_store
+        .variables()
+        .create(NewVariable {
+            collection: orders_one.id.clone(),
+            category: VariableCategory::Environment,
+            name: "HOST".into(),
+            value: "https://orders.example".into(),
+            enabled: true,
+            environment: None,
+        })
+        .await
+        .expect("host var");
+    let secret_var = ann_store
+        .variables()
+        .create(NewVariable {
+            collection: orders_one.id.clone(),
+            category: VariableCategory::Environment,
+            name: "API_SECRET".into(),
+            value: "should-be-scrubbed".into(),
+            enabled: true,
+            environment: None,
+        })
+        .await
+        .expect("secret var");
+
+    let plan = RunPlan {
+        id: "01JBRIDGEPLAN0000000000001".into(),
+        name: "Smoke Flow".into(),
+        delay_ms: 50,
+        retries: 1,
+        bail: true,
+        steps: vec![RunPlanStep {
+            id: "step-1".into(),
+            api: login_api.id.clone(),
+            enabled: true,
+            condition: StepCondition::PreviousPassed,
+        }],
+        ..Default::default()
+    };
+    ann_store
+        .tree()
+        .set_project_settings(
+            orders_one.id.clone(),
+            ProjectSettings {
+                secret_variables: vec![secret_var.id.clone()],
+                run_plans: vec![plan.clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("settings");
+
+    // Store personal secret & OAuth token in Ann's PrefStore; snapshot must never expose them.
+    ann_store
+        .prefs()
+        .set_secret_values(
+            orders_one.id.clone(),
+            SecretValues(BTreeMap::from([(secret_var.id.clone(), "ann-personal-secret".into())])),
+        )
+        .await
+        .expect("set secret");
+    ann_store
+        .prefs()
+        .set_oauth_tokens(KeptTokens(BTreeMap::from([(
+            "auth-key".into(),
+            KeptToken {
+                access_token: "ann-oauth-access".into(),
+                ..Default::default()
+            },
+        )])))
+        .await
+        .expect("set oauth");
+
+    // Grant Bob Viewer access ONLY on `orders_one`.
+    store
+        .set_grant(
+            &orders_one.id,
+            &Grantee::Account(bob.clone()),
+            Some(CollectionRole::Viewer),
+        )
+        .await
+        .expect("grant bob");
+
+    let issue = |who, name: &str| {
+        let dir = store.directory(who);
+        let input = NewMcpToken {
+            name: name.into(),
+            can_send: false,
+            can_write: false,
+            days: None,
+        };
+        async move { dir.issue_mcp_token(input).await.expect("mcp token") }
+    };
+    let ann_tok = issue(ann.clone(), "ann-ci").await;
+    let bob_tok = issue(bob.clone(), "bob-ci").await;
+    let carol_tok = issue(carol.clone(), "carol-ci").await;
+
+    let path = format!("/cyberapi{CLI_PROJECT_PATH}");
+    let body = json!({ "project": orders_one.id.as_str() });
+
+    // Outside base path -> 404.
+    assert_eq!(
+        post_cli_project(
+            &router,
+            CLI_PROJECT_PATH,
+            Some(&format!("Bearer {}", ann_tok.secret)),
+            None,
+            None,
+            body.clone()
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Unauthenticated, session cookie, desktop bearer token, query ?token=, non-cat_ X-CyberAPI-Token -> 401.
+    for (auth, x_tok, cookie, q) in [
+        (None, None, None, ""),
+        (None, None, Some(admin_cookie.as_str()), ""),
+        (Some(format!("Bearer {desktop_bearer}")), None, None, ""),
+        (None, None, None, &format!("?token={}", ann_tok.secret)),
+        (None, Some(desktop_bearer.as_str()), None, ""),
+    ] {
+        let target_path = if q.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}{q}")
+        };
+        let (st, _) = post_cli_project(&router, &target_path, auth.as_deref(), x_tok, cookie, body.clone()).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "must reject non-MCP header auth");
+    }
+
+    // Bob (Viewer on orders_one only) succeeds via Authorization: Bearer cat_... AND case-insensitive name.
+    let (st, snap_json) = post_cli_project(
+        &router,
+        &path,
+        Some(&format!("Bearer {}", bob_tok.secret)),
+        None,
+        None,
+        json!({ "project": "ORDERS" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{snap_json}");
+    assert!(!snap_json.contains("ann-personal-secret"));
+    assert!(!snap_json.contains("ann-oauth-access"));
+    assert!(!snap_json.contains("should-be-scrubbed"));
+    let snap: CliProjectSnapshot = serde_json::from_str(&snap_json).expect("parse snapshot");
+    assert_eq!(snap.collection.id, orders_one.id);
+    assert_eq!(snap.config.settings.run_plans, vec![plan]);
+    let snap_host = snap
+        .config
+        .variables
+        .iter()
+        .find(|v| v.id == host_var.id)
+        .expect("host var");
+    assert_eq!(snap_host.value, "https://orders.example");
+    let snap_secret = snap
+        .config
+        .variables
+        .iter()
+        .find(|v| v.id == secret_var.id)
+        .expect("secret var");
+    assert_eq!(snap_secret.value, "");
+
+    // Bob also succeeds via X-CyberAPI-Token: cat_...
+    let (st, _) = post_cli_project(
+        &router,
+        &path,
+        None,
+        Some(&bob_tok.secret),
+        None,
+        json!({ "project": orders_one.id.as_str() }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Carol (no access) gets 404.
+    let (st, _) = post_cli_project(
+        &router,
+        &path,
+        Some(&format!("Bearer {}", carol_tok.secret)),
+        None,
+        None,
+        json!({ "project": orders_one.id.as_str() }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Ann sees both "Orders" and "orders" -> 400 disambiguation listing both "<id> (<name>)".
+    let (st, err_body) = post_cli_project(
+        &router,
+        &path,
+        Some(&format!("Bearer {}", ann_tok.secret)),
+        None,
+        None,
+        json!({ "project": "orders" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err_body}");
+    assert!(
+        err_body.contains(&format!("{} (Orders)", orders_one.id))
+            && err_body.contains(&format!("{} (orders)", orders_two.id)),
+        "{err_body}"
+    );
+
+    // Ann can disambiguate by exact CollectionId.
+    let (st, exact_body) = post_cli_project(
+        &router,
+        &path,
+        Some(&format!("Bearer {}", ann_tok.secret)),
+        None,
+        None,
+        json!({ "project": orders_two.id.as_str() }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{exact_body}");
+    let exact: CliProjectSnapshot = serde_json::from_str(&exact_body).expect("exact");
+    assert_eq!(exact.collection.id, orders_two.id);
+
+    // Blank project -> 400; missing project -> 404.
+    assert_eq!(
+        post_cli_project(
+            &router,
+            &path,
+            Some(&format!("Bearer {}", ann_tok.secret)),
+            None,
+            None,
+            json!({ "project": "   " }),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_cli_project(
+            &router,
+            &path,
+            Some(&format!("Bearer {}", ann_tok.secret)),
+            None,
+            None,
+            json!({ "project": "missing-project" }),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Rate limit enforcement via shared `mcp_calls` limiter (Carol made 1 call above, so 119 more succeed).
+    for _ in 0..119 {
+        let (st, _) = post_cli_project(
+            &router,
+            &path,
+            Some(&format!("Bearer {}", carol_tok.secret)),
+            None,
+            None,
+            json!({ "project": "missing" }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+    let (st, _) = post_cli_project(
+        &router,
+        &path,
+        Some(&format!("Bearer {}", carol_tok.secret)),
+        None,
+        None,
+        json!({ "project": "missing" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+
+    // Revoking MCP token immediately rejects with 401.
+    store
+        .directory(ann)
+        .revoke_mcp_token(ann_tok.token.id)
+        .await
+        .expect("revoke");
+    let (st, _) = post_cli_project(
+        &router,
+        &path,
+        Some(&format!("Bearer {}", ann_tok.secret)),
+        None,
+        None,
+        json!({ "project": orders_one.id.as_str() }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
