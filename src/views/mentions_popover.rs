@@ -331,6 +331,7 @@ mod tests {
                             admin: false,
                             disabled: false,
                             demo: false,
+                            active_sessions: 0,
                         },
                         teams: Vec::new(),
                     }),

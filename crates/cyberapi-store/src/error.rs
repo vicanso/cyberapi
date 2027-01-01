@@ -109,6 +109,8 @@ pub enum Entity {
     NotificationChannel,
     /// #11: a per-API comment on a server project.
     Comment,
+    /// A login session on the bridge.
+    Session,
 }
 
 /// Why a change to accounts or teams was refused.
@@ -168,4 +170,6 @@ pub enum Refusal {
     CommentEmpty,
     /// #11: comment body exceeds the maximum allowed length.
     CommentTooLong,
+    /// Cannot revoke the login session used by the caller's own request.
+    CannotRevokeCurrentSession,
 }

@@ -328,6 +328,7 @@ mod tests {
                         admin: true,
                         disabled: false,
                         demo: false,
+                        active_sessions: 0,
                     },
                     teams: Vec::new(),
                 })
@@ -432,6 +433,18 @@ mod tests {
         }
         fn revoke_mcp_token(&self, _: cyberapi_core::McpTokenId) -> cyberapi_store::StoreFuture<()> {
             Box::pin(async { Ok(()) })
+        }
+        fn sessions(&self) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::SessionInfo>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn revoke_session(&self, _: String) -> cyberapi_store::StoreFuture<()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn revoke_other_sessions(&self) -> cyberapi_store::StoreFuture<u32> {
+            Box::pin(async { Ok(0) })
+        }
+        fn revoke_account_sessions(&self, _: cyberapi_core::AccountId) -> cyberapi_store::StoreFuture<u32> {
+            Box::pin(async { Ok(0) })
         }
     }
 

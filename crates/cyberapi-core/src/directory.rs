@@ -33,6 +33,135 @@ pub struct AccountInfo {
     /// administrator can still reset it).
     #[serde(default)]
     pub demo: bool,
+    /// Number of non-expired login sessions currently held by this account.
+    #[serde(default)]
+    pub active_sessions: u32,
+}
+
+/// Which client type created a login session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionKind {
+    #[default]
+    Web,
+    Desktop,
+}
+
+impl SessionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "desktop" => Self::Desktop,
+            _ => Self::Web,
+        }
+    }
+}
+
+/// An active login session, without its secret token hash.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: SessionKind,
+    #[serde(default)]
+    pub user_agent: String,
+    #[serde(default)]
+    pub ip_addr: String,
+    pub created_at: Timestamp,
+    pub last_active_at: Timestamp,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub current: bool,
+}
+
+/// Summarizes a raw `User-Agent` header into a compact, human-readable device/browser label.
+pub fn summarize_user_agent(ua: &str, kind: SessionKind) -> String {
+    let trimmed = ua.trim();
+    if trimmed.is_empty() {
+        return match kind {
+            SessionKind::Desktop => "CyberAPI Desktop".to_string(),
+            SessionKind::Web => "Web browser".to_string(),
+        };
+    }
+
+    let os = detect_os(trimmed);
+    if trimmed.starts_with("CyberAPI/") {
+        return match os {
+            Some(os) => format!("CyberAPI Desktop ({os})"),
+            None => "CyberAPI Desktop".to_string(),
+        };
+    }
+
+    if let Some(browser) = detect_browser(trimmed) {
+        return match os {
+            Some(os) => format!("{browser} on {os}"),
+            None => browser.to_string(),
+        };
+    }
+
+    if kind == SessionKind::Desktop
+        && let Some(os) = os
+    {
+        return format!("CyberAPI Desktop ({os})");
+    }
+
+    if trimmed.contains("Mozilla/")
+        && let Some(os) = os
+    {
+        return format!("Browser on {os}");
+    }
+
+    truncate_summary(trimmed, 48)
+}
+
+fn detect_browser(ua: &str) -> Option<&'static str> {
+    if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+        Some("Edge")
+    } else if ua.contains("OPR/") || ua.contains("Opera/") {
+        Some("Opera")
+    } else if ua.contains("Firefox/") || ua.contains("FxiOS/") {
+        Some("Firefox")
+    } else if ua.contains("Chrome/") || ua.contains("CriOS/") {
+        Some("Chrome")
+    } else if ua.contains("Safari/") {
+        Some("Safari")
+    } else {
+        None
+    }
+}
+
+fn detect_os(ua: &str) -> Option<&'static str> {
+    if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") {
+        Some("iOS")
+    } else if ua.contains("Android") {
+        Some("Android")
+    } else if ua.contains("Macintosh") || ua.contains("Mac OS X") || ua.contains("macos") {
+        Some("macOS")
+    } else if ua.contains("Windows") || ua.contains("windows") {
+        Some("Windows")
+    } else if ua.contains("Linux") || ua.contains("linux") {
+        Some("Linux")
+    } else {
+        None
+    }
+}
+
+fn truncate_summary(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 impl AccountInfo {
@@ -236,5 +365,63 @@ mod tests {
         sort_teams(&mut teams);
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(names, ["me", "Backend", "qa"]);
+    }
+
+    #[test]
+    fn user_agents_summarize_cleanly() {
+        assert_eq!(summarize_user_agent("", SessionKind::Web), "Web browser");
+        assert_eq!(summarize_user_agent("   ", SessionKind::Desktop), "CyberAPI Desktop");
+        assert_eq!(
+            summarize_user_agent("CyberAPI/0.10.0 (macos; 15.3.1; aarch64)", SessionKind::Desktop),
+            "CyberAPI Desktop (macOS)"
+        );
+        assert_eq!(
+            summarize_user_agent("CyberAPI/0.10.0 (windows; x86_64)", SessionKind::Desktop),
+            "CyberAPI Desktop (Windows)"
+        );
+        assert_eq!(
+            summarize_user_agent("CyberAPI/0.10.0", SessionKind::Desktop),
+            "CyberAPI Desktop"
+        );
+        assert_eq!(
+            summarize_user_agent(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+                SessionKind::Web,
+            ),
+            "Safari on macOS"
+        );
+        assert_eq!(
+            summarize_user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                SessionKind::Web,
+            ),
+            "Chrome on Windows"
+        );
+        assert_eq!(
+            summarize_user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+                SessionKind::Web,
+            ),
+            "Edge on Windows"
+        );
+        assert_eq!(
+            summarize_user_agent(
+                "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+                SessionKind::Web,
+            ),
+            "Firefox on Linux"
+        );
+        assert_eq!(
+            summarize_user_agent(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                SessionKind::Web,
+            ),
+            "Safari on iOS"
+        );
+        assert_eq!(summarize_user_agent("curl/8.7.1", SessionKind::Web), "curl/8.7.1");
+        let long = "CustomClient/".to_string() + &"x".repeat(60);
+        let summarized = summarize_user_agent(&long, SessionKind::Web);
+        assert_eq!(summarized.chars().count(), 48);
+        assert!(summarized.ends_with('…'));
     }
 }

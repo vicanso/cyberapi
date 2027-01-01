@@ -57,6 +57,7 @@ pub fn store_error(error: &StoreError) -> String {
             Entity::Monitor => t!("errors.monitor_not_found").into(),
             Entity::NotificationChannel => t!("errors.channel_not_found").into(),
             Entity::Comment => t!("errors.comment_not_found").into(),
+            Entity::Session => t!("errors.session_not_found").into(),
         },
         StoreError::Refused { reason } => match reason {
             Refusal::AdminOnly => t!("errors.refused_admin_only").into(),
@@ -89,6 +90,7 @@ pub fn store_error(error: &StoreError) -> String {
                 max = cyberapi_core::comments::MAX_COMMENT_CHARS
             )
             .into(),
+            Refusal::CannotRevokeCurrentSession => t!("errors.refused_cannot_revoke_current_session").into(),
         },
         StoreError::Forbidden { needed } => match needed {
             CollectionRole::Manager => t!("errors.forbidden_manager").into(),
@@ -133,6 +135,18 @@ pub fn backup_error(failure: &BackupFailure) -> String {
 /// (`{key}_other`, given `count`): "1 API", "3 APIs".
 pub fn counted(key: &str, count: usize) -> String {
     counted_in(&rust_i18n::locale(), key, count)
+}
+
+/// Formats `at` relative to `now` using `[time]` locale strings.
+pub fn relative_time(at: cyberapi_core::Timestamp, now: cyberapi_core::Timestamp) -> String {
+    use cyberapi_core::format::{Ago, ago};
+    match ago(at, now) {
+        Ago::JustNow => t!("time.just_now").to_string(),
+        Ago::Minutes(n) => t!("time.minutes_ago", n = n).to_string(),
+        Ago::Hours(n) => t!("time.hours_ago", n = n).to_string(),
+        Ago::Days(n) => t!("time.days_ago", n = n).to_string(),
+        Ago::On(date) => date,
+    }
 }
 
 fn counted_in(locale: &str, key: &str, count: usize) -> String {

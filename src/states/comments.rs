@@ -266,6 +266,7 @@ mod tests {
                             admin: false,
                             disabled: false,
                             demo: false,
+                            active_sessions: 0,
                         },
                         teams: Vec::new(),
                     }),
@@ -384,6 +385,18 @@ mod tests {
             fn revoke_mcp_token(&self, _: cyberapi_core::McpTokenId) -> cyberapi_store::StoreFuture<()> {
                 unreachable!()
             }
+            fn sessions(&self) -> cyberapi_store::StoreFuture<Vec<cyberapi_core::directory::SessionInfo>> {
+                unreachable!()
+            }
+            fn revoke_session(&self, _: String) -> cyberapi_store::StoreFuture<()> {
+                unreachable!()
+            }
+            fn revoke_other_sessions(&self) -> cyberapi_store::StoreFuture<u32> {
+                unreachable!()
+            }
+            fn revoke_account_sessions(&self, _: AccountId) -> cyberapi_store::StoreFuture<u32> {
+                unreachable!()
+            }
         }
 
         cx.update(gpui_kit::init);
@@ -431,6 +444,7 @@ mod tests {
                 admin: false,
                 disabled: false,
                 demo: false,
+                active_sessions: 0,
             },
             teams: Vec::new(),
         };

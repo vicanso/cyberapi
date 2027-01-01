@@ -10,7 +10,7 @@
 use super::{AppStore, run_store};
 use crate::this_build;
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
-use cyberapi_core::directory::{AccountInfo, Grant, Invite, McpToken, Me, Member, NewMcpToken, TeamPlace};
+use cyberapi_core::directory::{AccountInfo, Grant, Invite, McpToken, Me, Member, NewMcpToken, SessionInfo, TeamPlace};
 use cyberapi_core::{AccountId, CollectionId, InviteId, McpTokenId, TeamId};
 use cyberapi_store::{AccountEdit, DirectoryStore, StoreError};
 use gpui_kit::{Context, EventEmitter};
@@ -31,6 +31,9 @@ pub enum DirectoryDone {
     Transferred,
     /// An MCP token, shown this once (`DirectoryState::issued`).
     McpTokenIssued,
+    SessionRevoked,
+    OtherSessionsRevoked(u32),
+    AccountSessionsRevoked(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +57,9 @@ pub struct DirectoryState {
     mcp_tokens: Vec<McpToken>,
     /// The token just issued, and its secret: shown this once.
     issued: Option<(McpTokenId, String)>,
+    /// Active login sessions of the signed-in account.
+    sessions: Vec<SessionInfo>,
+    sessions_loading: bool,
 }
 
 impl EventEmitter<DirectoryEvent> for DirectoryState {}
@@ -71,6 +77,8 @@ impl DirectoryState {
             made: None,
             mcp_tokens: Vec::new(),
             issued: None,
+            sessions: Vec::new(),
+            sessions_loading: false,
         }
     }
 
@@ -115,6 +123,15 @@ impl DirectoryState {
     /// The MCP token just issued, and its secret.
     pub fn issued(&self) -> Option<&(McpTokenId, String)> {
         self.issued.as_ref()
+    }
+
+    /// Active login sessions of the signed-in account.
+    pub fn sessions(&self) -> &[SessionInfo] {
+        &self.sessions
+    }
+
+    pub fn sessions_loading(&self) -> bool {
+        self.sessions_loading
     }
 
     fn failed(cx: &mut Context<Self>, error: StoreError) {
@@ -317,9 +334,12 @@ impl DirectoryState {
             cx,
             self.directory.update_account(account, edit),
             |this, result, cx| match result {
-                Ok(updated) => {
+                Ok(mut updated) => {
                     let is_me = this.me.as_ref().is_some_and(|me| me.account.id == updated.id);
                     if let Some(found) = this.accounts.iter_mut().find(|found| found.id == updated.id) {
+                        if !updated.disabled {
+                            updated.active_sessions = found.active_sessions;
+                        }
                         *found = updated;
                     }
                     if is_me {
@@ -336,11 +356,85 @@ impl DirectoryState {
     }
 
     pub fn reset_password(&mut self, account: AccountId, password: String, cx: &mut Context<Self>) {
+        let target = account.clone();
         run_store(
             cx,
             self.directory.reset_password(account, password),
-            |_, result, cx| match result {
-                Ok(()) => cx.emit(DirectoryEvent::Done(DirectoryDone::PasswordReset)),
+            move |this, result, cx| match result {
+                Ok(()) => {
+                    if let Some(found) = this.accounts.iter_mut().find(|found| found.id == target) {
+                        found.active_sessions = 0;
+                    }
+                    cx.emit(DirectoryEvent::Done(DirectoryDone::PasswordReset));
+                    cx.notify();
+                }
+                Err(error) => Self::failed(cx, error),
+            },
+        );
+    }
+
+    pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
+        self.sessions_loading = true;
+        cx.notify();
+        run_store(cx, self.directory.sessions(), |this, result, cx| {
+            this.sessions_loading = false;
+            match result {
+                Ok(sessions) => {
+                    this.sessions = sessions;
+                    cx.notify();
+                }
+                Err(error) => {
+                    cx.notify();
+                    Self::failed(cx, error);
+                }
+            }
+        });
+    }
+
+    pub fn revoke_session(&mut self, id: String, cx: &mut Context<Self>) {
+        let target = id.clone();
+        run_store(
+            cx,
+            self.directory.revoke_session(id),
+            move |this, result, cx| match result {
+                Ok(()) => {
+                    this.sessions.retain(|session| session.id != target);
+                    cx.emit(DirectoryEvent::Done(DirectoryDone::SessionRevoked));
+                    cx.notify();
+                }
+                Err(error) => Self::failed(cx, error),
+            },
+        );
+    }
+
+    pub fn revoke_other_sessions(&mut self, cx: &mut Context<Self>) {
+        run_store(
+            cx,
+            self.directory.revoke_other_sessions(),
+            |this, result, cx| match result {
+                Ok(count) => {
+                    this.sessions.retain(|session| session.current);
+                    cx.emit(DirectoryEvent::Done(DirectoryDone::OtherSessionsRevoked(count)));
+                    cx.notify();
+                }
+                Err(error) => Self::failed(cx, error),
+            },
+        );
+    }
+
+    pub fn revoke_account_sessions(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let target = account.clone();
+        run_store(
+            cx,
+            self.directory.revoke_account_sessions(account),
+            move |this, result, cx| match result {
+                Ok(count) => {
+                    if let Some(found) = this.accounts.iter_mut().find(|found| found.id == target) {
+                        found.active_sessions = 0;
+                    }
+                    cx.emit(DirectoryEvent::Done(DirectoryDone::AccountSessionsRevoked(count)));
+                    cx.notify();
+                }
                 Err(error) => Self::failed(cx, error),
             },
         );

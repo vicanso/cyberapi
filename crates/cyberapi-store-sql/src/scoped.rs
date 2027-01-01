@@ -143,6 +143,7 @@ pub(crate) struct Scoped {
     pub(crate) pool: AnyPool,
     pub(crate) dialect: Dialect,
     pub(crate) account: AccountId,
+    pub(crate) current_token_hash: Option<String>,
     pub(crate) queued_mirror: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -168,7 +169,15 @@ impl Scoped {
             dialect: store.dialect,
             store,
             account,
+            current_token_hash: None,
             queued_mirror: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn with_session(store: SqlStore, account: AccountId, current_token_hash: String) -> Self {
+        Self {
+            current_token_hash: (!current_token_hash.is_empty()).then_some(current_token_hash),
+            ..Self::new(store, account)
         }
     }
 

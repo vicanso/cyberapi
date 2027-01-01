@@ -8,7 +8,8 @@ use super::{DashboardState, ServerState, ServerStatus, WorkspaceEvent, Workspace
 use crate::server_local::{self, ServerFile};
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
 use cyberapi_core::directory::{
-    AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
+    AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, SessionInfo, Team,
+    TeamPlace,
 };
 use cyberapi_core::model::Collection;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
@@ -50,6 +51,7 @@ impl Bridge {
                 admin: false,
                 disabled: false,
                 demo: false,
+                active_sessions: 0,
             },
             teams: vec![Team {
                 id: TeamId::new("team"),
@@ -211,6 +213,18 @@ impl DirectoryStore for NoDirectory {
         none()
     }
     fn revoke_mcp_token(&self, _: McpTokenId) -> StoreFuture<()> {
+        none()
+    }
+    fn sessions(&self) -> StoreFuture<Vec<SessionInfo>> {
+        none()
+    }
+    fn revoke_session(&self, _: String) -> StoreFuture<()> {
+        none()
+    }
+    fn revoke_other_sessions(&self) -> StoreFuture<u32> {
+        none()
+    }
+    fn revoke_account_sessions(&self, _: AccountId) -> StoreFuture<u32> {
         none()
     }
 }

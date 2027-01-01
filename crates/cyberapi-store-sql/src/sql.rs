@@ -134,13 +134,23 @@ pub const ACCOUNT_BY_NAME_CI: &str = "SELECT id, name, display_name, admin, oidc
 /// the unique index, means someone else took the subject or the account.
 pub const ACCOUNT_BIND_OIDC: &str = "UPDATE accounts SET oidc_issuer = $1, oidc_subject = $2 \
     WHERE id = $3 AND disabled = 0 AND oidc_issuer IS NULL AND oidc_subject IS NULL";
-pub const SESSION_INSERT: &str =
-    "INSERT INTO sessions (token_hash, account, expires_at, created_at) VALUES ($1, $2, $3, $4)";
-pub const SESSION_ACCOUNT: &str = "SELECT a.id, a.name, a.display_name, a.admin \
+pub const SESSION_INSERT: &str = "INSERT INTO sessions \
+    (token_hash, account, expires_at, created_at, id, kind, user_agent, ip_addr, last_active_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+pub const SESSION_ACCOUNT: &str = "SELECT a.id, a.name, a.display_name, a.admin, s.last_active_at \
     FROM sessions s JOIN accounts a ON a.id = s.account \
     WHERE s.token_hash = $1 AND s.expires_at > $2 AND a.disabled = 0";
+pub const SESSION_TOUCH_ACTIVE: &str = "UPDATE sessions SET last_active_at = $1 WHERE token_hash = $2";
 pub const SESSION_DELETE: &str = "DELETE FROM sessions WHERE token_hash = $1";
 pub const SESSIONS_EXPIRED_DELETE: &str = "DELETE FROM sessions WHERE expires_at <= $1";
+pub const SESSIONS_ACTIVE_COUNTS: &str =
+    "SELECT account, COUNT(*) FROM sessions WHERE expires_at > $1 GROUP BY account";
+pub const SESSIONS_OF: &str = "SELECT id, token_hash, kind, user_agent, ip_addr, created_at, last_active_at, expires_at \
+    FROM sessions WHERE account = $1 AND expires_at > $2";
+pub const SESSION_TOKEN_OF: &str = "SELECT token_hash FROM sessions WHERE account = $1 AND id = $2";
+pub const SESSION_DELETE_BY_ID: &str = "DELETE FROM sessions WHERE account = $1 AND id = $2";
+pub const SESSIONS_EXPIRED_OF_DELETE: &str = "DELETE FROM sessions WHERE account = $1 AND expires_at <= $2";
+pub const SESSIONS_OTHER_DELETE: &str = "DELETE FROM sessions WHERE account = $1 AND token_hash <> $2";
 /// Claims the making of the first administrator. Of two setups at once,
 /// one inserts the row; the other waits for it and inserts nothing.
 pub const SETUP_CLAIM: Pair = Pair {
@@ -679,8 +689,15 @@ mod tests {
         ACCOUNT_BIND_OIDC,
         SESSION_INSERT,
         SESSION_ACCOUNT,
+        SESSION_TOUCH_ACTIVE,
         SESSION_DELETE,
         SESSIONS_EXPIRED_DELETE,
+        SESSIONS_ACTIVE_COUNTS,
+        SESSIONS_OF,
+        SESSION_TOKEN_OF,
+        SESSION_DELETE_BY_ID,
+        SESSIONS_EXPIRED_OF_DELETE,
+        SESSIONS_OTHER_DELETE,
         TEAM_INSERT,
         PERSONAL_TEAM,
         TEAM_ROLE,

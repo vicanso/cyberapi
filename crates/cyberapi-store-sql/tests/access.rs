@@ -1598,6 +1598,215 @@ async fn mysql_run_records_visibility() {
     run_records_visibility("CYBERAPI_TEST_MYSQL").await;
 }
 
+/// Step 2: session metadata, throttled last_active_at, self/other/admin revocation,
+/// and active_sessions counts in accounts().
+async fn session_details_and_revocation(variable: &str) {
+    use cyberapi_core::directory::SessionKind;
+    use cyberapi_store_sql::NewSession;
+
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let store = SqlStore::connect(&url).await.expect("connect");
+    let admin_id = store
+        .create_account(NewAccount {
+            name: format!("sess-admin-{}", ulid::Ulid::generate()),
+            display_name: "Admin".into(),
+            password_hash: "unused".into(),
+            admin: true,
+        })
+        .await
+        .expect("admin");
+    let alice_id = account(&store, "sess-alice").await;
+    let bob_id = account(&store, "sess-bob").await;
+
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    let web_hash = format!("web-hash-{}", ulid::Ulid::generate());
+    let desk_hash = format!("desk-hash-{}", ulid::Ulid::generate());
+    let expired_hash = format!("exp-hash-{}", ulid::Ulid::generate());
+    let long_ua = format!("Mozilla/5.0 {}", "x".repeat(250));
+
+    store
+        .create_session_with(NewSession {
+            token_hash: &web_hash,
+            account: &alice_id,
+            expires_at: now_unix + 3600,
+            kind: SessionKind::Web,
+            user_agent: &long_ua,
+            ip_addr: "198.51.100.10",
+        })
+        .await
+        .expect("web session");
+    store
+        .create_session_with(NewSession {
+            token_hash: &desk_hash,
+            account: &alice_id,
+            expires_at: now_unix + 7200,
+            kind: SessionKind::Desktop,
+            user_agent: "CyberAPI/0.10.0 (macos; aarch64)",
+            ip_addr: "203.0.113.20",
+        })
+        .await
+        .expect("desktop session");
+    store
+        .create_session(&expired_hash, &alice_id, 1)
+        .await
+        .expect("expired session");
+
+    let admin_dir = store.directory(admin_id);
+    let listed_accounts = admin_dir.accounts().await.expect("accounts");
+    let alice_info = listed_accounts
+        .iter()
+        .find(|item| item.id == alice_id)
+        .expect("alice info");
+    let bob_info = listed_accounts.iter().find(|item| item.id == bob_id).expect("bob info");
+    assert_eq!(alice_info.active_sessions, 2);
+    assert_eq!(bob_info.active_sessions, 0);
+
+    let alice_web_dir = store.directory_with_session(alice_id.clone(), web_hash.clone());
+    let sessions = alice_web_dir.sessions().await.expect("sessions");
+    assert_eq!(sessions.len(), 2);
+    let cur = sessions.iter().find(|s| s.current).expect("current session");
+    let desk = sessions.iter().find(|s| !s.current).expect("desktop session");
+    assert_eq!(cur.kind, SessionKind::Web);
+    assert_eq!(cur.user_agent.chars().count(), 200);
+    assert_eq!(cur.ip_addr, "198.51.100.10");
+    assert_ne!(cur.id, web_hash);
+    assert!(!cur.id.is_empty());
+    assert_eq!(desk.kind, SessionKind::Desktop);
+    assert_eq!(desk.user_agent, "CyberAPI/0.10.0 (macos; aarch64)");
+    assert_eq!(desk.ip_addr, "203.0.113.20");
+    assert_ne!(desk.id, desk_hash);
+
+    // Throttled last_active_at: < 300s does not write; >= 300s updates.
+    let initial_active = cur.last_active_at.as_second();
+    assert!(
+        store
+            .session_account(&web_hash, initial_active + 299)
+            .await
+            .expect("check <300")
+            .is_some()
+    );
+    let after_short = alice_web_dir
+        .sessions()
+        .await
+        .expect("sessions")
+        .into_iter()
+        .find(|s| s.current)
+        .expect("current")
+        .last_active_at
+        .as_second();
+    assert_eq!(after_short, initial_active);
+    assert!(
+        store
+            .session_account(&web_hash, initial_active + 300)
+            .await
+            .expect("check >=300")
+            .is_some()
+    );
+    let after_long = alice_web_dir
+        .sessions()
+        .await
+        .expect("sessions")
+        .into_iter()
+        .find(|s| s.current)
+        .expect("current")
+        .last_active_at
+        .as_second();
+    assert_eq!(after_long, initial_active + 300);
+
+    // Revocation guards: cannot revoke current, cannot revoke another account's.
+    refused(
+        alice_web_dir.revoke_session(cur.id.clone()).await,
+        Refusal::CannotRevokeCurrentSession,
+    );
+    let bob_dir = store.directory(bob_id.clone());
+    not_found(bob_dir.revoke_session(desk.id.clone()).await, Entity::Session);
+    not_found(alice_web_dir.revoke_session("missing-id".into()).await, Entity::Session);
+
+    alice_web_dir
+        .revoke_session(desk.id.clone())
+        .await
+        .expect("revoke desktop session");
+    assert_eq!(
+        store
+            .session_account(&desk_hash, now_unix)
+            .await
+            .expect("revoked session gone"),
+        None
+    );
+
+    // Revoke other sessions keeps current.
+    let extra_one = format!("extra1-{}", ulid::Ulid::generate());
+    let extra_two = format!("extra2-{}", ulid::Ulid::generate());
+    store
+        .create_session(&extra_one, &alice_id, now_unix + 3600)
+        .await
+        .expect("extra 1");
+    store
+        .create_session(&extra_two, &alice_id, now_unix + 3600)
+        .await
+        .expect("extra 2");
+    assert_eq!(alice_web_dir.revoke_other_sessions().await.expect("revoke others"), 2);
+    assert_eq!(alice_web_dir.sessions().await.expect("only current left").len(), 1);
+    assert!(
+        store
+            .session_account(&web_hash, now_unix)
+            .await
+            .expect("current still valid")
+            .is_some()
+    );
+
+    // Admin force sign-out vs non-admin refusal.
+    refused(
+        bob_dir.revoke_account_sessions(alice_id.clone()).await,
+        Refusal::AdminOnly,
+    );
+    not_found(
+        admin_dir
+            .revoke_account_sessions(AccountId::new("no-such-account"))
+            .await,
+        Entity::Account,
+    );
+    assert_eq!(
+        admin_dir
+            .revoke_account_sessions(alice_id.clone())
+            .await
+            .expect("admin revokes alice"),
+        1
+    );
+    assert_eq!(
+        store
+            .session_account(&web_hash, now_unix)
+            .await
+            .expect("alice signed out"),
+        None
+    );
+    let refreshed = admin_dir.accounts().await.expect("accounts");
+    assert_eq!(
+        refreshed
+            .iter()
+            .find(|item| item.id == alice_id)
+            .expect("alice")
+            .active_sessions,
+        0
+    );
+}
+
+#[tokio::test]
+async fn postgres_session_details_and_revocation() {
+    session_details_and_revocation("CYBERAPI_TEST_POSTGRES").await;
+}
+
+#[tokio::test]
+async fn mysql_session_details_and_revocation() {
+    session_details_and_revocation("CYBERAPI_TEST_MYSQL").await;
+}
+
 async fn restrict_delete_rules(variable: &str) {
     let Ok(url) = std::env::var(variable) else {
         eprintln!("skipped: {variable} is not set");

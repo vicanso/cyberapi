@@ -8,13 +8,15 @@ use crate::{db, new_id, new_token, now, rows, token_hash, unix_now};
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
 use cyberapi_core::directory::{
     AccountInfo, Grant, INVITE_DAYS, Invite, IssuedMcpToken, MCP_TOKEN_DAYS, MCP_TOKEN_PREFIX, McpToken, Me, Member,
-    NewInvite, NewMcpToken, Team, TeamPlace, invite_needs, sort_teams, valid_password, valid_token_name,
+    NewInvite, NewMcpToken, SessionInfo, SessionKind, Team, TeamPlace, invite_needs, sort_teams, valid_password,
+    valid_token_name,
 };
 use cyberapi_core::{AccountId, CollectionId, InviteId, McpTokenId, TeamId, Timestamp};
 use cyberapi_store::rules::required_name;
 use cyberapi_store::{AccountEdit, DirectoryStore, Entity, Refusal, StoreError, StoreFuture};
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Row as _};
+use std::collections::HashMap;
 
 /// How passwords are kept. The bridge hashes them (Argon2id) and checks
 /// them; the store keeps only what it is handed back.
@@ -53,6 +55,7 @@ fn account_info(row: &AnyRow, start: usize) -> Result<AccountInfo, StoreError> {
         admin: flag(row, start + 3)?,
         disabled: flag(row, start + 4)?,
         demo: flag(row, start + 5)?,
+        active_sessions: 0,
     })
 }
 
@@ -180,13 +183,28 @@ impl DirectoryStore for Scoped {
 
     fn accounts(&self) -> StoreFuture<Vec<AccountInfo>> {
         self.run(|this| async move {
+            let mut conn = this.pool.acquire().await.map_err(db)?;
             let mut accounts = sqlx::query(this.dialect.sql(sql::ACCOUNTS_ALL))
-                .fetch_all(&this.pool)
+                .fetch_all(&mut *conn)
                 .await
                 .map_err(db)?
                 .iter()
                 .map(|row| account_info(row, 0))
                 .collect::<Result<Vec<_>, _>>()?;
+            let counts: HashMap<String, u32> = sqlx::query(this.dialect.sql(sql::SESSIONS_ACTIVE_COUNTS))
+                .bind(unix_now())
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db)?
+                .iter()
+                .map(|row| {
+                    let count = row.try_get::<i64, _>(1).map_err(db)?;
+                    Ok((rows::text(row, 0)?, u32::try_from(count).unwrap_or(u32::MAX)))
+                })
+                .collect::<Result<_, StoreError>>()?;
+            for account in &mut accounts {
+                account.active_sessions = counts.get(account.id.as_str()).copied().unwrap_or(0);
+            }
             accounts.sort_by_key(|account| account.name.to_lowercase());
             Ok(accounts)
         })
@@ -673,6 +691,130 @@ impl DirectoryStore for Scoped {
                 return Err(StoreError::not_found(Entity::McpToken, &id));
             }
             Ok(())
+        })
+    }
+
+    fn sessions(&self) -> StoreFuture<Vec<SessionInfo>> {
+        self.run(|this| async move {
+            let mut sessions = sqlx::query(this.dialect.sql(sql::SESSIONS_OF))
+                .bind(this.account())
+                .bind(unix_now())
+                .fetch_all(&this.pool)
+                .await
+                .map_err(db)?
+                .iter()
+                .map(|row| {
+                    let id = rows::text(row, 0)?;
+                    let row_token_hash = rows::text(row, 1)?;
+                    let kind = SessionKind::parse(&rows::text(row, 2)?);
+                    let user_agent = rows::text(row, 3)?;
+                    let ip_addr = rows::text(row, 4)?;
+                    let created_at = rows::time(row, 5)?;
+                    let last_active_raw = rows::text(row, 6)?;
+                    let last_active_at = if last_active_raw.trim().is_empty() {
+                        created_at
+                    } else {
+                        Timestamp::parse_lenient(&last_active_raw)
+                    };
+                    let expires_at = row.try_get::<i64, _>(7).map_err(db)?;
+                    let current = this.current_token_hash.as_deref() == Some(row_token_hash.as_str());
+                    Ok(SessionInfo {
+                        id,
+                        kind,
+                        user_agent,
+                        ip_addr,
+                        created_at,
+                        last_active_at,
+                        expires_at,
+                        current,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            sessions.sort_by(|a, b| {
+                b.current
+                    .cmp(&a.current)
+                    .then_with(|| b.last_active_at.cmp(&a.last_active_at))
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            Ok(sessions)
+        })
+    }
+
+    fn revoke_session(&self, id: String) -> StoreFuture<()> {
+        self.run(|this| async move {
+            let mut tx = this.pool.begin().await.map_err(db)?;
+            let row = sqlx::query(this.dialect.sql(sql::SESSION_TOKEN_OF))
+                .bind(this.account())
+                .bind(id.clone())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .ok_or_else(|| StoreError::not_found(Entity::Session, &id))?;
+            let target_hash = rows::text(&row, 0)?;
+            if this.current_token_hash.as_deref() == Some(target_hash.as_str()) {
+                return Err(refused(Refusal::CannotRevokeCurrentSession));
+            }
+            let deleted = sqlx::query(this.dialect.sql(sql::SESSION_DELETE_BY_ID))
+                .bind(this.account())
+                .bind(id.clone())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?
+                .rows_affected();
+            if deleted == 0 {
+                return Err(StoreError::not_found(Entity::Session, &id));
+            }
+            tx.commit().await.map_err(db)
+        })
+    }
+
+    fn revoke_other_sessions(&self) -> StoreFuture<u32> {
+        self.run(|this| async move {
+            let mut tx = this.pool.begin().await.map_err(db)?;
+            sqlx::query(this.dialect.sql(sql::SESSIONS_EXPIRED_OF_DELETE))
+                .bind(this.account())
+                .bind(unix_now())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            let done = match &this.current_token_hash {
+                Some(current_hash) => sqlx::query(this.dialect.sql(sql::SESSIONS_OTHER_DELETE))
+                    .bind(this.account())
+                    .bind(current_hash.clone())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?,
+                None => sqlx::query(this.dialect.sql(sql::SESSIONS_OF_DELETE))
+                    .bind(this.account())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?,
+            };
+            tx.commit().await.map_err(db)?;
+            Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
+        })
+    }
+
+    fn revoke_account_sessions(&self, account: AccountId) -> StoreFuture<u32> {
+        self.run(|this| async move {
+            let mut tx = this.pool.begin().await.map_err(db)?;
+            this.require_admin(&mut tx).await?;
+            this.account_info(&mut tx, &account).await?;
+            let id = account.as_str().to_string();
+            sqlx::query(this.dialect.sql(sql::SESSIONS_EXPIRED_OF_DELETE))
+                .bind(id.clone())
+                .bind(unix_now())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            let done = sqlx::query(this.dialect.sql(sql::SESSIONS_OF_DELETE))
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(u32::try_from(done.rows_affected()).unwrap_or(u32::MAX))
         })
     }
 }

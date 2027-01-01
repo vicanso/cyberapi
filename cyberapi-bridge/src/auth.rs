@@ -123,17 +123,24 @@ pub fn session_token(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-/// The account whose session the request carries; 401 without one.
-pub async fn signed_in(store: &SqlStore, headers: &HeaderMap) -> Result<Account, StatusCode> {
+/// The account and SHA-256 token hash whose session the request carries;
+/// 401 without one.
+pub async fn signed_in_session(store: &SqlStore, headers: &HeaderMap) -> Result<(Account, String), StatusCode> {
     let token = session_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    match store.session_account(&hash_token(&token), unix_now()).await {
-        Ok(Some(account)) => Ok(account),
+    let token_hash = hash_token(&token);
+    match store.session_account(&token_hash, unix_now()).await {
+        Ok(Some(account)) => Ok((account, token_hash)),
         Ok(None) => Err(StatusCode::UNAUTHORIZED),
         Err(error) => {
             tracing::error!(%error, "a session could not be checked");
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+/// The account whose session the request carries; 401 without one.
+pub async fn signed_in(store: &SqlStore, headers: &HeaderMap) -> Result<Account, StatusCode> {
+    signed_in_session(store, headers).await.map(|(account, _)| account)
 }
 
 /// An MCP token carried by `Authorization: Bearer cat_…`,

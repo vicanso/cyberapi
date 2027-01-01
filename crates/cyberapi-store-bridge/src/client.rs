@@ -64,6 +64,15 @@ pub fn bridge_address(input: &str) -> Option<String> {
     (!host.is_empty() && !address.chars().any(char::is_whitespace)).then(|| address.to_string())
 }
 
+fn desktop_user_agent() -> String {
+    format!(
+        "CyberAPI/{} ({}; {})",
+        cyberapi_core::version::VERSION,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
 /// The bridge at an address, through `engine`, signed in as `token`.
 #[derive(Clone)]
 pub struct EngineTransport {
@@ -84,6 +93,7 @@ impl EngineTransport {
             ("content-type".to_string(), "application/json".to_string()),
             // Which shape this client keeps projects in (§2.1).
             (model.to_string(), version),
+            ("user-agent".to_string(), desktop_user_agent()),
         ];
         if let Some(encoding) = encoding {
             headers.push(("content-encoding".to_string(), encoding.to_string()));
@@ -344,7 +354,7 @@ async fn exchange(
     url: String,
     body: Vec<u8>,
 ) -> Result<crate::Response, String> {
-    let mut headers = Vec::new();
+    let mut headers = vec![("user-agent".to_string(), desktop_user_agent())];
     if !body.is_empty() {
         headers.push(("content-type".to_string(), "application/json".to_string()));
     }

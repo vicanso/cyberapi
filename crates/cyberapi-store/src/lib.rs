@@ -43,7 +43,8 @@ use cyberapi_core::backup::Backup;
 use cyberapi_core::comments::{ApiComment, CommentMention, MentionAccount, NewComment};
 use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
-    AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
+    AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, SessionInfo, Team,
+    TeamPlace,
 };
 use cyberapi_core::import::ImportItem;
 use cyberapi_core::model::{
@@ -487,6 +488,17 @@ pub trait DirectoryStore: Send + Sync {
     fn issue_mcp_token(&self, input: NewMcpToken) -> StoreFuture<IssuedMcpToken>;
     /// Revokes an MCP token.
     fn revoke_mcp_token(&self, id: McpTokenId) -> StoreFuture<()>;
+    /// Active login sessions of the signed-in account, current session first.
+    fn sessions(&self) -> StoreFuture<Vec<SessionInfo>>;
+    /// Revokes one login session by its id; refuses [`Refusal::CannotRevokeCurrentSession`]
+    /// if it is the caller's own current session.
+    fn revoke_session(&self, id: String) -> StoreFuture<()>;
+    /// Revokes all other active login sessions of the signed-in account,
+    /// returning how many were revoked.
+    fn revoke_other_sessions(&self) -> StoreFuture<u32>;
+    /// Administrators: revokes every active login session of `account`,
+    /// returning how many were revoked.
+    fn revoke_account_sessions(&self, account: AccountId) -> StoreFuture<u32>;
 }
 
 /// Server-only scheduled monitors, encrypted credentials, and notification channels (G7).

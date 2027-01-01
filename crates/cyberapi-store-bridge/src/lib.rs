@@ -28,7 +28,8 @@ use cyberapi_core::ai_actions::{AiChatRequest, ServerAiStatus};
 use cyberapi_core::comments::{ApiComment, CommentMention, MentionAccount, NewComment};
 use cyberapi_core::cookie::{Cookie, CookieScope};
 use cyberapi_core::directory::{
-    AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, Team, TeamPlace,
+    AccountInfo, Grant, Invite, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, SessionInfo, Team,
+    TeamPlace,
 };
 use cyberapi_core::import::ImportItem;
 use cyberapi_core::model::{
@@ -479,6 +480,14 @@ pub enum Call {
     DirectoryRevokeMcpToken {
         id: McpTokenId,
     },
+    DirectorySessions,
+    DirectoryRevokeSession {
+        id: String,
+    },
+    DirectoryRevokeOtherSessions,
+    DirectoryRevokeAccountSessions {
+        account: AccountId,
+    },
     /// G7: server-only scheduled monitors & notification channels.
     MonitorsLoad {
         collection: CollectionId,
@@ -624,6 +633,10 @@ impl Call {
             | Self::DirectoryMcpTokens
             | Self::DirectoryIssueMcpToken { .. }
             | Self::DirectoryRevokeMcpToken { .. }
+            | Self::DirectorySessions
+            | Self::DirectoryRevokeSession { .. }
+            | Self::DirectoryRevokeOtherSessions
+            | Self::DirectoryRevokeAccountSessions { .. }
             | Self::MonitorsLoad { .. }
             | Self::MonitorsCreate { .. }
             | Self::MonitorsUpdate { .. }
@@ -816,6 +829,10 @@ pub async fn dispatch(
         Call::DirectoryMcpTokens => reply(directory.mcp_tokens().await),
         Call::DirectoryIssueMcpToken { input } => reply(directory.issue_mcp_token(input).await),
         Call::DirectoryRevokeMcpToken { id } => reply(directory.revoke_mcp_token(id).await),
+        Call::DirectorySessions => reply(directory.sessions().await),
+        Call::DirectoryRevokeSession { id } => reply(directory.revoke_session(id).await),
+        Call::DirectoryRevokeOtherSessions => reply(directory.revoke_other_sessions().await),
+        Call::DirectoryRevokeAccountSessions { account } => reply(directory.revoke_account_sessions(account).await),
         Call::MonitorsLoad { collection } => reply(monitors.load(collection).await),
         Call::MonitorsCreate { collection, input } => reply(monitors.create(collection, input).await),
         Call::MonitorsUpdate { collection, id, input } => reply(monitors.update(collection, id, input).await),
@@ -1010,6 +1027,22 @@ impl DirectoryStore for BridgeStore {
 
     fn revoke_mcp_token(&self, id: McpTokenId) -> StoreFuture<()> {
         self.call(Call::DirectoryRevokeMcpToken { id })
+    }
+
+    fn sessions(&self) -> StoreFuture<Vec<SessionInfo>> {
+        self.call(Call::DirectorySessions)
+    }
+
+    fn revoke_session(&self, id: String) -> StoreFuture<()> {
+        self.call(Call::DirectoryRevokeSession { id })
+    }
+
+    fn revoke_other_sessions(&self) -> StoreFuture<u32> {
+        self.call(Call::DirectoryRevokeOtherSessions)
+    }
+
+    fn revoke_account_sessions(&self, account: AccountId) -> StoreFuture<u32> {
+        self.call(Call::DirectoryRevokeAccountSessions { account })
     }
 }
 

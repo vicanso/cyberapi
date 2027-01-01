@@ -4,14 +4,13 @@
 //! this.
 
 use crate::states::{ServerEvent, ServerState, ServerStatus, SignInFailure};
-use crate::views::open_self_check_dialog;
 use crate::views::settings::setting_row;
+use crate::views::{open_self_check_dialog, open_sessions_dialog};
 use cyberapi_store_bridge::SignInError;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     Window, div,
@@ -175,23 +174,37 @@ impl Render for ServerSection {
                         login = me.account.name
                     )
                 };
-                vec![setting_row(
-                    t!("server.account").to_string(),
-                    Some(account.to_string()),
-                    h_flex()
-                        .gap_2()
-                        .when(me.account.admin, |row| {
-                            row.child(
-                                Button::new("server-self-check")
-                                    .outline()
-                                    .small()
-                                    .label(t!("self_check.menu").to_string())
-                                    .on_click(|_, window, cx| open_self_check_dialog(window, cx)),
-                            )
-                        })
-                        .child(self.sign_out_button()),
-                    cx,
-                )]
+                let mut rows = vec![
+                    setting_row(
+                        t!("server.account").to_string(),
+                        Some(account.to_string()),
+                        self.sign_out_button(),
+                        cx,
+                    ),
+                    setting_row(
+                        t!("sessions.title").to_string(),
+                        Some(t!("sessions.server_row_desc").to_string()),
+                        Button::new("server-sessions")
+                            .outline()
+                            .small()
+                            .label(t!("sessions.menu").to_string())
+                            .on_click(|_, window, cx| open_sessions_dialog(window, cx)),
+                        cx,
+                    ),
+                ];
+                if me.account.admin {
+                    rows.push(setting_row(
+                        t!("self_check.title").to_string(),
+                        Some(t!("self_check.description").to_string()),
+                        Button::new("server-self-check")
+                            .outline()
+                            .small()
+                            .label(t!("self_check.menu").to_string())
+                            .on_click(|_, window, cx| open_self_check_dialog(window, cx)),
+                        cx,
+                    ));
+                }
+                rows
             }
             ServerStatus::Unreachable(reason) => {
                 let state = self.state.clone();

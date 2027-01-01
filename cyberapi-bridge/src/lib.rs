@@ -68,7 +68,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Json, Request, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
-use cyberapi_core::directory::{valid_account_name, valid_password};
+use cyberapi_core::directory::{SessionKind, valid_account_name, valid_password};
 use cyberapi_core::version::MODEL;
 use cyberapi_http::{HttpEngine, PreparedRequest, Watch, stop_signal};
 use cyberapi_service::ScriptEngine;
@@ -78,7 +78,7 @@ use cyberapi_store_bridge::{
     MODEL_HEADER, PRESENCE_PATH, Reply, SELF_CHECK_PATH, SEND_PATH, SEND_STREAM_PATH, SOURCE_SYNC_STATUS_PATH,
     STORE_PATH, SendReply, StreamReply, dispatch, refused_as_too_old,
 };
-use cyberapi_store_sql::{Acceptance, Account, NewAccount, SqlStore};
+use cyberapi_store_sql::{Acceptance, Account, NewAccount, NewSession, SqlStore};
 use futures::StreamExt as _;
 use in_flight::InFlight;
 pub use in_flight::MAX_SENDS;
@@ -153,6 +153,37 @@ struct Inner {
     allow_targets: Vec<String>,
     /// Ephemeral active-API teammate presence table for this bridge process.
     presence: Arc<presence::PresenceRegistry>,
+}
+
+pub(crate) struct SessionOrigin {
+    pub(crate) kind: SessionKind,
+    pub(crate) user_agent: String,
+    pub(crate) ip_addr: String,
+}
+
+impl SessionOrigin {
+    pub(crate) fn from_request(kind: SessionKind, headers: &HeaderMap, extensions: &Extensions) -> Self {
+        Self {
+            kind,
+            user_agent: user_agent(headers),
+            ip_addr: client_ip(extensions),
+        }
+    }
+}
+
+pub(crate) fn client_ip(extensions: &Extensions) -> String {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(from)| from.ip().to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn user_agent(headers: &HeaderMap) -> String {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(|ua| ua.trim().chars().take(200).collect())
+        .unwrap_or_default()
 }
 
 impl Bridge {
@@ -473,9 +504,9 @@ impl Bridge {
     /// new session — or, for a `bearer` client, the session's token. A
     /// session not `remember`ed has a cookie that ends with the browser, and
     /// a shorter life on the bridge; a bearer session is always kept.
-    async fn sign_in(&self, account: Account, bearer: bool, remember: bool) -> Response {
+    async fn sign_in(&self, account: Account, bearer: bool, remember: bool, origin: SessionOrigin) -> Response {
         let kept = remember || bearer;
-        match self.issue_session(&account, kept).await {
+        match self.issue_session(&account, kept, origin).await {
             Ok(token) if bearer => Json(BearerSession { token }).into_response(),
             Ok(token) => {
                 let cookie = session_cookie(
@@ -494,13 +525,26 @@ impl Bridge {
     /// or hands the token to a client that keeps it. Single sign-on always
     /// keeps the session. The error is boxed: an axum `Response` is larger
     /// than clippy allows in a `Result`.
-    async fn issue_session(&self, account: &Account, kept: bool) -> Result<String, Box<Response>> {
+    async fn issue_session(
+        &self,
+        account: &Account,
+        kept: bool,
+        origin: SessionOrigin,
+    ) -> Result<String, Box<Response>> {
         let token = new_token().map_err(|error| Box::new(internal(error)))?;
         let lifetime = if kept { KEPT_SESSION } else { UNKEPT_SESSION };
         let expires_at = auth::unix_now() + lifetime;
+        let token_hash = hash_token(&token);
         self.inner
             .store
-            .create_session(&hash_token(&token), &account.id, expires_at)
+            .create_session_with(NewSession {
+                token_hash: &token_hash,
+                account: &account.id,
+                expires_at,
+                kind: origin.kind,
+                user_agent: &origin.user_agent,
+                ip_addr: &origin.ip_addr,
+            })
             .await
             .map_err(|error| Box::new(internal(error)))?;
         Ok(token)
@@ -625,7 +669,12 @@ fn already_set_up() -> Response {
 
 /// The first administrator, made with the setup token — which counts only
 /// while there is no account at all. Of two setups at once, one makes it.
-async fn setup(State(bridge): State<Bridge>, extensions: Extensions, Json(form): Json<SetupForm>) -> Response {
+async fn setup(
+    State(bridge): State<Bridge>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    Json(form): Json<SetupForm>,
+) -> Response {
     match bridge.inner.store.account_count().await {
         Ok(0) => {}
         Ok(_) => return already_set_up(),
@@ -674,7 +723,8 @@ async fn setup(State(bridge): State<Bridge>, extensions: Extensions, Json(form):
         display_name,
         admin: true,
     };
-    bridge.sign_in(account, false, form.remember).await
+    let origin = SessionOrigin::from_request(SessionKind::Web, &headers, &extensions);
+    bridge.sign_in(account, false, form.remember, origin).await
 }
 
 fn check_new_account(name: &str, password: &str) -> Result<(), &'static str> {
@@ -687,7 +737,12 @@ fn check_new_account(name: &str, password: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-async fn login(State(bridge): State<Bridge>, extensions: Extensions, Json(form): Json<LoginForm>) -> Response {
+async fn login(
+    State(bridge): State<Bridge>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    Json(form): Json<LoginForm>,
+) -> Response {
     let name = Key::name(&form.name);
     let keys: Vec<Key> = [Some(name.clone()), address(&extensions)]
         .into_iter()
@@ -713,7 +768,13 @@ async fn login(State(bridge): State<Bridge>, extensions: Extensions, Json(form):
     match account {
         Some(account) if verified => {
             bridge.inner.throttle.succeeded(&name);
-            bridge.sign_in(account, form.bearer, form.remember).await
+            let kind = if form.bearer {
+                SessionKind::Desktop
+            } else {
+                SessionKind::Web
+            };
+            let origin = SessionOrigin::from_request(kind, &headers, &extensions);
+            bridge.sign_in(account, form.bearer, form.remember, origin).await
         }
         _ => {
             bridge.inner.throttle.failed(&keys, Instant::now());
@@ -755,7 +816,12 @@ struct AcceptForm {
 
 /// The account an invitation asks for, made and signed in. Nothing is made
 /// for an invitation used, revoked or run out, or a name already taken.
-async fn accept_invite(State(bridge): State<Bridge>, extensions: Extensions, Json(form): Json<AcceptForm>) -> Response {
+async fn accept_invite(
+    State(bridge): State<Bridge>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    Json(form): Json<AcceptForm>,
+) -> Response {
     let keys: Vec<Key> = address(&extensions).into_iter().collect();
     if let Some(refused) = throttled(&bridge, &keys) {
         return refused;
@@ -766,7 +832,10 @@ async fn accept_invite(State(bridge): State<Bridge>, extensions: Extensions, Jso
         password: form.password,
     };
     match bridge.inner.store.accept_invite(&form.token, acceptance).await {
-        Ok(account) => bridge.sign_in(account, false, form.remember).await,
+        Ok(account) => {
+            let origin = SessionOrigin::from_request(SessionKind::Web, &headers, &extensions);
+            bridge.sign_in(account, false, form.remember, origin).await
+        }
         Err(error) => invite_refused(&bridge, &keys, error),
     }
 }
@@ -816,8 +885,8 @@ async fn session(State(bridge): State<Bridge>, headers: HeaderMap) -> Response {
 
 /// One store call, on the signed-in account's view of the store.
 async fn store_call(State(bridge): State<Bridge>, headers: HeaderMap, Json(call): Json<Call>) -> Response {
-    let account = match signed_in(&bridge.inner.store, &headers).await {
-        Ok(account) => account,
+    let (account, token_hash) = match auth::signed_in_session(&bridge.inner.store, &headers).await {
+        Ok(found) => found,
         Err(status) => return status.into_response(),
     };
     // A client keeping projects in an older shape reads them but does not
@@ -829,7 +898,10 @@ async fn store_call(State(bridge): State<Bridge>, headers: HeaderMap, Json(call)
         })
     } else {
         let storage = bridge.inner.store.scoped(account.id.clone());
-        let directory = bridge.inner.store.directory(account.id.clone());
+        let directory = bridge
+            .inner
+            .store
+            .directory_with_session(account.id.clone(), token_hash);
         let versions = bridge.inner.store.versions(account.id.clone());
         let comments = bridge.inner.store.comments(account.id.clone());
         let monitors = bridge.inner.store.monitors(account.id);

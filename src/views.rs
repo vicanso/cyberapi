@@ -27,6 +27,7 @@ mod pick;
 mod runtime_vars_section;
 mod self_check_dialog;
 mod server_section;
+mod sessions_dialog;
 mod settings;
 mod shortcuts_dialog;
 mod side_drawer;
@@ -63,6 +64,7 @@ pub use mcp_dialog::open_mcp_dialog;
 pub use mentions_popover::mentions_chip;
 pub use password_dialog::open_password_dialog;
 pub use self_check_dialog::open_self_check_dialog;
+pub use sessions_dialog::open_sessions_dialog;
 #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 pub use settings::is_settings_window;
 pub use settings::open_settings;

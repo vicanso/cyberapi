@@ -413,4 +413,18 @@ async fn single_sign_on_links_an_invited_account() {
     )
     .await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
+
+    // Web OIDC created Web sessions; desktop OIDC poll created a Desktop session.
+    let (ada_acc, _) = bridge.store().find_login(&email).await.expect("find").expect("ada");
+    let sessions = bridge.store().directory(ada_acc.id).sessions().await.expect("sessions");
+    assert!(
+        sessions
+            .iter()
+            .any(|s| s.kind == cyberapi_core::directory::SessionKind::Web)
+    );
+    assert!(
+        sessions
+            .iter()
+            .any(|s| s.kind == cyberapi_core::directory::SessionKind::Desktop)
+    );
 }

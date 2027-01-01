@@ -1978,3 +1978,249 @@ async fn comments_and_mentions_over_bridge() {
     )
     .await;
 }
+
+async fn send_with_meta(
+    router: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    ua: Option<&str>,
+    ip: Option<std::net::IpAddr>,
+    body: Option<Value>,
+) -> (StatusCode, Option<String>, String) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    if let Some(ua) = ua {
+        request = request.header(header::USER_AGENT, ua);
+    }
+    let mut request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .expect("a request");
+    if let Some(ip) = ip {
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(ip, 44321)));
+    }
+    let response = router.clone().oneshot(request).await.expect("an answer");
+    let status = response.status();
+    let set_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = response.into_body().collect().await.expect("a body").to_bytes();
+    (status, set_cookie, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn sessions_capture_metadata_and_revoke_over_bridge() {
+    use cyberapi_core::directory::SessionKind;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let Some(bridge) = fresh_bridge().await else { return };
+    let router = bridge.router(None);
+    let setup_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+    let web_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 11));
+    let (status, set_cookie, body) = send_with_meta(
+        &router,
+        "POST",
+        "/v1/setup",
+        None,
+        Some(setup_ua),
+        Some(web_ip),
+        Some(json!({"token": SETUP_TOKEN, "name": "admin", "password": "long enough"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let web_cookie = cookie_pair(&set_cookie.expect("web cookie"));
+
+    // Sign in with bearer: true (Desktop session) with explicit UA + ConnectInfo IP.
+    let desktop_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 44));
+    let (status, _, desktop_body) = send_with_meta(
+        &router,
+        "POST",
+        "/v1/login",
+        None,
+        Some("CyberAPI/0.10.0 (macos; aarch64)"),
+        Some(desktop_ip),
+        Some(json!({"name": "admin", "password": "long enough", "bearer": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{desktop_body}");
+    let desktop_token = serde_json::from_str::<Value>(&desktop_body).expect("json")["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    let admin_web = BridgeStore::new(Arc::new(RouterTransport {
+        router: router.clone(),
+        cookie: web_cookie.clone(),
+        model: Some(MODEL),
+    }))
+    .directory();
+
+    let sessions = admin_web.sessions().await.expect("sessions");
+    assert_eq!(sessions.len(), 2);
+    let serialized = serde_json::to_string(&sessions).expect("serialize");
+    assert!(!serialized.contains("tokenHash") && !serialized.contains(&desktop_token));
+
+    let current = sessions.iter().find(|s| s.current).expect("current web");
+    let desktop = sessions.iter().find(|s| !s.current).expect("desktop");
+    assert_eq!(current.kind, SessionKind::Web);
+    assert_eq!(current.user_agent, setup_ua);
+    assert_eq!(current.ip_addr, "198.51.100.11");
+    assert_eq!(desktop.kind, SessionKind::Desktop);
+    assert_eq!(desktop.user_agent, "CyberAPI/0.10.0 (macos; aarch64)");
+    assert_eq!(desktop.ip_addr, "203.0.113.44");
+
+    // Current session cannot be revoked via revoke_session.
+    assert_eq!(
+        admin_web.revoke_session(current.id.clone()).await,
+        Err(StoreError::Refused {
+            reason: Refusal::CannotRevokeCurrentSession,
+        })
+    );
+
+    // Revoking the desktop session immediately rejects its bearer token with 401.
+    admin_web
+        .revoke_session(desktop.id.clone())
+        .await
+        .expect("revoke desktop");
+    let check_bearer = |token: &str| {
+        let router = router.clone();
+        let auth = format!("Bearer {token}");
+        async move {
+            let req = Request::builder()
+                .uri("/v1/session")
+                .header(header::AUTHORIZATION, auth)
+                .body(Body::empty())
+                .expect("req");
+            router.oneshot(req).await.expect("resp").status()
+        }
+    };
+    assert_eq!(check_bearer(&desktop_token).await, StatusCode::UNAUTHORIZED);
+    let (status, ..) = send(&router, "GET", "/v1/session", Some(&web_cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "web session remains valid");
+
+    // Issue two more bearer sessions (without ConnectInfo, testing "" fallback) and revoke others.
+    let mut extra_tokens = Vec::new();
+    for _ in 0..2 {
+        let (status, _, body) = send(
+            &router,
+            "POST",
+            "/v1/login",
+            None,
+            Some(json!({"name": "admin", "password": "long enough", "bearer": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        extra_tokens.push(
+            serde_json::from_str::<Value>(&body).expect("json")["token"]
+                .as_str()
+                .expect("token")
+                .to_string(),
+        );
+    }
+    assert_eq!(admin_web.revoke_other_sessions().await.expect("revoke others"), 2);
+    for token in &extra_tokens {
+        assert_eq!(check_bearer(token).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(admin_web.sessions().await.expect("only current left").len(), 1);
+}
+
+#[tokio::test]
+async fn admin_force_sign_out_revokes_account_sessions_and_refuses_non_admin() {
+    let Some(bridge) = fresh_bridge().await else { return };
+    let (router, admin_cookie) = signed_in_router(&bridge).await;
+    let admin = BridgeStore::new(Arc::new(RouterTransport {
+        router: router.clone(),
+        cookie: admin_cookie,
+        model: Some(MODEL),
+    }))
+    .directory();
+
+    let invited = admin.create_invite(None).await.expect("invite");
+    let (status, set_cookie, body) = send_with_meta(
+        &router,
+        "POST",
+        "/v1/invite/accept",
+        None,
+        Some("Mozilla/5.0 Firefox/133.0"),
+        None,
+        Some(json!({
+            "token": invited.token,
+            "name": "erin",
+            "displayName": "Erin",
+            "password": "erins password"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let erin_cookie = cookie_pair(&set_cookie.expect("erin cookie"));
+
+    let (status, _, body) = send(
+        &router,
+        "POST",
+        "/v1/login",
+        None,
+        Some(json!({"name": "erin", "password": "erins password", "bearer": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let erin_bearer = serde_json::from_str::<Value>(&body).expect("json")["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    let erin_dir = BridgeStore::new(Arc::new(RouterTransport {
+        router: router.clone(),
+        cookie: erin_cookie.clone(),
+        model: Some(MODEL),
+    }))
+    .directory();
+    let admin_id = admin.me().await.expect("admin me").account.id;
+    let erin_id = erin_dir.me().await.expect("erin me").account.id;
+
+    // Non-admin cannot force sign out another account.
+    assert_eq!(
+        erin_dir.revoke_account_sessions(admin_id).await,
+        Err(StoreError::Refused {
+            reason: Refusal::AdminOnly,
+        })
+    );
+
+    let accounts = admin.accounts().await.expect("accounts");
+    assert_eq!(
+        accounts.iter().find(|a| a.id == erin_id).expect("erin").active_sessions,
+        2
+    );
+
+    assert_eq!(
+        admin
+            .revoke_account_sessions(erin_id.clone())
+            .await
+            .expect("force sign out"),
+        2
+    );
+    let accounts = admin.accounts().await.expect("accounts after");
+    assert_eq!(
+        accounts.iter().find(|a| a.id == erin_id).expect("erin").active_sessions,
+        0
+    );
+
+    let (status, ..) = send(&router, "GET", "/v1/session", Some(&erin_cookie), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let bearer_req = Request::builder()
+        .uri("/v1/session")
+        .header(header::AUTHORIZATION, format!("Bearer {erin_bearer}"))
+        .body(Body::empty())
+        .expect("req");
+    let bearer_resp = router.oneshot(bearer_req).await.expect("resp");
+    assert_eq!(bearer_resp.status(), StatusCode::UNAUTHORIZED);
+}

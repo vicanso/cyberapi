@@ -33,7 +33,9 @@ pub use source_sync::{PROJECT_SCOPE, SOURCE_SYNC_ACTOR, ScheduledSource, SourceS
 pub use sql::Dialect;
 
 use cyberapi_core::access::{CollectionRole, Grantee, TeamRole};
-use cyberapi_core::directory::{AccountInfo, InviteInfo, McpToken, invite_needs, valid_account_name, valid_password};
+use cyberapi_core::directory::{
+    AccountInfo, InviteInfo, McpToken, SessionKind, invite_needs, valid_account_name, valid_password,
+};
 use cyberapi_core::{AccountId, CollectionId, TeamId, Timestamp};
 use cyberapi_store::{DirectoryStore, Refusal, Storage, StoreError, VersionStore};
 use directory::NoPasswords;
@@ -88,7 +90,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// An account made with an invitation (`docs/server-sync.md` §5): what its
+/// Metadata recorded when creating a login session.
+pub struct NewSession<'a> {
+    pub token_hash: &'a str,
+    pub account: &'a AccountId,
+    pub expires_at: i64,
+    pub kind: SessionKind,
+    pub user_agent: &'a str,
+    pub ip_addr: &'a str,
+}
+
+/// An invitation made with an invitation (`docs/server-sync.md` §5): what its
 /// owner chose. The password is hashed by the store's `Passwords`.
 #[derive(Clone, Debug, Default)]
 pub struct Acceptance {
@@ -252,6 +264,12 @@ impl SqlStore {
     /// One account's view of the accounts and teams (§9.4).
     pub fn directory(&self, account: AccountId) -> Arc<dyn DirectoryStore> {
         Arc::new(Scoped::new(self.clone(), account))
+    }
+
+    /// One account's view of the accounts, teams, and sessions (§9.4), knowing
+    /// which session token hash the caller signed in with.
+    pub fn directory_with_session(&self, account: AccountId, current_token_hash: String) -> Arc<dyn DirectoryStore> {
+        Arc::new(Scoped::with_session(self.clone(), account, current_token_hash))
     }
 
     /// G4: one account's view of the projects' versions.
@@ -569,11 +587,33 @@ impl SqlStore {
         account: &AccountId,
         expires_at: i64,
     ) -> Result<(), StoreError> {
+        self.create_session_with(NewSession {
+            token_hash,
+            account,
+            expires_at,
+            kind: SessionKind::Web,
+            user_agent: "",
+            ip_addr: "",
+        })
+        .await
+    }
+
+    /// A login with explicit client kind, user-agent, and IP metadata.
+    pub async fn create_session_with(&self, session: NewSession<'_>) -> Result<(), StoreError> {
+        let id = cyberapi_store::new_ulid();
+        let created_at = now().to_rfc3339();
+        let user_agent: String = session.user_agent.trim().chars().take(200).collect();
+        let ip_addr: String = session.ip_addr.trim().chars().take(64).collect();
         sqlx::query(self.dialect.sql(sql::SESSION_INSERT))
-            .bind(token_hash.to_string())
-            .bind(account.as_str().to_string())
-            .bind(expires_at)
-            .bind(now().to_rfc3339())
+            .bind(session.token_hash.to_string())
+            .bind(session.account.as_str().to_string())
+            .bind(session.expires_at)
+            .bind(created_at.clone())
+            .bind(id)
+            .bind(session.kind.as_str())
+            .bind(user_agent)
+            .bind(ip_addr)
+            .bind(created_at)
             .execute(&self.pool)
             .await
             .map_err(db)?;
@@ -581,7 +621,8 @@ impl SqlStore {
     }
 
     /// Whose login `token_hash` is, while it lasts (`now` in unix seconds)
-    /// and the account is enabled.
+    /// and the account is enabled. Throttles `last_active_at` updates to at
+    /// most once every 300 seconds.
     pub async fn session_account(&self, token_hash: &str, now: i64) -> Result<Option<Account>, StoreError> {
         let row = sqlx::query(self.dialect.sql(sql::SESSION_ACCOUNT))
             .bind(token_hash.to_string())
@@ -589,7 +630,27 @@ impl SqlStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?;
-        row.map(|row| account(&row)).transpose()
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let found = account(&row)?;
+        let last_active_raw = rows::text(&row, 4)?;
+        let should_touch = if last_active_raw.trim().is_empty() {
+            true
+        } else {
+            let last_active = Timestamp::parse_lenient(&last_active_raw).as_second();
+            now.checked_sub(last_active).is_some_and(|delta| delta >= 300)
+        };
+        if should_touch {
+            let active_at = Timestamp::from_unix(now).to_rfc3339();
+            sqlx::query(self.dialect.sql(sql::SESSION_TOUCH_ACTIVE))
+                .bind(active_at)
+                .bind(token_hash.to_string())
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+        }
+        Ok(Some(found))
     }
 
     /// The enabled account an MCP token signs in as while it lasts (`now` in

@@ -4,7 +4,7 @@
 //! here creates an account. The client secret, the PKCE verifier and the
 //! one-time bearer token never leave this process.
 
-use super::Bridge;
+use super::{Bridge, SessionOrigin};
 use crate::auth::{cookie, same_secret, session_cookie};
 use axum::Json;
 use axum::extract::{Query, State};
@@ -12,6 +12,7 @@ use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use cyberapi_core::directory::SessionKind;
 use cyberapi_core::model::HttpMethod;
 use cyberapi_core::prefs::Timeouts;
 use cyberapi_http::{HttpEngine, PreparedRequest};
@@ -182,6 +183,7 @@ impl Fail {
 #[derive(Clone, Debug)]
 enum Outcome {
     Token(String),
+    Account(Account),
     Failed(Fail),
 }
 
@@ -197,9 +199,16 @@ struct Pending {
     nonce: String,
     bearer: bool,
     redirect: String,
+    user_agent: String,
     from: Option<IpAddr>,
     at: Instant,
     stage: Stage,
+}
+
+struct TakenOutcome {
+    outcome: Outcome,
+    user_agent: String,
+    from: Option<IpAddr>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -287,12 +296,21 @@ impl Service {
         lock(&self.pending).remove(state);
     }
 
-    fn take(&self, state: &str) -> Option<Outcome> {
+    fn take(&self, state: &str) -> Option<TakenOutcome> {
         let mut pending = lock(&self.pending);
         forget_in(&mut pending, Instant::now());
         match pending.get(state).map(|entry| entry.stage.clone()) {
-            Some(Stage::Settled(_)) => match pending.remove(state).map(|entry| entry.stage) {
-                Some(Stage::Settled(outcome)) => Some(outcome),
+            Some(Stage::Settled(_)) => match pending.remove(state) {
+                Some(Pending {
+                    stage: Stage::Settled(outcome),
+                    user_agent,
+                    from,
+                    ..
+                }) => Some(TakenOutcome {
+                    outcome,
+                    user_agent,
+                    from,
+                }),
                 _ => None,
             },
             _ => None,
@@ -403,6 +421,7 @@ pub(super) async fn start(
         nonce: nonce.clone(),
         bearer: form.bearer,
         redirect: redirect.clone(),
+        user_agent: super::user_agent(&headers),
         from,
         at: Instant::now(),
         stage: Stage::Ready,
@@ -494,13 +513,17 @@ pub(super) async fn callback(
     };
     let code = query.code.unwrap_or_default();
     let outcome = match exchange(&bridge, oidc, &code, &verifier, &nonce, &redirect).await {
-        Ok(account) => match bridge.issue_session(&account, true).await {
-            Ok(token) => Outcome::Token(token),
-            Err(response) => {
-                oidc.settle(state, Outcome::Failed(Fail::Failed));
-                return *response;
+        Ok(account) if bearer => Outcome::Account(account),
+        Ok(account) => {
+            let origin = SessionOrigin::from_request(SessionKind::Web, &headers, &extensions);
+            match bridge.issue_session(&account, true, origin).await {
+                Ok(token) => Outcome::Token(token),
+                Err(response) => {
+                    oidc.settle(state, Outcome::Failed(Fail::Failed));
+                    return *response;
+                }
             }
-        },
+        }
         Err(fail) => {
             bridge.count_failure(&extensions);
             Outcome::Failed(fail)
@@ -509,7 +532,12 @@ pub(super) async fn callback(
     bridge.done(oidc, state, bearer, outcome)
 }
 
-pub(super) async fn poll(State(bridge): State<Bridge>, Query(query): Query<PollQuery>) -> Response {
+pub(super) async fn poll(
+    State(bridge): State<Bridge>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    Query(query): Query<PollQuery>,
+) -> Response {
     let Some(oidc) = bridge.inner.oidc.as_ref() else {
         return (StatusCode::NOT_FOUND, "single sign-on is not set up").into_response();
     };
@@ -520,8 +548,35 @@ pub(super) async fn poll(State(bridge): State<Bridge>, Query(query): Query<PollQ
         return (StatusCode::ACCEPTED, Json(Still { pending: true })).into_response();
     }
     match oidc.take(state) {
-        Some(Outcome::Token(token)) => Json(BearerSession { token }).into_response(),
-        Some(Outcome::Failed(fail)) => (fail.status(), fail.text()).into_response(),
+        Some(TakenOutcome {
+            outcome: Outcome::Account(account),
+            user_agent: start_ua,
+            from: start_from,
+        }) => {
+            let ua = super::user_agent(&headers);
+            let ip = super::client_ip(&extensions);
+            let origin = SessionOrigin {
+                kind: SessionKind::Desktop,
+                user_agent: if ua.is_empty() { start_ua } else { ua },
+                ip_addr: if ip.is_empty() {
+                    start_from.map(|addr| addr.to_string()).unwrap_or_default()
+                } else {
+                    ip
+                },
+            };
+            match bridge.issue_session(&account, true, origin).await {
+                Ok(token) => Json(BearerSession { token }).into_response(),
+                Err(response) => *response,
+            }
+        }
+        Some(TakenOutcome {
+            outcome: Outcome::Token(token),
+            ..
+        }) => Json(BearerSession { token }).into_response(),
+        Some(TakenOutcome {
+            outcome: Outcome::Failed(fail),
+            ..
+        }) => (fail.status(), fail.text()).into_response(),
         None => (StatusCode::NOT_FOUND, FAILED).into_response(),
     }
 }
@@ -859,11 +914,12 @@ impl Bridge {
 
     fn finish(&self, bearer: bool, outcome: Outcome) -> Response {
         if bearer {
-            let signed_in = matches!(outcome, Outcome::Token(_));
+            let signed_in = matches!(outcome, Outcome::Token(_) | Outcome::Account(_));
             return html_page(signed_in);
         }
         match outcome {
             Outcome::Token(token) => self.redirect(None, Some(&token)),
+            Outcome::Account(_) => self.web_fail(Fail::Failed),
             Outcome::Failed(Fail::Provider) => {
                 let mut response = (StatusCode::BAD_GATEWAY, PROVIDER).into_response();
                 let cookie = state_cookie("", 0, self.inner.secure_cookie, &self.cookie_path());

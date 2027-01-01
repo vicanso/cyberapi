@@ -147,6 +147,7 @@ On the desktop, back up and restore in the same format as the earlier Tauri app.
 - A system administrator sees a live **Deployment self-check** dialog on first sign-in (and anytime from the Settings menu) verifying the database, `--allow-target` ranges, OIDC, Git mirror push reachability, AI endpoint, and scheduled monitor scheduler, with direct links to deployment docs.
 - Project **Notification channels** (*0.7.1*, shared with scheduled monitors) send a summary when a server project syncs changes (who synced, plus added / removed / modified / moved counts, without secret or variable values) and a deep link to compare that version over Webhook, Feishu, DingTalk, WeCom, or Slack.
 - When the server is set up for OpenID Connect (*0.4.1*), the sign-in page and the desktop offer single sign-on. An invited account whose name is that person's email is linked on the first sign-in. The password still works.
+- Signed-in users can view their active Web and Desktop sessions (**Active sessions…** in the account menu or desktop **Settings → Server**) with device/browser summaries, IP addresses, last active times, and expiry, sign out individual devices or all other devices, and system administrators can see active session counts and **Force sign out** any account in **Accounts…**.
 
 ## AI assistants
 
