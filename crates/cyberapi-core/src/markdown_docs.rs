@@ -17,7 +17,7 @@ use crate::model::{
     ApiSetting, ApiStatus, Collection, ContentType, Environment, Example, HttpMethod, Variable, VariableCategory,
     split_env_prefix,
 };
-use crate::schema_docs::{SchemaField, fields_of_schema};
+use crate::schema_docs::{SchemaField, fields_of_schema_with_schemas};
 use crate::tree::{Tree, TreeData};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -156,7 +156,12 @@ fn render_scope(
         entries: &mut toc,
     };
     collect_toc(data, &tree, &top, &prefixes, &[], 0, &mut toc_acc);
-    if toc.iter().filter(|(_, _, is_api)| *is_api).count() >= 2 {
+    let model_toc = crate::docs_models::models_toc_entries(&data.settings.schemas, &mut |heading| {
+        unique_slug(heading, toc_acc.slugs)
+    });
+    let show_toc = toc.iter().filter(|(_, _, is_api)| *is_api).count() >= 2 || !model_toc.is_empty();
+    toc.extend(model_toc);
+    if show_toc {
         let _ = writeln!(out, "## Contents\n");
         for (indent, (label, anchor), _) in toc {
             let pad = "  ".repeat(indent);
@@ -172,6 +177,7 @@ fn render_scope(
         anchors: &api_anchors,
     };
     walk_items(&ctx, &tree, &top, &[], &mut out);
+    out.push_str(&crate::docs_models::render_models_markdown(&data.settings.schemas, 2));
     out.trim_end().to_string() + "\n"
 }
 
@@ -379,7 +385,7 @@ fn render_api_section(
     render_params_md(&params, ctx.anchors, &sub, out);
 
     if let Some(schema_text) = req.request_schema.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(fields) = fields_of_schema(schema_text)
+        && let Ok(fields) = fields_of_schema_with_schemas(schema_text, &data.settings.schemas)
         && !fields.is_empty()
     {
         render_schema_md(&format!("{sub} Request Body Schema"), &fields, out);
@@ -391,7 +397,7 @@ fn render_api_section(
         .assertions
         .iter()
         .find(|a| a.is_active() && a.subject == Subject::Schema)
-        && let Ok(fields) = fields_of_schema(&assertion.expected)
+        && let Ok(fields) = fields_of_schema_with_schemas(&assertion.expected, &data.settings.schemas)
         && !fields.is_empty()
     {
         render_schema_md(&format!("{sub} Response Body Schema"), &fields, out);
@@ -494,8 +500,10 @@ fn render_params_md(rows: &[DocParam], anchors: &HashMap<ItemId, String>, sub: &
     out.push('\n');
 }
 
-fn render_schema_md(heading: &str, fields: &[SchemaField], out: &mut String) {
-    let _ = writeln!(out, "{heading}\n");
+pub(crate) fn render_schema_md(heading: &str, fields: &[SchemaField], out: &mut String) {
+    if !heading.trim().is_empty() {
+        let _ = writeln!(out, "{heading}\n");
+    }
     write_table_row(&["Field", "Type", "Required", "Description"], out);
     write_table_row(&["---", "---", "---", "---"], out);
     for field in fields {
@@ -593,7 +601,7 @@ fn text_lang(ct: ContentType) -> &'static str {
     }
 }
 
-fn code_fence(lang: &str, body: &str, out: &mut String) {
+pub(crate) fn code_fence(lang: &str, body: &str, out: &mut String) {
     let mut max_run = 0usize;
     let mut cur = 0usize;
     for ch in body.chars() {
@@ -1057,5 +1065,44 @@ mod tests {
         assert!(md.contains("> **Deprecated**: This endpoint is deprecated."), "{md}");
         assert!(md.contains("**Tags**: `#auth`, `#v1`"), "{md}");
         assert!(md.contains("**Status**: Released"), "{md}");
+    }
+
+    #[test]
+    fn shared_schemas_render_inline_fields_and_data_models_in_markdown() {
+        let collection = Collection {
+            id: "01PROJ".into(),
+            name: "Models Docs".into(),
+            ..Default::default()
+        };
+        let mut settings = crate::model::ProjectSettings::default();
+        settings.schemas.insert(
+            "User".into(),
+            crate::schemas::SharedSchema {
+                description: "Account model".into(),
+                schema: r#"{"type":"object","required":["email"],"properties":{"email":{"type":"string","description":"Login email"}}}"#.into(),
+            },
+        );
+        let data = TreeData {
+            top_order: vec!["a1".into()],
+            settings,
+            apis: vec![ApiSetting {
+                id: "a1".into(),
+                collection: "01PROJ".into(),
+                name: "Create User".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "/users".into(),
+                    request_schema: Some(r##"{"$ref":"#/components/schemas/User"}"##.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let md = render(&collection, &data, &[], &[]);
+        assert!(md.contains("## Data Models"), "{md}");
+        assert!(md.contains("### User"), "{md}");
+        assert!(md.contains("Account model"), "{md}");
+        assert!(md.contains("Login email"), "{md}");
     }
 }

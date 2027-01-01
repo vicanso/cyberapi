@@ -7,9 +7,10 @@
 //! starter JSON Schema with empty `description` fields ready to fill in.
 
 use crate::faker;
+use crate::schemas::SharedSchema;
 use crate::template::{self, Draws, Inputs};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// How deep nested fields are walked before stopping, so a recursive or
 /// deeply nested schema stays bounded.
@@ -88,7 +89,31 @@ fn is_compatible_type(old_kind: &str, new_kind: &str) -> bool {
 /// B11: compares `old_schema` and `new_schema` and lists removed fields,
 /// changed field types, and newly required fields.
 pub fn breaking_changes_of_schema(old_schema: &str, new_schema: &str) -> Vec<SchemaBreakingChange> {
-    let (Ok(old_fields), Ok(new_fields)) = (fields_of_schema(old_schema), fields_of_schema(new_schema)) else {
+    static EMPTY: BTreeMap<String, SharedSchema> = BTreeMap::new();
+    breaking_changes_of_schema_with_schemas(old_schema, new_schema, &EMPTY)
+}
+
+/// [`breaking_changes_of_schema`], resolving `$ref` against project shared components.
+pub fn breaking_changes_of_schema_with_schemas(
+    old_schema: &str,
+    new_schema: &str,
+    schemas: &BTreeMap<String, SharedSchema>,
+) -> Vec<SchemaBreakingChange> {
+    breaking_changes_between(old_schema, schemas, new_schema, schemas)
+}
+
+/// Compares `old_schema` (resolved against `old_schemas`) with `new_schema`
+/// (resolved against `new_schemas`) to detect removed, retyped, or newly required fields.
+pub fn breaking_changes_between(
+    old_schema: &str,
+    old_schemas: &BTreeMap<String, SharedSchema>,
+    new_schema: &str,
+    new_schemas: &BTreeMap<String, SharedSchema>,
+) -> Vec<SchemaBreakingChange> {
+    let (Ok(old_fields), Ok(new_fields)) = (
+        fields_of_schema_with_schemas(old_schema, old_schemas),
+        fields_of_schema_with_schemas(new_schema, new_schemas),
+    ) else {
         return Vec::new();
     };
     if old_fields.is_empty() {
@@ -147,10 +172,19 @@ pub fn breaking_changes_of_schema(old_schema: &str, new_schema: &str) -> Vec<Sch
 /// why `schema_json` does not read as a JSON Schema. An empty string yields
 /// an empty list.
 pub fn fields_of_schema(schema_json: &str) -> Result<Vec<SchemaField>, String> {
+    static EMPTY: BTreeMap<String, SharedSchema> = BTreeMap::new();
+    fields_of_schema_with_schemas(schema_json, &EMPTY)
+}
+
+/// [`fields_of_schema`], resolving `$ref` against project shared components.
+pub fn fields_of_schema_with_schemas(
+    schema_json: &str,
+    schemas: &BTreeMap<String, SharedSchema>,
+) -> Result<Vec<SchemaField>, String> {
     if schema_json.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let root: Value = serde_json::from_str(schema_json).map_err(|err| err.to_string())?;
+    let root: Value = crate::schemas::with_shared_schemas(schema_json, schemas)?;
     match &root {
         Value::Bool(_) => Ok(Vec::new()),
         Value::Object(_) => {
@@ -173,10 +207,19 @@ pub fn infer_schema(value: &Value) -> Value {
 /// `example`, `default`, `const`, `enum`, `allOf`, `oneOf` / `anyOf`,
 /// internal `#/…` `$ref`s (stopping at cycles), and type / format defaults.
 pub fn sample_of_schema(schema_json: &str) -> Result<Value, String> {
+    static EMPTY: BTreeMap<String, SharedSchema> = BTreeMap::new();
+    sample_of_schema_with_schemas(schema_json, &EMPTY)
+}
+
+/// [`sample_of_schema`], resolving `$ref` against project shared components.
+pub fn sample_of_schema_with_schemas(
+    schema_json: &str,
+    schemas: &BTreeMap<String, SharedSchema>,
+) -> Result<Value, String> {
     if schema_json.trim().is_empty() {
         return Err("the schema is empty".into());
     }
-    let root: Value = serde_json::from_str(schema_json).map_err(|err| err.to_string())?;
+    let root: Value = crate::schemas::with_shared_schemas(schema_json, schemas)?;
     match &root {
         Value::Object(_) => {
             let mut visited = Vec::new();
@@ -190,10 +233,20 @@ pub fn sample_of_schema(schema_json: &str) -> Result<Value, String> {
 /// deterministic for a given `seed` and honoring explicit schema values/ranges
 /// plus field-name Faker inference.
 pub fn mock_of_schema(schema_json: &str, seed: u64) -> Result<Value, String> {
+    static EMPTY: BTreeMap<String, SharedSchema> = BTreeMap::new();
+    mock_of_schema_with_schemas(schema_json, seed, &EMPTY)
+}
+
+/// [`mock_of_schema`], resolving `$ref` against project shared components.
+pub fn mock_of_schema_with_schemas(
+    schema_json: &str,
+    seed: u64,
+    schemas: &BTreeMap<String, SharedSchema>,
+) -> Result<Value, String> {
     if schema_json.trim().is_empty() {
         return Err("the schema is empty".into());
     }
-    let root: Value = serde_json::from_str(schema_json).map_err(|err| err.to_string())?;
+    let root: Value = crate::schemas::with_shared_schemas(schema_json, schemas)?;
     let Value::Object(_) = &root else {
         return Err("a JSON Schema is a JSON object".into());
     };
@@ -299,6 +352,14 @@ fn mock_node(
     out
 }
 
+fn is_cycle_ref(node: &Value, visited: &[String]) -> bool {
+    node.get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_prefix('#'))
+        .map(|pointer| if pointer.is_empty() { "#" } else { pointer })
+        .is_some_and(|key| visited.iter().any(|seen| seen == key))
+}
+
 fn mock_array(
     root: &Value,
     node: &Value,
@@ -311,12 +372,14 @@ fn mock_array(
     let Some(items) = inner.get("items") else {
         return json!([]);
     };
-    let min_items = inner
+    let raw_min = inner
         .get("minItems")
         .or_else(|| node.get("minItems"))
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .clamp(1, 5);
+        .and_then(Value::as_u64);
+    if raw_min.is_none() && is_cycle_ref(items, visited) {
+        return json!([]);
+    }
+    let min_items = raw_min.unwrap_or(1).clamp(1, 5);
     let max_items = inner
         .get("maxItems")
         .or_else(|| node.get("maxItems"))
@@ -479,8 +542,8 @@ fn sample_node(root: &Value, node: &Value, visited: &mut Vec<String>, depth: usi
 
     let out = match primary_type(inner) {
         Some("array") => match inner.get("items") {
-            Some(items) => json!([sample_node(root, items, visited, depth + 1)]),
-            None => json!([]),
+            Some(items) if !is_cycle_ref(items, visited) => json!([sample_node(root, items, visited, depth + 1)]),
+            _ => json!([]),
         },
         Some("string") => match inner
             .get("format")
@@ -502,8 +565,8 @@ fn sample_node(root: &Value, node: &Value, visited: &mut Vec<String>, depth: usi
         Some("boolean") => json!(false),
         Some("null") => Value::Null,
         _ if inner.get("items").is_some() => match inner.get("items") {
-            Some(items) => json!([sample_node(root, items, visited, depth + 1)]),
-            None => json!([]),
+            Some(items) if !is_cycle_ref(items, visited) => json!([sample_node(root, items, visited, depth + 1)]),
+            _ => json!([]),
         },
         _ => json!({}),
     };
@@ -683,6 +746,21 @@ fn has_subfields(root: &Value, node: &Value, visited: &mut Vec<String>) -> bool 
 }
 
 fn type_label(root: &Value, original: &Value, resolved: &Value, extra_nullable: bool) -> String {
+    let mut visited = Vec::new();
+    type_label_depth(root, original, resolved, extra_nullable, &mut visited, 0)
+}
+
+fn type_label_depth(
+    root: &Value,
+    original: &Value,
+    resolved: &Value,
+    extra_nullable: bool,
+    visited: &mut Vec<String>,
+    depth: usize,
+) -> String {
+    if depth >= 6 {
+        return "any".to_string();
+    }
     let mut nullable = extra_nullable
         || original.get("nullable").and_then(Value::as_bool) == Some(true)
         || resolved.get("nullable").and_then(Value::as_bool) == Some(true);
@@ -713,14 +791,14 @@ fn type_label(root: &Value, original: &Value, resolved: &Value, extra_nullable: 
             } else if let Some(branches) = union_branches(root, resolved) {
                 let mut names = Vec::new();
                 for branch in branches {
-                    let mut seen = Vec::new();
-                    let (target, _) = deref(root, branch, &mut seen);
+                    let (target, pushed) = deref(root, branch, visited);
                     let label = target
                         .get("title")
                         .and_then(Value::as_str)
                         .filter(|title| !title.trim().is_empty())
                         .map(str::to_string)
-                        .unwrap_or_else(|| type_label(root, branch, target, false));
+                        .unwrap_or_else(|| type_label_depth(root, branch, target, false, visited, depth + 1));
+                    pop_visited(visited, pushed);
                     if !label.is_empty() && !names.contains(&label) {
                         names.push(label);
                     }
@@ -741,11 +819,15 @@ fn type_label(root: &Value, original: &Value, resolved: &Value, extra_nullable: 
     if base == "array"
         && let Some(items) = resolved.get("items")
     {
-        let mut seen = Vec::new();
-        let (target, _) = deref(root, items, &mut seen);
+        let (target, pushed1) = deref(root, items, visited);
         let (target, item_nullable) = unwrap_nullable(root, target);
-        let (target, _) = deref(root, target, &mut seen);
-        let inner = type_label(root, items, target, item_nullable);
+        let (target, pushed2) = if std::ptr::eq(target, resolved) {
+            (target, 0)
+        } else {
+            deref(root, target, visited)
+        };
+        let inner = type_label_depth(root, items, target, item_nullable, visited, depth + 1);
+        pop_visited(visited, pushed1 + pushed2);
         base = format!("array<{inner}>");
     } else if let Some(format) = resolved
         .get("format")
@@ -1336,5 +1418,49 @@ mod tests {
         assert!((21..=30).contains(&age));
         let tags = first["tags"].as_array().expect("tags");
         assert!((2..=3).contains(&tags.len()));
+    }
+
+    #[test]
+    fn shared_schemas_resolve_in_fields_sample_mock_and_cyclic_array_type_label() {
+        let schemas = BTreeMap::from([
+            (
+                "TreeNode".to_string(),
+                SharedSchema {
+                    description: "Recursive tree".into(),
+                    schema: r##"{"type":"object","required":["name","children"],"properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+                },
+            ),
+            (
+                "NodeList".to_string(),
+                SharedSchema {
+                    description: "Direct cyclic array".into(),
+                    schema: r##"{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/ListSelf"}}}}"##.into(),
+                },
+            ),
+            (
+                "ListSelf".to_string(),
+                SharedSchema {
+                    description: String::new(),
+                    schema: r##"{"type":"array","items":{"$ref":"#/components/schemas/ListSelf"}}"##.into(),
+                },
+            ),
+        ]);
+
+        let tree_ref = r##"{"$ref":"#/components/schemas/TreeNode"}"##;
+        let fields = fields_of_schema_with_schemas(tree_ref, &schemas).expect("fields");
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].name, "name");
+        assert_eq!(fields[1].kind, "array<object>");
+
+        let list_fields = fields_of_schema_with_schemas(r##"{"$ref":"#/components/schemas/NodeList"}"##, &schemas)
+            .expect("cyclic array fields terminate");
+        assert_eq!(list_fields[0].name, "items");
+        assert!(list_fields[0].kind.starts_with("array<"));
+
+        let sample = sample_of_schema_with_schemas(tree_ref, &schemas).expect("sample");
+        let mock = mock_of_schema_with_schemas(tree_ref, 42, &schemas).expect("mock");
+        let validator = crate::schema_cache::validator_with_schemas(tree_ref, &schemas).expect("validator");
+        assert!(validator.is_valid(&sample), "sample should validate: {sample}");
+        assert!(validator.is_valid(&mock), "mock should validate: {mock}");
     }
 }

@@ -294,6 +294,7 @@ impl DocsEditor {
                 .default_value(initial)
         });
         let api = self.api.downgrade();
+        let workspace = self.api.read(cx).workspace().clone();
         let title = if is_request {
             t!("docs.request_schema_title").to_string()
         } else {
@@ -324,6 +325,8 @@ impl DocsEditor {
             let muted = cx.theme().muted_foreground;
             let sample_for_btn = sample.clone();
             let editor_for_infer = editor.clone();
+            let editor_for_ref = editor.clone();
+            let ws_for_ref = workspace.clone();
             let editor_for_fmt = editor.clone();
             let api_for_clear = api.clone();
 
@@ -341,6 +344,7 @@ impl DocsEditor {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
                                         .text_xs()
                                         .text_color(muted)
                                         .child(t!("docs.schema_hint").to_string()),
@@ -349,6 +353,11 @@ impl DocsEditor {
                                     h_flex()
                                         .gap_1()
                                         .flex_none()
+                                        .child(super::schemas_dialog::reference_shared_schema_button(
+                                            "docs-schema-ref",
+                                            editor_for_ref,
+                                            ws_for_ref,
+                                        ))
                                         .when_some(sample_for_btn, |this, sample_val| {
                                             let label = infer_label.clone();
                                             this.child(
@@ -447,7 +456,15 @@ impl DocsEditor {
             Some(schema) => (Some(schema.as_str()), false),
             None => (matched.and_then(|m| m.request_schema.as_deref()), true),
         };
-        let (rows, schema_problem) = docs_fields::collect_input_rows(&request, matched, active_schema, cx);
+        let shared_schemas = self
+            .api
+            .read(cx)
+            .workspace()
+            .upgrade()
+            .map(|ws| ws.read(cx).project_settings().schemas.clone())
+            .unwrap_or_default();
+        let (rows, schema_problem) =
+            docs_fields::collect_input_rows(&request, matched, active_schema, &shared_schemas, cx);
         let empty = rows.is_empty() && schema_problem.is_none();
         v_flex()
             .pt_2()
@@ -523,8 +540,15 @@ impl DocsEditor {
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut schema_problem: Option<String> = None;
+        let shared_schemas = self
+            .api
+            .read(cx)
+            .workspace()
+            .upgrade()
+            .map(|ws| ws.read(cx).project_settings().schemas.clone())
+            .unwrap_or_default();
         if let Some(schema) = &response_schema {
-            match schema_docs::fields_of_schema(schema) {
+            match schema_docs::fields_of_schema_with_schemas(schema, &shared_schemas) {
                 Ok(fields) => {
                     for (index, field) in fields.iter().enumerate() {
                         rows.push(docs_fields::render_schema_field("docs-out-schema", index, field, cx));

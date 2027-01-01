@@ -30,7 +30,7 @@ impl WorkspaceState {
             self.set_folder_source(folder.clone(), Some(url), cx);
         }
         let source = source_of(bundle.source, &parent);
-        self.import_settings(bundle.auth, bundle.environments, source, cx);
+        self.import_settings(bundle.auth, bundle.environments, bundle.schemas, true, source, cx);
         self.apply_imported_scripts(
             parent.as_ref(),
             &bundle.pre_request_script,
@@ -158,7 +158,7 @@ impl WorkspaceState {
         }
         let lost = Arc::new(bundle.lost);
         let source = source_of(bundle.source, &parent);
-        self.import_settings(bundle.auth, bundle.environments, source, cx);
+        self.import_settings(bundle.auth, bundle.environments, bundle.schemas, update, source, cx);
         self.apply_imported_scripts(
             parent.as_ref(),
             &bundle.pre_request_script,
@@ -290,12 +290,21 @@ impl WorkspaceState {
         &mut self,
         auth: Auth,
         environments: Vec<ImportEnvironment>,
+        schemas: std::collections::BTreeMap<String, cyberapi_core::schemas::SharedSchema>,
+        overwrite_schemas: bool,
         source: Option<ImportSource>,
         cx: &mut Context<Self>,
     ) {
         let mut settings = self.data.settings.clone();
         if auth.signs() && !settings.auth.signs() {
             settings.auth = auth;
+        }
+        for (name, schema) in schemas {
+            if overwrite_schemas {
+                settings.schemas.insert(name, schema);
+            } else {
+                settings.schemas.entry(name).or_insert(schema);
+            }
         }
         if let Some(mut source) = source {
             // Q-3: the same address imported again from elsewhere — the

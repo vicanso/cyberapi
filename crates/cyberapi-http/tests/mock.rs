@@ -189,3 +189,60 @@ async fn a_port_taken_is_said() {
     .await;
     assert!(taken.is_err(), "the port is taken");
 }
+
+#[tokio::test]
+async fn mock_server_generates_json_from_shared_schema_ref() {
+    use cyberapi_core::assertions::{Assertion, Op, Subject};
+    use cyberapi_core::model::ProjectSettings;
+    use cyberapi_core::schemas::SharedSchema;
+
+    let mut settings = ProjectSettings::default();
+    settings.schemas.insert(
+        "TreeNode".into(),
+        SharedSchema {
+            description: "Recursive node".into(),
+            schema: r##"{"type":"object","required":["title","children"],"properties":{"title":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+        },
+    );
+    let routes = Routes::of(&TreeData {
+        settings,
+        apis: vec![ApiSetting {
+            id: ItemId::new("node"),
+            name: "node".into(),
+            request: HttpRequest {
+                method: HttpMethod::Get,
+                uri: "https://api.test/nodes".into(),
+                assertions: vec![Assertion {
+                    enabled: true,
+                    subject: Subject::Schema,
+                    op: Op::Conforms,
+                    expected: r##"{"$ref":"#/components/schemas/TreeNode"}"##.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let (heard, mut told) = futures::channel::mpsc::unbounded();
+    let server = MockServer::start(tokio::runtime::Handle::current(), 0, routes, heard)
+        .await
+        .expect("started");
+    let engine = NativeEngine::new(tokio::runtime::Handle::current(), TargetPolicy::Anywhere);
+    let res = engine
+        .send(PreparedRequest {
+            method: HttpMethod::Get,
+            url: format!("http://{}/nodes?_mock_example=@schema", server.address()),
+            timeouts: Timeouts::default().effective(),
+            ..Default::default()
+        })
+        .await
+        .expect("mock response");
+    assert_eq!(res.status, 200);
+    let parsed_text = std::str::from_utf8(&res.body).expect("utf8 json body");
+    assert!(parsed_text.contains("\"title\""), "{parsed_text}");
+    assert!(parsed_text.contains("\"children\""), "{parsed_text}");
+    let log = told.next().await.expect("heard");
+    assert_eq!(log.source.as_deref(), Some("schema"));
+}

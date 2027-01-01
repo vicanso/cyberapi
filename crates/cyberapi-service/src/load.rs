@@ -216,6 +216,7 @@ pub(crate) fn check_exchange_assertions(
     took: Duration,
     sample_mode: AssertionSample,
     seq: &AtomicU32,
+    schemas: &std::collections::BTreeMap<String, cyberapi_core::schemas::SharedSchema>,
 ) -> (bool, bool) {
     if !request.assertions.iter().any(Assertion::is_active) {
         return (false, false);
@@ -228,27 +229,44 @@ pub(crate) fn check_exchange_assertions(
     let json = assertions::reads_json(&request.assertions)
         .then(|| response.body_json())
         .flatten();
-    let outcomes = assertions::check_all(&request.assertions, &response, json.as_ref(), &request.examples);
+    let outcomes = assertions::check_all_with_schemas(
+        &request.assertions,
+        &response,
+        json.as_ref(),
+        &request.examples,
+        schemas,
+    );
     let (passed, total) = assertions::tally(&outcomes);
     (true, passed < total)
 }
 
+pub(crate) struct SampleEval<'a> {
+    pub request: &'a HttpRequest,
+    pub plan: &'a Plan,
+    pub assertion_seq: &'a AtomicU32,
+    pub effective_secrets: &'a cyberapi_core::secrets::SecretValues,
+    pub schemas: &'a std::collections::BTreeMap<String, cyberapi_core::schemas::SharedSchema>,
+}
+
 fn sample_from_exchange(
-    request: &HttpRequest,
     answered: Result<cyberapi_http::Exchange, cyberapi_http::SendError>,
     took: Duration,
     begun: Instant,
-    plan: &Plan,
-    assertion_seq: &AtomicU32,
-    effective_secrets: &cyberapi_core::secrets::SecretValues,
+    ctx: &SampleEval<'_>,
 ) -> Sample {
     match answered {
         Ok(exchange) => {
             let status = exchange.status;
-            let grpc_status = (request.method == HttpMethod::Grpc).then(|| grpc_code(&exchange));
+            let grpc_status = (ctx.request.method == HttpMethod::Grpc).then(|| grpc_code(&exchange));
             let size = exchange.body_size;
-            let (assertion_checked, assertion_failed) =
-                check_exchange_assertions(request, exchange, took, plan.assertion_sample, assertion_seq);
+            let (assertion_checked, assertion_failed) = check_exchange_assertions(
+                ctx.request,
+                exchange,
+                took,
+                ctx.plan.assertion_sample,
+                ctx.assertion_seq,
+                ctx.schemas,
+            );
             Sample {
                 at: begun.elapsed(),
                 took,
@@ -266,7 +284,7 @@ fn sample_from_exchange(
             took,
             status: None,
             grpc: None,
-            error: Some(secrets::mask(&error.to_string(), effective_secrets)),
+            error: Some(secrets::mask(&error.to_string(), ctx.effective_secrets)),
             size: 0,
             step: None,
             assertion_checked: false,
@@ -363,13 +381,16 @@ async fn run_single_load(sender: Sender, exec: LoadExecution, request: HttpReque
                 let answered = sender.engine.send_pooled(call_prepared).await;
                 let took = at.elapsed();
                 report(sample_from_exchange(
-                    request,
                     answered,
                     took,
                     begun,
-                    &plan,
-                    assertion_seq,
-                    &template.effective_secrets,
+                    &SampleEval {
+                        request,
+                        plan: &plan,
+                        assertion_seq,
+                        effective_secrets: &template.effective_secrets,
+                        schemas: &sender.inherited.schemas,
+                    },
                 ));
             }
         }
@@ -666,13 +687,16 @@ async fn run_scripted_load(
                         let answered = sender.engine.send_pooled(prepared).await;
                         let took = at.elapsed();
                         sample_from_exchange(
-                            &base.request,
                             answered,
                             took,
                             begun,
-                            &plan,
-                            assertion_seq,
-                            &base.effective_secrets,
+                            &SampleEval {
+                                request: &base.request,
+                                plan: &plan,
+                                assertion_seq,
+                                effective_secrets: &base.effective_secrets,
+                                schemas: &sender.inherited.schemas,
+                            },
                         )
                     }
                     Err(error) => Sample {

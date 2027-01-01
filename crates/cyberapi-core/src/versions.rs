@@ -64,6 +64,7 @@ pub struct ProjectChanges {
     pub variables: Vec<NamedChange>,
     pub environments: Vec<NamedChange>,
     pub run_plans: Vec<NamedChange>,
+    pub schemas: Vec<NamedChange>,
     /// Items in the same folders as before, put in another order.
     pub reordered: bool,
 }
@@ -103,7 +104,8 @@ impl ProjectChanges {
             .map(|item| &item.change)
             .chain(self.variables.iter().map(|var| &var.change))
             .chain(self.environments.iter().map(|env| &env.change))
-            .chain(self.run_plans.iter().map(|plan| &plan.change));
+            .chain(self.run_plans.iter().map(|plan| &plan.change))
+            .chain(self.schemas.iter().map(|schema| &schema.change));
         for change in all {
             match change {
                 Change::Added => added += 1,
@@ -385,11 +387,13 @@ pub fn changes(old: &ProjectConfig, new: &ProjectConfig) -> ProjectChanges {
     let variables = diff_variables(old, new);
     let environments = diff_environments(old, new);
     let (run_plans, plans_reordered) = diff_run_plans(old, new);
-    let settings_without_plans = |settings: &crate::model::ProjectSettings| crate::model::ProjectSettings {
+    let schemas = diff_schemas(old, new);
+    let settings_without_diffed = |settings: &crate::model::ProjectSettings| crate::model::ProjectSettings {
         run_plans: Vec::new(),
+        schemas: Default::default(),
         ..settings.clone()
     };
-    let other_settings_changed = settings_without_plans(&old.settings) != settings_without_plans(&new.settings);
+    let other_settings_changed = settings_without_diffed(&old.settings) != settings_without_diffed(&new.settings);
 
     ProjectChanges {
         renamed_from: (old.name != new.name).then(|| old.name.clone()),
@@ -399,6 +403,7 @@ pub fn changes(old: &ProjectConfig, new: &ProjectConfig) -> ProjectChanges {
         variables,
         environments,
         run_plans,
+        schemas,
         reordered,
     }
 }
@@ -524,6 +529,40 @@ fn diff_run_plans(old: &ProjectConfig, new: &ProjectConfig) -> (Vec<NamedChange>
     }
     let plans_reordered = run_plans.is_empty() && old.settings.run_plans != new.settings.run_plans;
     (run_plans, plans_reordered)
+}
+
+fn diff_schemas(old: &ProjectConfig, new: &ProjectConfig) -> Vec<NamedChange> {
+    let mut schemas = Vec::new();
+    for (name, now) in &new.settings.schemas {
+        let change = match old.settings.schemas.get(name) {
+            None => Some(Change::Added),
+            Some(was) if was != now => Some(Change::Changed {
+                renamed_from: None,
+                moved: false,
+                edited: true,
+            }),
+            Some(_) => None,
+        };
+        if let Some(change) = change {
+            schemas.push(NamedChange {
+                name: name.clone(),
+                category: None,
+                environment: None,
+                change,
+            });
+        }
+    }
+    for name in old.settings.schemas.keys() {
+        if !new.settings.schemas.contains_key(name) {
+            schemas.push(NamedChange {
+                name: name.clone(),
+                category: None,
+                environment: None,
+                change: Change::Removed,
+            });
+        }
+    }
+    schemas
 }
 
 #[cfg(test)]
@@ -976,5 +1015,50 @@ mod tests {
         assert_eq!(diff.summary().added, 1);
         assert_eq!(diff.summary().removed, 1);
         assert_eq!(diff.summary().modified, 1);
+    }
+
+    #[test]
+    fn shared_schema_diffs_list_added_edited_and_removed_without_flagging_settings() {
+        let mut base = old();
+        base.settings.schemas.insert(
+            "User".into(),
+            crate::schemas::SharedSchema {
+                description: "User".into(),
+                schema: r#"{"type":"object"}"#.into(),
+            },
+        );
+        base.settings.schemas.insert(
+            "Legacy".into(),
+            crate::schemas::SharedSchema {
+                description: String::new(),
+                schema: r#"{"type":"string"}"#.into(),
+            },
+        );
+        let mut next = base.clone();
+        next.settings.schemas.get_mut("User").expect("User").description = "User v2".into();
+        next.settings.schemas.remove("Legacy");
+        next.settings.schemas.insert(
+            "Order".into(),
+            crate::schemas::SharedSchema {
+                description: String::new(),
+                schema: r#"{"type":"object"}"#.into(),
+            },
+        );
+        let diff = changes(&base, &next);
+        assert!(!diff.settings);
+        assert_eq!(diff.schemas.len(), 3);
+        assert_eq!(diff.schemas[0].name, "Order");
+        assert_eq!(diff.schemas[0].change, Change::Added);
+        assert_eq!(diff.schemas[1].name, "User");
+        assert_eq!(
+            diff.schemas[1].change,
+            Change::Changed {
+                renamed_from: None,
+                moved: false,
+                edited: true,
+            }
+        );
+        assert_eq!(diff.schemas[2].name, "Legacy");
+        assert_eq!(diff.schemas[2].change, Change::Removed);
     }
 }

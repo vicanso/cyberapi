@@ -30,6 +30,8 @@ struct ProjectExport {
     shared_script: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     run_plans: Vec<crate::run_plan::RunPlan>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    schemas: std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     environment: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +86,7 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
             post_response_script: exported.post_response_script,
             shared_script: exported.shared_script,
             run_plans: exported.run_plans,
+            schemas: exported.schemas,
             environments: exported.environments,
             ..Default::default()
         };
@@ -353,6 +356,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         && data.settings.environment_colors.is_empty()
         && data.settings.protected_environments.is_empty()
         && data.settings.run_plans.is_empty()
+        && data.settings.schemas.is_empty()
     {
         return pretty(&records);
     }
@@ -364,6 +368,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         post_response_script: data.settings.post_response_script.clone(),
         shared_script: data.settings.shared_script.clone(),
         run_plans: data.settings.run_plans.clone(),
+        schemas: data.settings.schemas.clone(),
         environment: shared,
         environments: named,
         records,

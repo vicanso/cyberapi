@@ -155,12 +155,22 @@ impl ProjectTitle {
                     )
                 });
                 let auth = workspace.clone();
+                let schemas_ws = workspace.clone();
                 menu.item(
                     PopupMenuItem::new(t!("project_auth.menu").to_string())
                         .icon(Icons::KeyRound)
                         .on_click(move |_, window, cx| {
                             if let Some(workspace) = auth.upgrade() {
                                 open_project_auth(&workspace, window, cx);
+                            }
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("schemas.menu").to_string())
+                        .icon(Icons::FileCode)
+                        .on_click(move |_, window, cx| {
+                            if let Some(workspace) = schemas_ws.upgrade() {
+                                super::schemas_dialog::open_schemas_dialog(workspace, window, cx);
                             }
                         }),
                 )

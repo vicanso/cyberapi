@@ -58,6 +58,7 @@ mod import_ops;
 mod loader;
 mod presence;
 mod project_meta;
+mod schemas;
 mod sources;
 mod sync_copy;
 mod tabs;
@@ -189,6 +190,8 @@ pub enum WorkspaceEvent {
     ApiConfig(String),
     /// R3: rendered API, folder or project Markdown documentation for the clipboard.
     Markdown(MarkdownScope, String),
+    /// A project shared JSON Schema component was renamed and `$ref`s refactored.
+    SchemaRenamed { old: String, new: String, rewritten: usize },
 }
 
 /// A13 / M6: which scope's template hints (`variables` and `shared_script`

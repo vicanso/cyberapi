@@ -48,6 +48,8 @@ mod run_plan_editor;
 mod run_records_compare;
 mod run_records_dialog;
 mod schema_browser;
+mod schemas_dialog;
+mod schemas_dialog_parts;
 mod scripts_editor;
 mod settings_dialogs;
 mod shared_script_editor;
@@ -876,6 +878,7 @@ impl WorkspaceView {
                         selected.editor.update(cx, |editor, cx| editor.flush(cx));
                     }
                 }
+                WorkspaceEvent::SchemaRenamed { .. } => {}
             }),
             // BUG-24: leaving the project takes its undo notice away. The
             // view goes as a frame is drawn, the window taken: later.

@@ -77,6 +77,26 @@ pub(crate) fn validator(schema_text: &str) -> Result<Arc<jsonschema::Validator>,
     })
 }
 
+/// Returns a cached [`jsonschema::Validator`] with `shared` components injected when referenced.
+pub(crate) fn validator_with_schemas(
+    schema_text: &str,
+    shared: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Result<Arc<jsonschema::Validator>, String> {
+    if shared.is_empty()
+        || (!schema_text.contains("#/components/schemas/")
+            && !schema_text.contains("#/definitions/")
+            && !schema_text.contains("#\\/"))
+    {
+        return validator(schema_text);
+    }
+    let fp = crate::schemas::shared_fingerprint(shared);
+    let cache_key = format!("{schema_text}\x00{fp}");
+    get_or_insert_cached(validator_cache(), VALIDATOR_CAP, &cache_key, |_| {
+        let doc = crate::schemas::with_shared_schemas(schema_text, shared)?;
+        jsonschema::validator_for(&doc).map_err(|e| e.to_string())
+    })
+}
+
 /// Returns a cached compiled [`regex::Regex`] for `pattern`.
 pub(crate) fn compile_regex(pattern: &str) -> Result<Arc<regex::Regex>, regex::Error> {
     get_or_insert_cached(regex_cache(), REGEX_CAP, pattern, regex::Regex::new)
@@ -109,5 +129,19 @@ mod tests {
         let r1 = compile_regex(r#"^\d+$"#).expect("regex");
         let r2 = compile_regex(r#"^\d+$"#).expect("regex hit");
         assert!(Arc::ptr_eq(&r1, &r2));
+
+        let shared = std::collections::BTreeMap::from([(
+            "Item".to_string(),
+            crate::schemas::SharedSchema {
+                description: String::new(),
+                schema: r#"{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}"#.to_string(),
+            },
+        )]);
+        let ref_schema = r##"{"$ref":"#/components/schemas/Item"}"##;
+        let v1 = validator_with_schemas(ref_schema, &shared).expect("compile shared");
+        let v2 = validator_with_schemas(ref_schema, &shared).expect("hit shared");
+        assert!(Arc::ptr_eq(&v1, &v2));
+        assert!(v1.is_valid(&serde_json::json!({"id": 7})));
+        assert!(!v1.is_valid(&serde_json::json!({})));
     }
 }

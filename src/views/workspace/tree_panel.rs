@@ -1135,6 +1135,18 @@ fn new_menu(menu: PopupMenu, state: &WeakEntity<WorkspaceState>, editable: bool,
                 .when(this_build::takes_new_keys(), |item| item.action(Box::new(NewFolder)))
                 .on_click(move |_, window, cx| new_item(&for_folder, None, ItemKind::Folder, window, cx)),
         )
+        .item(
+            PopupMenuItem::new(t!("schemas.new_menu").to_string())
+                .icon(Icons::FileCode)
+                .on_click({
+                    let state = state.clone();
+                    move |_, window, cx| {
+                        if let Some(ws) = state.upgrade() {
+                            super::schemas_dialog::open_schemas_dialog_new(ws, window, cx);
+                        }
+                    }
+                }),
+        )
         .separator()
         // F10.5: the clipboard is read on this click.
         .item(
@@ -1265,6 +1277,7 @@ fn project_more_menu(
         )
     });
     let for_auth = state.clone();
+    let for_schemas = state.clone();
     let menu = menu
         .item(
             PopupMenuItem::new(t!("project_auth.menu").to_string())
@@ -1272,6 +1285,15 @@ fn project_more_menu(
                 .on_click(move |_, window, cx| {
                     if let Some(workspace) = for_auth.upgrade() {
                         crate::views::open_project_auth(&workspace, window, cx);
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("schemas.menu").to_string())
+                .icon(Icons::FileCode)
+                .on_click(move |_, window, cx| {
+                    if let Some(workspace) = for_schemas.upgrade() {
+                        super::schemas_dialog::open_schemas_dialog(workspace, window, cx);
                     }
                 }),
         )

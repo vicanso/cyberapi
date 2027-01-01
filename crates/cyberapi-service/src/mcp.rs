@@ -841,6 +841,7 @@ pub async fn execute_send_api_with_scripts(
     } else {
         CookieScope::Shared
     };
+    let schemas = settings.schemas.clone();
     let sender = Sender {
         storage: storage.clone(),
         engine,
@@ -892,7 +893,7 @@ pub async fn execute_send_api_with_scripts(
     }
     let response = outcome.response;
     let mut answer = response_json(&response);
-    let reported = cyberapi_core::assertions::report(&assertions, &response, &examples);
+    let reported = cyberapi_core::assertions::report_with_schemas(&assertions, &response, &examples, &schemas);
     if let Some(object) = answer.as_object_mut() {
         if !reported.is_empty() {
             object.insert("assertions".into(), json!(reported));

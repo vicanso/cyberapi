@@ -817,6 +817,16 @@ pub fn json_problem(body: &str) -> Option<String> {
 /// `{{…}}` templates, does not parse as JSON, the schema is blank or
 /// invalid, or the body conforms.
 pub fn request_schema_problem(body: &str, schema: &str) -> Option<String> {
+    static EMPTY: std::collections::BTreeMap<String, crate::schemas::SharedSchema> = std::collections::BTreeMap::new();
+    request_schema_problem_with_schemas(body, schema, &EMPTY)
+}
+
+/// Validates a request `body` against `schema` while resolving `$ref` against `schemas`.
+pub fn request_schema_problem_with_schemas(
+    body: &str,
+    schema: &str,
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Option<String> {
     let body = body.trim();
     let schema = schema.trim();
     if body.is_empty() || schema.is_empty() || body.contains("{{") {
@@ -824,7 +834,7 @@ pub fn request_schema_problem(body: &str, schema: &str) -> Option<String> {
     }
     let text = strip_json_comments(body);
     let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let validator = crate::schema_cache::validator(schema).ok()?;
+    let validator = crate::schema_cache::validator_with_schemas(schema, schemas).ok()?;
     let places: Vec<String> = validator
         .iter_errors(&doc)
         .take(3)

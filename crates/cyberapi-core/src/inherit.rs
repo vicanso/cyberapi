@@ -113,6 +113,8 @@ pub struct Inherited {
     pub shared_scripts: Vec<ScriptLayer>,
     /// Project-level custom host mappings inherited by every API in the project.
     pub host_mappings: Vec<crate::host_map::HostMapping>,
+    /// Project-level shared JSON Schema components (MODEL 36).
+    pub schemas: std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
 }
 
 impl Inherited {
@@ -370,6 +372,7 @@ pub fn inherited(tree: &TreeData, item: &ItemId) -> Inherited {
         post_scripts,
         shared_scripts,
         host_mappings: tree.settings.host_mappings.clone(),
+        schemas: tree.settings.schemas.clone(),
     }
 }
 

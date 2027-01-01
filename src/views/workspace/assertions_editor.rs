@@ -549,6 +549,7 @@ impl AssertionsEditor {
                 .default_value(text.clone())
         });
         let this = cx.entity().downgrade();
+        let workspace = self.api.read(cx).workspace().clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let save = {
                 let (editor, this, before) = (editor.clone(), this.clone(), text.clone());
@@ -567,6 +568,8 @@ impl AssertionsEditor {
                 }
             };
             let muted = cx.theme().muted_foreground;
+            let editor_for_ref = editor.clone();
+            let ws_for_ref = workspace.clone();
             crate::views::design::standard_dialog(dialog, cx)
                 .title(t!("assertions.schema_title").to_string())
                 .w(px(640.))
@@ -574,10 +577,27 @@ impl AssertionsEditor {
                     v_flex()
                         .gap_2()
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(t!("assertions.schema_hint").to_string()),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(t!("assertions.schema_hint").to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .child(super::schemas_dialog::reference_shared_schema_button(
+                                            "assertion-schema-ref",
+                                            editor_for_ref,
+                                            ws_for_ref,
+                                        )),
+                                ),
                         )
                         .when(imported, |this| {
                             this.child(
@@ -736,7 +756,7 @@ impl AssertionsEditor {
         if expected {
             return None;
         }
-        let checks = self.api.read(cx).checks()?;
+        let checks = self.api.read(cx).checks(cx)?;
         checks
             .iter()
             .find(|(at, _)| *at == index)

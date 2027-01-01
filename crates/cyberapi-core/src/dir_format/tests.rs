@@ -650,3 +650,80 @@ fn run_plans_round_trip_and_remap_ids_through_dir_format() {
     assert_ne!(remapped_plan.steps[0].api, api_login);
     assert_eq!(remapped_plan.steps[1].api, remapped_plan.steps[2].api);
 }
+
+#[test]
+fn shared_schemas_round_trip_inside_root_yaml_and_coexist_with_schemas_folder() {
+    use crate::model::{ApiSetting, Folder, HttpRequest, ProjectSettings};
+    use crate::schemas::SharedSchema;
+    use std::collections::BTreeMap;
+
+    let id = CollectionId::new("c-schemas");
+    let folder_id = ItemId::new("f-schemas");
+    let api_id = ItemId::new("a-schemas");
+    let mut schemas = BTreeMap::new();
+    schemas.insert(
+        "User".into(),
+        SharedSchema {
+            description: "Account model\nline 2".into(),
+            schema: r#"{"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}"#.into(),
+        },
+    );
+    schemas.insert(
+        "TreeNode".into(),
+        SharedSchema {
+            description: String::new(),
+            schema: r##"{"type":"object","properties":{"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+        },
+    );
+
+    let config = ProjectConfig {
+        name: "Schema Project".into(),
+        folders: vec![Folder {
+            id: folder_id.clone(),
+            collection: id.clone(),
+            name: "schemas".into(),
+            children: vec![api_id.clone()],
+            ..Default::default()
+        }],
+        apis: vec![ApiSetting {
+            id: api_id.clone(),
+            collection: id.clone(),
+            name: "getUser".into(),
+            request: HttpRequest {
+                uri: "https://api.test/user".into(),
+                request_schema: Some(r##"{"$ref":"#/components/schemas/User"}"##.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        top_order: vec![folder_id],
+        settings: ProjectSettings {
+            schemas: schemas.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let exported = export_dir(&id, &config);
+    let root_yaml = exported
+        .iter()
+        .find(|(path, _)| path == ROOT_FILE)
+        .map(|(_, content)| content.as_str())
+        .expect("cyberapi.yaml");
+    assert!(root_yaml.contains("schemas:"), "{root_yaml}");
+    assert!(
+        exported.iter().any(|(path, _)| path == "schemas/_folder.yaml"),
+        "a folder named 'schemas' must remain a normal API folder"
+    );
+
+    let parsed = parse_dir(&exported).expect("parse dir");
+    assert_eq!(parsed.config.settings.schemas, schemas);
+
+    let mut seq = 1u32;
+    let remapped = remap_ids(&parsed.config, || {
+        let next = format!("01JSCHEMAREMAP{seq:012}");
+        seq += 1;
+        next
+    });
+    assert_eq!(remapped.settings.schemas, schemas);
+}

@@ -28,8 +28,8 @@ pub struct GraphQlErrors {
     pub places: Vec<cyberapi_core::graphql::ErrorPlace>,
 }
 
-/// A1: outcomes, with the response and the assertions they came of.
-pub(super) type Checks = (String, Vec<Assertion>, Rc<Outcomes>);
+/// A1: outcomes, with the response, assertions, and shared schema fingerprint they came of.
+pub(super) type Checks = (String, Vec<Assertion>, String, Rc<Outcomes>);
 
 impl ApiState {
     pub fn responses(&self) -> &[Arc<HttpResponse>] {
@@ -164,7 +164,7 @@ impl ApiState {
     /// A1: how the shown response holds up to the API's assertions as they
     /// are now. `None` with no response, while one streams in, or with no
     /// assertion on.
-    pub fn checks(&self) -> Option<Rc<Outcomes>> {
+    pub fn checks(&self, cx: &gpui_kit::App) -> Option<Rc<Outcomes>> {
         if self.live.is_some() {
             return None;
         }
@@ -173,9 +173,16 @@ impl ApiState {
         if !assertions.iter().any(|assertion| assertion.enabled) {
             return None;
         }
-        if let Some((id, of, outcomes)) = &*self.checks.borrow()
+        let schemas = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).project_settings().schemas.clone())
+            .unwrap_or_default();
+        let schema_fp = cyberapi_core::schemas::shared_fingerprint(&schemas);
+        if let Some((id, of, fp, outcomes)) = &*self.checks.borrow()
             && id == &response.id
             && of == assertions
+            && *fp == schema_fp
         {
             return Some(outcomes.clone());
         }
@@ -187,13 +194,14 @@ impl ApiState {
         } else {
             None
         };
-        let outcomes = Rc::new(assertions::check_all(
+        let outcomes = Rc::new(assertions::check_all_with_schemas(
             assertions,
             response,
             json.as_deref(),
             &self.request.examples,
+            &schemas,
         ));
-        *self.checks.borrow_mut() = Some((response.id.clone(), assertions.clone(), outcomes.clone()));
+        *self.checks.borrow_mut() = Some((response.id.clone(), assertions.clone(), schema_fp, outcomes.clone()));
         Some(outcomes)
     }
 
@@ -261,9 +269,9 @@ impl ApiState {
     }
 
     /// A5: combined pass/total count across declarative assertions and `pm.test` checks.
-    pub fn combined_test_tally(&self) -> (usize, usize) {
+    pub fn combined_test_tally(&self, cx: &gpui_kit::App) -> (usize, usize) {
         let (mut passed, mut total) = self
-            .checks()
+            .checks(cx)
             .map(|outcomes| assertions::tally(&outcomes))
             .unwrap_or((0, 0));
         let script_tests = self.script_tests();

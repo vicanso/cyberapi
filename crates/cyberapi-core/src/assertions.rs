@@ -299,6 +299,16 @@ pub fn check(assertion: &Assertion, response: &HttpResponse, json: Option<&Value
     check_examples(assertion, response, json, &[])
 }
 
+/// [`check`], with project shared JSON Schema components for `Subject::Schema`.
+pub fn check_with_schemas(
+    assertion: &Assertion,
+    response: &HttpResponse,
+    json: Option<&Value>,
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Result<Checked, Problem> {
+    check_examples_with_schemas(assertion, response, json, &[], schemas)
+}
+
 /// [`check`], with the API's examples (A11). Other subjects ignore them.
 pub fn check_examples(
     assertion: &Assertion,
@@ -306,8 +316,20 @@ pub fn check_examples(
     json: Option<&Value>,
     examples: &[crate::model::Example],
 ) -> Result<Checked, Problem> {
+    static EMPTY: std::collections::BTreeMap<String, crate::schemas::SharedSchema> = std::collections::BTreeMap::new();
+    check_examples_with_schemas(assertion, response, json, examples, &EMPTY)
+}
+
+/// [`check_examples`], resolving `$ref` against project shared JSON Schema components.
+pub fn check_examples_with_schemas(
+    assertion: &Assertion,
+    response: &HttpResponse,
+    json: Option<&Value>,
+    examples: &[crate::model::Example],
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Result<Checked, Problem> {
     if assertion.subject == Subject::Schema {
-        return conforms(&assertion.expected, response, json);
+        return conforms_with_schemas(&assertion.expected, response, json, schemas);
     }
     if assertion.subject == Subject::Snapshot {
         return matches_example(assertion, response, json, examples);
@@ -403,11 +425,16 @@ fn shown_text(text: &str) -> String {
 /// A6: whether the body's JSON conforms to `schema` (its text); what does
 /// not is said by the first [`SCHEMA_ERRORS`] places, each a JSON pointer
 /// and why.
-fn conforms(schema: &str, response: &HttpResponse, json: Option<&Value>) -> Result<Checked, Problem> {
+fn conforms_with_schemas(
+    schema: &str,
+    response: &HttpResponse,
+    json: Option<&Value>,
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Result<Checked, Problem> {
     if response.status.is_none() {
         return Err(Problem::NoResponse);
     }
-    let validator = crate::schema_cache::validator(schema).map_err(Problem::Schema)?;
+    let validator = crate::schema_cache::validator_with_schemas(schema, schemas).map_err(Problem::Schema)?;
     let doc = json.ok_or(Problem::NotJson)?;
     let places: Vec<String> = validator
         .iter_errors(doc)
@@ -660,11 +687,28 @@ pub fn check_all(
     json: Option<&Value>,
     examples: &[crate::model::Example],
 ) -> Outcomes {
+    static EMPTY: std::collections::BTreeMap<String, crate::schemas::SharedSchema> = std::collections::BTreeMap::new();
+    check_all_with_schemas(assertions, response, json, examples, &EMPTY)
+}
+
+/// [`check_all`], resolving `$ref` against project shared JSON Schema components.
+pub fn check_all_with_schemas(
+    assertions: &[Assertion],
+    response: &HttpResponse,
+    json: Option<&Value>,
+    examples: &[crate::model::Example],
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Outcomes {
     assertions
         .iter()
         .enumerate()
         .filter(|(_, assertion)| assertion.is_active())
-        .map(|(index, assertion)| (index, check_examples(assertion, response, json, examples)))
+        .map(|(index, assertion)| {
+            (
+                index,
+                check_examples_with_schemas(assertion, response, json, examples, schemas),
+            )
+        })
         .collect()
 }
 
@@ -697,8 +741,19 @@ pub struct Reported {
 /// enabled, so an answer can leave the field out. The body's JSON is read
 /// only when one of them looks in it.
 pub fn report(assertions: &[Assertion], response: &HttpResponse, examples: &[crate::model::Example]) -> Vec<Reported> {
+    static EMPTY: std::collections::BTreeMap<String, crate::schemas::SharedSchema> = std::collections::BTreeMap::new();
+    report_with_schemas(assertions, response, examples, &EMPTY)
+}
+
+/// [`report`], resolving `$ref` against project shared JSON Schema components.
+pub fn report_with_schemas(
+    assertions: &[Assertion],
+    response: &HttpResponse,
+    examples: &[crate::model::Example],
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Vec<Reported> {
     let json = reads_json(assertions).then(|| response.body_json()).flatten();
-    check_all(assertions, response, json.as_ref(), examples)
+    check_all_with_schemas(assertions, response, json.as_ref(), examples, schemas)
         .into_iter()
         .filter_map(|(index, outcome)| {
             let assertion = assertions.get(index)?;
@@ -1195,5 +1250,52 @@ mod tests {
             ])
         );
         assert!(report(&[], &response(), &[]).is_empty());
+    }
+
+    #[test]
+    fn schema_assertion_resolves_top_level_nested_and_cyclic_shared_schemas() {
+        let mut schemas = std::collections::BTreeMap::new();
+        schemas.insert(
+            "User".to_string(),
+            crate::schemas::SharedSchema {
+                description: "User".into(),
+                schema: r##"{"type":"object","required":["id","node"],"properties":{"id":{"type":"integer"},"node":{"$ref":"#/components/schemas/TreeNode"}}}"##.into(),
+            },
+        );
+        schemas.insert(
+            "TreeNode".to_string(),
+            crate::schemas::SharedSchema {
+                description: "Recursive tree".into(),
+                schema: r##"{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+            },
+        );
+        let assertion = Assertion {
+            enabled: true,
+            subject: Subject::Schema,
+            op: Op::Conforms,
+            expected: r##"{"$ref":"#/components/schemas/User"}"##.into(),
+            ..Default::default()
+        };
+        let valid_resp = HttpResponse {
+            status: Some(200),
+            body: br#"{"id": 1, "node": {"name": "root", "children": [{"name": "leaf", "children": []}]}}"#.to_vec(),
+            ..Default::default()
+        };
+        let invalid_resp = HttpResponse {
+            status: Some(200),
+            body: br#"{"id": 1, "node": {"name": "root", "children": [{"children": []}]}}"#.to_vec(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            check_with_schemas(&assertion, &valid_resp, valid_resp.body_json().as_ref(), &schemas).expect("checked"),
+            Checked {
+                passed: true,
+                actual: None,
+            }
+        );
+        let failed = check_with_schemas(&assertion, &invalid_resp, invalid_resp.body_json().as_ref(), &schemas)
+            .expect("checked invalid");
+        assert!(!failed.passed);
     }
 }

@@ -1112,4 +1112,61 @@ mod tests {
         );
         assert!(theirs_res.settings.run_plans.iter().any(|p| p.id == "p3"));
     }
+
+    #[test]
+    fn shared_schemas_merge_disjointly_by_name_and_conflict_on_same_schema_edits() {
+        let schema = |desc: &str, ty: &str| crate::schemas::SharedSchema {
+            description: desc.into(),
+            schema: format!(r#"{{"type":"{ty}"}}"#),
+        };
+        let mut base = ProjectConfig::default();
+        base.settings
+            .schemas
+            .insert("User".into(), schema("Base user", "object"));
+        base.settings.schemas.insert("Legacy".into(), schema("Old", "string"));
+
+        let mut mine = base.clone();
+        mine.settings
+            .schemas
+            .insert("User".into(), schema("Mine user", "object"));
+        mine.settings.schemas.remove("Legacy");
+        mine.settings
+            .schemas
+            .insert("Order".into(), schema("Mine order", "object"));
+
+        let mut theirs = base.clone();
+        theirs
+            .settings
+            .schemas
+            .insert("Token".into(), schema("Theirs token", "string"));
+
+        let auto = merge_configs(Some(&base), &mine, &theirs);
+        assert!(auto.conflicts.is_empty(), "{:?}", auto.conflicts);
+        assert_eq!(
+            auto.merged.settings.schemas.get("User").expect("User").description,
+            "Mine user"
+        );
+        assert!(!auto.merged.settings.schemas.contains_key("Legacy"));
+        assert!(auto.merged.settings.schemas.contains_key("Order"));
+        assert!(auto.merged.settings.schemas.contains_key("Token"));
+
+        let mut theirs_conflict = theirs.clone();
+        theirs_conflict
+            .settings
+            .schemas
+            .insert("User".into(), schema("Theirs user", "string"));
+        let conflict = merge_configs(Some(&base), &mine, &theirs_conflict);
+        assert!(
+            conflict
+                .conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::ProjectSettings(_)))
+        );
+        let mine_res = conflict.apply_all(ConflictChoice::Mine);
+        assert_eq!(mine_res.settings.schemas["User"].description, "Mine user");
+        assert!(mine_res.settings.schemas.contains_key("Token"));
+        let theirs_res = conflict.apply_all(ConflictChoice::Theirs);
+        assert_eq!(theirs_res.settings.schemas["User"].description, "Theirs user");
+        assert!(theirs_res.settings.schemas.contains_key("Order"));
+    }
 }

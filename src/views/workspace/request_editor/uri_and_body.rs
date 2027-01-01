@@ -36,10 +36,11 @@ impl RequestEditor {
         }
         self.json_check = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(JSON_CHECK_AFTER).await;
-            let Ok((body, schema)) = this.update(cx, |this, cx| {
+            let Ok((body, schema, shared_schemas)) = this.update(cx, |this, cx| {
                 let schema = this.active_request_schema(cx);
+                let shared_schemas = this.workspace.read(cx).project_settings().schemas.clone();
                 this.checked_schema = schema.clone();
-                (this.api.read(cx).request().body.clone(), schema)
+                (this.api.read(cx).request().body.clone(), schema, shared_schemas)
             }) else {
                 return;
             };
@@ -47,7 +48,9 @@ impl RequestEditor {
                 .background_spawn(async move {
                     let problem = send::json_problem(&body);
                     let schema_problem = match (&problem, &schema) {
-                        (None, Some(schema)) => send::request_schema_problem(&body, schema),
+                        (None, Some(schema)) => {
+                            send::request_schema_problem_with_schemas(&body, schema, &shared_schemas)
+                        }
                         _ => None,
                     };
                     (problem, schema_problem)
@@ -656,7 +659,8 @@ impl RequestEditor {
         let Some(schema) = self.active_request_schema(cx) else {
             return;
         };
-        match cyberapi_core::schema_docs::sample_of_schema(&schema) {
+        let shared = &self.workspace.read(cx).project_settings().schemas;
+        match cyberapi_core::schema_docs::sample_of_schema_with_schemas(&schema, shared) {
             Ok(sample) => {
                 let pretty = cyberapi_core::format::json(&sample);
                 self.body

@@ -138,6 +138,7 @@ pub(super) fn collect_input_rows(
     request: &HttpRequest,
     matched: Option<&HttpRequest>,
     active_schema: Option<&str>,
+    shared_schemas: &std::collections::BTreeMap<String, cyberapi_core::schemas::SharedSchema>,
     cx: &App,
 ) -> (Vec<AnyElement>, Option<String>) {
     let mut rows: Vec<AnyElement> = Vec::new();
@@ -187,7 +188,7 @@ pub(super) fn collect_input_rows(
 
     let mut schema_problem = None;
     if let Some(schema) = active_schema {
-        match schema_docs::fields_of_schema(schema) {
+        match schema_docs::fields_of_schema_with_schemas(schema, shared_schemas) {
             Ok(fields) => {
                 for (index, field) in fields.iter().enumerate() {
                     rows.push(render_schema_field("docs-in-schema", index, field, cx));

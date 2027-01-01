@@ -131,10 +131,38 @@ pub fn openapi(data: &TreeData, folder: Option<&ItemId>, title: &str, variables:
         document.insert("security".into(), json!([{ name: scopes(&global) }]));
     }
     document.insert("paths".into(), Value::Object(paths));
-    if !schemes.is_empty() {
-        document.insert("components".into(), json!({ "securitySchemes": schemes }));
+    let component_schemas = export_component_schemas(&data.settings.schemas);
+    if !schemes.is_empty() || !component_schemas.is_empty() {
+        let mut components = Map::new();
+        if !schemes.is_empty() {
+            components.insert("securitySchemes".into(), Value::Object(schemes));
+        }
+        if !component_schemas.is_empty() {
+            components.insert("schemas".into(), Value::Object(component_schemas));
+        }
+        document.insert("components".into(), Value::Object(components));
     }
     serde_saphyr::to_string(&Value::Object(document)).unwrap_or_default()
+}
+
+fn export_component_schemas(
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (name, item) in schemas {
+        let Ok(mut doc) = serde_json::from_str::<Value>(item.schema.trim()) else {
+            continue;
+        };
+        crate::schemas::normalize_definition_refs(&mut doc);
+        if let Some(obj) = doc.as_object_mut()
+            && !item.description.trim().is_empty()
+            && !obj.contains_key("description")
+        {
+            obj.insert("description".into(), json!(item.description.trim()));
+        }
+        out.insert(name.clone(), super::schema_30::openapi_30(&doc));
+    }
+    out
 }
 
 /// The server and the path of an address: its `{{NAME}}` prefix's value,
@@ -376,7 +404,11 @@ fn responses(request: &crate::model::HttpRequest) -> Value {
         .assertions
         .iter()
         .filter(|assertion| assertion.enabled && assertion.subject == crate::assertions::Subject::Schema)
-        .find_map(|assertion| serde_json::from_str::<Value>(&assertion.expected).ok());
+        .find_map(|assertion| serde_json::from_str::<Value>(&assertion.expected).ok())
+        .map(|mut val| {
+            crate::schemas::normalize_definition_refs(&mut val);
+            val
+        });
     if let Some(schema) = checked {
         let status = out
             .keys()
@@ -442,7 +474,10 @@ fn request_body(request: &HttpRequest) -> Option<Value> {
         .then_some(request.request_schema.as_deref())
         .flatten()
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .map(|schema| super::schema_30::openapi_30(&schema));
+        .map(|mut schema| {
+            crate::schemas::normalize_definition_refs(&mut schema);
+            super::schema_30::openapi_30(&schema)
+        });
     let content = match request.content_type {
         _ if request.content_type != ContentType::GraphQl
             && !request.content_type.is_key_value()
@@ -1139,5 +1174,68 @@ mod tests {
         let post_op = &doc["paths"]["/items"]["post"];
         assert!(post_op.get("deprecated").is_none());
         assert_eq!(post_op["tags"], json!(["ItemsFolder"]));
+    }
+
+    #[test]
+    fn shared_schemas_export_to_components_schemas_and_round_trip() {
+        let mut settings = ProjectSettings::default();
+        settings.schemas.insert(
+            "User".into(),
+            crate::schemas::SharedSchema {
+                description: "Account model".into(),
+                schema: r#"{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}"#.into(),
+            },
+        );
+        settings.schemas.insert(
+            "TreeNode".into(),
+            crate::schemas::SharedSchema {
+                description: String::new(),
+                schema: r##"{"type":"object","properties":{"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+            },
+        );
+        let data = TreeData {
+            folders: Vec::new(),
+            apis: vec![api(
+                "a1",
+                "createUser",
+                HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "https://users.test/users".into(),
+                    content_type: ContentType::Json,
+                    request_schema: Some(r##"{"$ref":"#/components/schemas/User"}"##.into()),
+                    assertions: vec![crate::assertions::Assertion {
+                        enabled: true,
+                        subject: crate::assertions::Subject::Schema,
+                        expected: r##"{"$ref":"#/components/schemas/TreeNode"}"##.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )],
+            top_order: vec![ItemId::new("a1")],
+            settings,
+        };
+
+        let yaml = openapi(&data, None, "Users", &[]);
+        let doc: Value = serde_saphyr::from_str(&yaml).expect("YAML");
+        assert!(doc["components"]["schemas"]["User"].is_object());
+        assert_eq!(doc["components"]["schemas"]["User"]["description"], "Account model");
+        assert_eq!(
+            doc["paths"]["/users"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/User"
+        );
+        assert_eq!(
+            doc["paths"]["/users"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/TreeNode"
+        );
+
+        let bundle = crate::import::parse(&yaml).expect("re-import");
+        assert_eq!(bundle.schemas.len(), 2);
+        assert!(bundle.schemas.contains_key("User"));
+        assert!(
+            bundle.schemas["TreeNode"]
+                .schema
+                .contains("#/components/schemas/TreeNode")
+        );
     }
 }

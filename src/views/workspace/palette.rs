@@ -68,6 +68,7 @@ enum Command {
     Recent,
     GlobalHistory,
     Variables,
+    Schemas,
     ToggleSidebar,
     ToggleSplitDirection,
     Projects,
@@ -95,6 +96,7 @@ impl Command {
             Self::Recent => t!("recent.open"),
             Self::GlobalHistory => t!("global_history.open"),
             Self::Variables => t!("palette.variables"),
+            Self::Schemas => t!("schemas.menu"),
             Self::ToggleSidebar => t!("palette.toggle_sidebar"),
             Self::ToggleSplitDirection => t!("palette.toggle_split"),
             Self::Projects => t!("palette.projects"),
@@ -122,6 +124,7 @@ impl Command {
             Self::Recent => Icons::Clock,
             Self::GlobalHistory => Icons::Clock,
             Self::Variables => Icons::Globe,
+            Self::Schemas => Icons::FileCode,
             Self::ToggleSidebar => Icons::PanelLeft,
             Self::ToggleSplitDirection => Icons::Columns2,
             Self::Projects => Icons::FolderOpen,
@@ -249,6 +252,7 @@ impl PaletteView {
             commands.extend([
                 Command::Recent,
                 Command::Variables,
+                Command::Schemas,
                 Command::ToggleSidebar,
                 Command::ToggleSplitDirection,
                 Command::Projects,
@@ -415,6 +419,7 @@ impl PaletteView {
                 (Command::Variables, _, Some(state)) => {
                     open_variables_dialog(&state, VariableCategory::Environment, window, cx)
                 }
+                (Command::Schemas, _, Some(state)) => super::schemas_dialog::open_schemas_dialog(state, window, cx),
                 (Command::ToggleSidebar, _, Some(_)) => super::layout::toggle_sidebar(window, cx),
                 (Command::ToggleSplitDirection, _, Some(_)) => super::layout::toggle_split_direction(window, cx),
                 (Command::Projects, ..) => app.update(cx, |app, cx| app.go_home(cx)),

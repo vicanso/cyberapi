@@ -88,16 +88,21 @@ fn non_empty_diff(incoming: &str, current: &str) -> bool {
 }
 
 fn has_metadata_changes(config: &ProjectConfig, folder: Option<&ItemId>, bundle: &ImportBundle) -> bool {
+    let has_schema_changes = bundle
+        .schemas
+        .iter()
+        .any(|(name, incoming)| config.settings.schemas.get(name) != Some(incoming));
     if let Some(folder_id) = folder {
         let Some(found) = config.folders.iter().find(|f| &f.id == folder_id) else {
             return false;
         };
-        return non_empty_diff(&bundle.pre_request_script, &found.settings.pre_request_script)
+        return has_schema_changes
+            || non_empty_diff(&bundle.pre_request_script, &found.settings.pre_request_script)
             || non_empty_diff(&bundle.post_response_script, &found.settings.post_response_script)
             || non_empty_diff(&bundle.shared_script, &found.settings.shared_script);
     }
 
-    if bundle.auth.signs() && !config.settings.auth.signs() {
+    if has_schema_changes || (bundle.auth.signs() && !config.settings.auth.signs()) {
         return true;
     }
     if non_empty_diff(&bundle.pre_request_script, &config.settings.pre_request_script)
@@ -173,11 +178,31 @@ async fn apply_bundle_settings(
                     .await?;
             }
         }
-        return Ok(data.settings.clone());
+        let mut settings = data.settings.clone();
+        let mut schemas_dirty = false;
+        for (name, schema) in &bundle.schemas {
+            if settings.schemas.get(name) != Some(schema) {
+                settings.schemas.insert(name.clone(), schema.clone());
+                schemas_dirty = true;
+            }
+        }
+        if schemas_dirty {
+            storage
+                .tree()
+                .set_project_settings(collection.clone(), settings.clone())
+                .await?;
+        }
+        return Ok(settings);
     }
 
     let mut settings = data.settings.clone();
     let mut dirty = false;
+    for (name, schema) in &bundle.schemas {
+        if settings.schemas.get(name) != Some(schema) {
+            settings.schemas.insert(name.clone(), schema.clone());
+            dirty = true;
+        }
+    }
     if bundle.auth.signs() && !settings.auth.signs() {
         settings.auth = bundle.auth.clone();
         dirty = true;
@@ -508,6 +533,72 @@ mod tests {
             assert_eq!(users_folder.settings.source_auto_sync_minutes, Some(30));
             let billing_folder = next.folders.iter().find(|f| f.id == other_id).expect("billing");
             assert!(billing_folder.children.is_empty());
+        });
+    }
+
+    #[test]
+    fn source_sync_imports_and_updates_shared_component_schemas() {
+        pollster::block_on(async {
+            let collection = test_collection();
+            let config = ProjectConfig {
+                name: collection.name.clone(),
+                settings: ProjectSettings {
+                    source: Some(ImportSource {
+                        url: "https://api.test/openapi.json".into(),
+                        folder: None,
+                        auto_sync_minutes: None,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let spec_v1 = r##"{
+                "openapi": "3.0.3",
+                "info": { "title": "Shop", "version": "1.0" },
+                "components": {
+                    "schemas": {
+                        "User": {
+                            "type": "object",
+                            "description": "User v1",
+                            "properties": { "id": { "type": "string" } }
+                        }
+                    }
+                },
+                "paths": {}
+            }"##;
+            let bundle_v1 = import::parse(spec_v1).expect("parse v1");
+            let first = merge_source_bundle(&collection, config, None, bundle_v1.clone())
+                .await
+                .expect("first sync");
+            let merged_v1 = first.config.expect("should apply schemas");
+            assert_eq!(merged_v1.settings.schemas["User"].description, "User v1");
+
+            let noop = merge_source_bundle(&collection, merged_v1.clone(), None, bundle_v1)
+                .await
+                .expect("repeat sync");
+            assert_eq!(noop, SourceSyncMerge::default());
+
+            let spec_v2 = r##"{
+                "openapi": "3.0.3",
+                "info": { "title": "Shop", "version": "2.0" },
+                "components": {
+                    "schemas": {
+                        "User": {
+                            "type": "object",
+                            "description": "User v2",
+                            "properties": { "id": { "type": "string" }, "email": { "type": "string" } }
+                        }
+                    }
+                },
+                "paths": {}
+            }"##;
+            let bundle_v2 = import::parse(spec_v2).expect("parse v2");
+            let second = merge_source_bundle(&collection, merged_v1, None, bundle_v2)
+                .await
+                .expect("second sync");
+            let merged_v2 = second.config.expect("should update schemas");
+            assert_eq!(merged_v2.settings.schemas["User"].description, "User v2");
+            assert!(merged_v2.settings.schemas["User"].schema.contains("email"));
         });
     }
 }

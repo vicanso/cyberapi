@@ -41,6 +41,8 @@ pub mod directory;
 #[cfg(feature = "full")]
 pub(crate) mod doc_templates;
 #[cfg(feature = "full")]
+mod docs_models;
+#[cfg(feature = "full")]
 pub mod environments;
 #[cfg(feature = "full")]
 pub mod export;
@@ -126,6 +128,8 @@ pub mod run_record;
 mod schema_cache;
 #[cfg(feature = "full")]
 pub mod schema_docs;
+#[cfg(feature = "full")]
+pub mod schemas;
 pub mod script;
 #[cfg(feature = "full")]
 pub mod search;

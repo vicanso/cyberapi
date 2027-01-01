@@ -264,6 +264,12 @@ impl Render for ProjectDiffView {
                         change_line(plan_kind.clone(), change.name.clone(), &change.change, cx).into_any_element(),
                     );
                 }
+                let schema_kind = t!("versions.kind_schema").to_string();
+                for change in &changes.schemas {
+                    lines.push(
+                        change_line(schema_kind.clone(), change.name.clone(), &change.change, cx).into_any_element(),
+                    );
+                }
                 v_flex().children(lines).into_any_element()
             }
         };

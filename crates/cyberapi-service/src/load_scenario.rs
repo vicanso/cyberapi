@@ -387,11 +387,12 @@ async fn finish_scenario_exchange(
         let json = assertions::reads_json(&step.request.assertions)
             .then(|| response.body_json())
             .flatten();
-        let outcomes = assertions::check_all(
+        let outcomes = assertions::check_all_with_schemas(
             &step.request.assertions,
             &response,
             json.as_ref(),
             &step.request.examples,
+            &step.inherited.schemas,
         );
         let (passed, total) = assertions::tally(&outcomes);
         (true, passed < total)

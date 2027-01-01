@@ -146,6 +146,9 @@ pub struct ProjectSettings {
     /// Saved run plans with custom step ordering and skip conditions (MODEL 35).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_plans: Vec<crate::run_plan::RunPlan>,
+    /// Project-level shared JSON Schema components (`components.schemas`, MODEL 36).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schemas: BTreeMap<String, crate::schemas::SharedSchema>,
 }
 
 fn is_false(value: &bool) -> bool {

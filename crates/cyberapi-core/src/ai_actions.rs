@@ -110,6 +110,7 @@ pub struct SampleBodyInput<'a> {
     pub description: &'a str,
     pub query: &'a [KvParam],
     pub request_schema: Option<&'a str>,
+    pub shared_schemas: &'a std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
     pub current_body: &'a str,
     pub instruction: &'a str,
     pub secrets: &'a SecretValues,
@@ -480,7 +481,17 @@ pub fn build_sample_body_prompt(input: &SampleBodyInput<'_>) -> PreparedAiPrompt
     let (desc, _) = mask_bounded(input.description.trim(), input.secrets, 4 * 1024);
     let schema = input
         .request_schema
-        .map(|s| mask_bounded(s.trim(), input.secrets, MAX_AI_CONTEXT_BYTES).0)
+        .map(|s| {
+            let trimmed = s.trim();
+            let expanded = if input.shared_schemas.is_empty() {
+                trimmed.to_string()
+            } else {
+                crate::schemas::with_shared_schemas(trimmed, input.shared_schemas)
+                    .map(|val| crate::format::json(&val))
+                    .unwrap_or_else(|_| trimmed.to_string())
+            };
+            mask_bounded(&expanded, input.secrets, MAX_AI_CONTEXT_BYTES).0
+        })
         .unwrap_or_else(|| "(none)".into());
     let current = mask_bounded(input.current_body.trim(), input.secrets, 4 * 1024).0;
     let query = input
@@ -719,5 +730,32 @@ mod tests {
         let raw = "```json\n{\"user\":{\"id\":1,\"name\":\"Alice\"}}\n```";
         let formatted = extract_json_body(raw).expect("valid json");
         assert!(formatted.contains("    \"user\": {\n        \"id\": 1"));
+    }
+
+    #[test]
+    fn sample_body_prompt_expands_shared_schema_refs() {
+        let shared = std::collections::BTreeMap::from([(
+            "User".to_string(),
+            crate::schemas::SharedSchema {
+                description: "User entity".into(),
+                schema: r#"{"type":"object","properties":{"email":{"type":"string"}}}"#.into(),
+            },
+        )]);
+        let prompt = build_sample_body_prompt(&SampleBodyInput {
+            api_name: "Create User",
+            method: "POST",
+            uri: "https://api.test/users",
+            description: "",
+            query: &[],
+            request_schema: Some(r##"{"$ref":"#/components/schemas/User"}"##),
+            shared_schemas: &shared,
+            current_body: "",
+            instruction: "",
+            secrets: &SecretValues::default(),
+            locale: "en",
+        });
+        let text = prompt.preview_text();
+        assert!(text.contains("\"components\""), "{text}");
+        assert!(text.contains("\"email\""), "{text}");
     }
 }

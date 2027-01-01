@@ -393,6 +393,7 @@ pub fn project(text: &str) -> Result<ProjectConfig, ImportError> {
     config.settings.post_response_script = bundle.post_response_script;
     config.settings.shared_script = bundle.shared_script;
     config.settings.run_plans = bundle.run_plans;
+    config.settings.schemas = bundle.schemas;
     add_environments(&mut config, &bundle.environment, &bundle.environments);
     Ok(config)
 }

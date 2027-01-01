@@ -728,6 +728,15 @@ async fn settings_are_kept(storage: &Storage) {
             retries: 1,
             bail: true,
         }],
+        schemas: [(
+            "User".to_string(),
+            cyberapi_core::schemas::SharedSchema {
+                description: "User entity".into(),
+                schema: r#"{"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}"#.into(),
+            },
+        )]
+        .into_iter()
+        .collect(),
     };
     tree.set_project_settings(collection.id.clone(), project.clone())
         .await

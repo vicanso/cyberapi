@@ -56,6 +56,8 @@ pub(crate) struct DirProjectSettings {
     pub host_mappings: Vec<crate::host_map::HostMapping>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub run_plans: Vec<crate::run_plan::RunPlan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schemas: BTreeMap<String, crate::schemas::SharedSchema>,
 }
 
 impl DirProjectSettings {
@@ -529,5 +531,6 @@ pub(crate) fn assemble_project_settings(
         shared_script: settings.shared_script,
         host_mappings: settings.host_mappings,
         run_plans: settings.run_plans,
+        schemas: settings.schemas,
     }
 }

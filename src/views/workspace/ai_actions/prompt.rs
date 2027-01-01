@@ -136,6 +136,7 @@ pub(super) fn build_prepared_prompt(
             ..
         } => {
             let req = api.read(cx).request();
+            let shared_schemas = &workspace.read(cx).project_settings().schemas;
             let api_name = workspace.read(cx).api_display_name(api.read(cx).api());
             let query = masked_params(&req.query);
             let masked_body = masked_request_body(req.method, req.content_type, current_body);
@@ -146,6 +147,7 @@ pub(super) fn build_prepared_prompt(
                 description: &req.description,
                 query: &query,
                 request_schema: schema.as_deref(),
+                shared_schemas,
                 current_body: &masked_body,
                 instruction,
                 secrets: &secrets,

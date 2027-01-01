@@ -102,6 +102,9 @@ pub struct ImportBundle {
     /// Saved run plans exported with a CyberAPI project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_plans: Vec<crate::run_plan::RunPlan>,
+    /// Project-level shared JSON Schema components (`components.schemas`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub schemas: std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
     /// B4: named environments.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<ImportEnvironment>,
@@ -179,7 +182,11 @@ pub fn assign_ids(items: &[ImportItem], new_id: &mut dyn FnMut() -> ItemId) -> A
 impl ImportBundle {
     /// Whether it brings nothing at all.
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.environment.is_empty() && self.environments.is_empty() && self.auth.is_inherit()
+        self.items.is_empty()
+            && self.environment.is_empty()
+            && self.environments.is_empty()
+            && self.auth.is_inherit()
+            && self.schemas.is_empty()
     }
 
     /// #84: the environment variables the import brings (shared ones first,

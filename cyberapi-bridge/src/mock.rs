@@ -270,4 +270,53 @@ mod tests {
         assert!(cache.get(&pid, 1).is_some());
         assert!(cache.get(&pid, 2).is_none());
     }
+
+    #[test]
+    fn bridge_mock_answer_resolves_shared_schema_ref() {
+        let mut settings = cyberapi_core::model::ProjectSettings::default();
+        settings.schemas.insert(
+            "User".into(),
+            cyberapi_core::schemas::SharedSchema {
+                description: "User".into(),
+                schema: r#"{"type":"object","required":["id","email"],"properties":{"id":{"type":"string","format":"uuid"},"email":{"type":"string","format":"email"}}}"#.into(),
+            },
+        );
+        let tree = cyberapi_core::tree::TreeData {
+            settings,
+            apis: vec![cyberapi_core::model::ApiSetting {
+                id: "a1".into(),
+                collection: "proj-1".into(),
+                name: "Get User".into(),
+                request: cyberapi_core::model::HttpRequest {
+                    method: cyberapi_core::model::HttpMethod::Get,
+                    uri: "https://api.test/users/1".into(),
+                    assertions: vec![cyberapi_core::assertions::Assertion {
+                        enabled: true,
+                        subject: cyberapi_core::assertions::Subject::Schema,
+                        expected: r##"{"$ref":"#/components/schemas/User"}"##.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            top_order: vec!["a1".into()],
+            ..Default::default()
+        };
+        let routes = Routes::of(&tree);
+        let answer = routes.respond(&MockRequest {
+            method: "GET",
+            path: "/users/1",
+            query: Some("_mock_example=@schema"),
+            seed: 9,
+            ..Default::default()
+        });
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.source, Some("schema"));
+        let response = into_response(answer);
+        assert_eq!(
+            response.headers().get("x-cyberapi-mock").and_then(|v| v.to_str().ok()),
+            Some("schema")
+        );
+    }
 }

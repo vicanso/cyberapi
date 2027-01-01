@@ -225,11 +225,12 @@ async fn execute_single_step(
                 let json = assertions::reads_json(&step.request.assertions)
                     .then(|| outcome.response.body_json())
                     .flatten();
-                let outcomes = assertions::check_all(
+                let outcomes = assertions::check_all_with_schemas(
                     &step.request.assertions,
                     &outcome.response,
                     json.as_ref(),
                     &step.request.examples,
+                    &step.inherited.schemas,
                 );
                 let script_tests = outcome.response.script_tests.clone();
                 (

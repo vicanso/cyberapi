@@ -153,7 +153,7 @@ impl super::ResponsePanel {
             None => body_size(response),
         });
         // A1 + A5: combined declarative assertions + `pm.test` checks.
-        let (passed, total) = self.api.read(cx).combined_test_tally();
+        let (passed, total) = self.api.read(cx).combined_test_tally(cx);
         let assertion_label = (total > 0).then(|| t!("assertions.passed", passed = passed, total = total).to_string());
         let checked = (!layout.ultra_tight && total > 0)
             .then(|| self.render_assertion_badge(passed, total, layout.compact_assertions, cx));

@@ -51,7 +51,11 @@ impl RequestEditor {
             && api.request().method.has_body()
             && api.request().content_type == ContentType::Json
             && let Some(schema) = self.active_request_schema(cx)
-            && let Some(problem) = send::request_schema_problem(&api.request().body, &schema)
+            && let Some(problem) = send::request_schema_problem_with_schemas(
+                &api.request().body,
+                &schema,
+                &self.workspace.read(cx).project_settings().schemas,
+            )
         {
             window.push_notification(
                 Notification::warning(t!("editor.schema_problem", why = problem).to_string()),

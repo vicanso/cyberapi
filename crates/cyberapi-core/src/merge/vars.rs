@@ -38,6 +38,7 @@ struct MergedSettingsFields {
     protected_environments: Vec<crate::EnvironmentId>,
     colors: MergedEnvColors,
     run_plans: MergedRunPlans,
+    schemas: MergedSharedSchemas,
 }
 
 impl MergedSettingsFields {
@@ -99,6 +100,11 @@ impl MergedSettingsFields {
             } else {
                 self.run_plans.theirs.clone()
             },
+            schemas: if mine_side {
+                self.schemas.mine.clone()
+            } else {
+                self.schemas.theirs.clone()
+            },
         }
     }
 }
@@ -117,6 +123,8 @@ pub(super) fn merge_project_settings(
     conflicted |= colors.conflicted;
     let run_plans = merge_run_plans(base.map(|b| b.run_plans.as_slice()), &mine.run_plans, &theirs.run_plans);
     conflicted |= run_plans.conflicted;
+    let schemas = merge_shared_schemas(base.map(|b| &b.schemas), &mine.schemas, &theirs.schemas);
+    conflicted |= schemas.conflicted;
     let fields = MergedSettingsFields {
         auth: pick_opt(
             merge_scalar(base.map(|b| &b.auth), &mine.auth, &theirs.auth),
@@ -182,12 +190,15 @@ pub(super) fn merge_project_settings(
         ),
         colors,
         run_plans,
+        schemas,
     };
     let merged_colors = fields.colors.merged.clone();
     let merged_plans = fields.run_plans.merged.clone();
+    let merged_schemas = fields.schemas.merged.clone();
     let default_merged = ProjectSettings {
         environment_colors: merged_colors,
         run_plans: merged_plans,
+        schemas: merged_schemas,
         ..fields.build(mine, theirs, false)
     };
     (
@@ -251,6 +262,61 @@ fn merge_env_colors(
         }
     }
     MergedEnvColors {
+        merged,
+        mine: mine_map,
+        theirs: theirs_map,
+        conflicted,
+    }
+}
+
+struct MergedSharedSchemas {
+    merged: BTreeMap<String, crate::schemas::SharedSchema>,
+    mine: BTreeMap<String, crate::schemas::SharedSchema>,
+    theirs: BTreeMap<String, crate::schemas::SharedSchema>,
+    conflicted: bool,
+}
+
+fn merge_shared_schemas(
+    base: Option<&BTreeMap<String, crate::schemas::SharedSchema>>,
+    mine: &BTreeMap<String, crate::schemas::SharedSchema>,
+    theirs: &BTreeMap<String, crate::schemas::SharedSchema>,
+) -> MergedSharedSchemas {
+    let mut merged = BTreeMap::new();
+    let mut mine_map = BTreeMap::new();
+    let mut theirs_map = BTreeMap::new();
+    let mut conflicted = false;
+    let mut sorted: Vec<&String> = mine
+        .keys()
+        .chain(theirs.keys())
+        .chain(base.into_iter().flat_map(BTreeMap::keys))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    sorted.sort();
+    for key in sorted {
+        let b = base.and_then(|map| map.get(key).cloned());
+        let m = mine.get(key).cloned();
+        let t = theirs.get(key).cloned();
+        match merge_scalar(base.map(|_| &b), &m, &t) {
+            Some(Some(schema)) => {
+                merged.insert(key.clone(), schema.clone());
+                mine_map.insert(key.clone(), schema.clone());
+                theirs_map.insert(key.clone(), schema);
+            }
+            Some(None) => {}
+            None => {
+                conflicted = true;
+                if let Some(schema) = m {
+                    mine_map.insert(key.clone(), schema);
+                }
+                if let Some(schema) = t {
+                    theirs_map.insert(key.clone(), schema.clone());
+                    merged.insert(key.clone(), schema);
+                }
+            }
+        }
+    }
+    MergedSharedSchemas {
         merged,
         mine: mine_map,
         theirs: theirs_map,

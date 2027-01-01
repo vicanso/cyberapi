@@ -891,16 +891,42 @@ pub fn matched_request<'a>(
 /// `parent`, or the whole project when that is the top level (Q-2) — a
 /// project's own APIs beside a spec's folder are not the spec's.
 pub fn preview(tree: &TreeData, parent: Option<&ItemId>, items: &[ImportItem]) -> Preview {
-    preview_scoped(tree, parent, items, false)
+    preview_scoped(tree, parent, items, false, &tree.settings.schemas)
+}
+
+/// [`preview`], comparing incoming request/response schemas against `new_schemas`.
+pub fn preview_with_schemas(
+    tree: &TreeData,
+    parent: Option<&ItemId>,
+    items: &[ImportItem],
+    new_schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Preview {
+    preview_scoped(tree, parent, items, false, new_schemas)
 }
 
 /// B9: what syncing a folder from its own source would do, matching and
 /// counting within that folder's subtree alone.
 pub fn preview_folder(tree: &TreeData, folder: &ItemId, items: &[ImportItem]) -> Preview {
-    preview_scoped(tree, Some(folder), items, true)
+    preview_scoped(tree, Some(folder), items, true, &tree.settings.schemas)
 }
 
-fn preview_scoped(tree: &TreeData, parent: Option<&ItemId>, items: &[ImportItem], within_parent: bool) -> Preview {
+/// [`preview_folder`], comparing incoming schemas against `new_schemas`.
+pub fn preview_folder_with_schemas(
+    tree: &TreeData,
+    folder: &ItemId,
+    items: &[ImportItem],
+    new_schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Preview {
+    preview_scoped(tree, Some(folder), items, true, new_schemas)
+}
+
+fn preview_scoped(
+    tree: &TreeData,
+    parent: Option<&ItemId>,
+    items: &[ImportItem],
+    within_parent: bool,
+    new_schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+) -> Preview {
     let merge = match (within_parent, parent) {
         (true, Some(folder)) => merge_folder(tree, folder, items, true),
         _ => merge(tree, parent, items, true),
@@ -931,9 +957,11 @@ fn preview_scoped(tree: &TreeData, parent: Option<&ItemId>, items: &[ImportItem]
         let Some(api) = tree.apis.iter().find(|api| &api.id == id) else {
             continue;
         };
-        for change in crate::schema_docs::breaking_changes_of_schema(
+        for change in crate::schema_docs::breaking_changes_between(
             api.request.request_schema.as_deref().unwrap_or_default(),
+            &tree.settings.schemas,
             updated_req.request_schema.as_deref().unwrap_or_default(),
+            new_schemas,
         ) {
             breaking.push(BreakingChange {
                 api: id.clone(),
@@ -956,7 +984,12 @@ fn preview_scoped(tree: &TreeData, parent: Option<&ItemId>, items: &[ImportItem]
             .find(|assertion| assertion.subject == Subject::Schema)
             .map(|assertion| assertion.expected.as_str())
             .unwrap_or_default();
-        for change in crate::schema_docs::breaking_changes_of_schema(old_resp_schema, new_resp_schema) {
+        for change in crate::schema_docs::breaking_changes_between(
+            old_resp_schema,
+            &tree.settings.schemas,
+            new_resp_schema,
+            new_schemas,
+        ) {
             breaking.push(BreakingChange {
                 api: id.clone(),
                 name: api.name.clone(),

@@ -786,6 +786,80 @@ fn operation(
     )
 }
 
+fn extract_component_schemas(json: &Value) -> std::collections::BTreeMap<String, crate::schemas::SharedSchema> {
+    let source = json
+        .pointer("/components/schemas")
+        .or_else(|| json.get("definitions"))
+        .and_then(Value::as_object);
+    let Some(map) = source else {
+        return std::collections::BTreeMap::new();
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (name, raw) in map {
+        if !crate::schemas::is_valid_schema_name(name) || (!raw.is_object() && !raw.is_boolean()) {
+            continue;
+        }
+        let mut normalized = draft_07_preserving_refs(raw);
+        crate::schemas::normalize_definition_refs(&mut normalized);
+        let description = normalized
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        out.insert(
+            name.clone(),
+            crate::schemas::SharedSchema {
+                description,
+                schema: crate::format::json(&normalized),
+            },
+        );
+    }
+    out
+}
+
+fn draft_07_preserving_refs(value: &Value) -> Value {
+    let Value::Object(fields) = value else {
+        return value.clone();
+    };
+    let nullable = fields
+        .get("nullable")
+        .or_else(|| fields.get("x-nullable"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let mut out = Map::new();
+    for (key, val) in fields {
+        let converted = match key.as_str() {
+            "nullable" | "x-nullable" => continue,
+            "example" | "examples" | "enum" | "default" | "const" => val.clone(),
+            "properties" | "patternProperties" | "definitions" | "$defs" | "dependentSchemas" => match val {
+                Value::Object(named) => Value::Object(
+                    named
+                        .iter()
+                        .map(|(k, v)| (k.clone(), draft_07_preserving_refs(v)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            },
+            _ => match val {
+                Value::Object(_) => draft_07_preserving_refs(val),
+                Value::Array(items) => Value::Array(items.iter().map(draft_07_preserving_refs).collect()),
+                other => other.clone(),
+            },
+        };
+        out.insert(key.clone(), converted);
+    }
+    for (flag, bound) in [("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")] {
+        if let Some(Value::Bool(exclusive)) = out.get(flag).cloned() {
+            out.remove(flag);
+            if exclusive && let Some(bound_val) = out.remove(bound) {
+                out.insert(flag.into(), bound_val);
+            }
+        }
+    }
+    let obj = Value::Object(out);
+    if nullable { or_null(obj) } else { obj }
+}
+
 pub(super) fn parse(json: &Value) -> ImportBundle {
     let mut lost = Vec::new();
     let root_auth = json
@@ -837,10 +911,12 @@ pub(super) fn parse(json: &Value) -> ImportBundle {
         })
         .chain(untagged)
         .collect();
+    let schemas = extract_component_schemas(json);
     ImportBundle {
         items,
         environment: server.into_iter().collect(),
         auth: root_auth.unwrap_or_default(),
+        schemas,
         lost,
         ..Default::default()
     }
@@ -1268,6 +1344,46 @@ mod tests {
             "both sides of the pair expand User: {names:?}"
         );
         assert_eq!(names.iter().filter(|name| **name == "email").count(), 2);
+        assert!(bundle.schemas.contains_key("Error"));
+        assert!(bundle.schemas.contains_key("User"));
+        assert!(bundle.schemas["Error"].schema.contains("#/components/schemas/Error"));
+        assert!(bundle.schemas["Pair"].schema.contains("#/components/schemas/User"));
+    }
+
+    #[test]
+    fn openapi_components_schemas_import_with_refs_and_empty_paths_not_empty() {
+        let doc: Value = serde_json::from_str(
+            r##"{
+                "openapi": "3.0.3",
+                "info": {"title": "Models Only"},
+                "paths": {},
+                "components": {
+                    "schemas": {
+                        "TreeNode": {
+                            "type": "object",
+                            "description": "Recursive node",
+                            "required": ["name"],
+                            "properties": {
+                                "name": {"type": "string"},
+                                "next": {"$ref": "#/components/schemas/TreeNode", "nullable": true}
+                            }
+                        }
+                    }
+                }
+            }"##,
+        )
+        .expect("JSON");
+        let bundle = parse(&doc);
+        assert!(!bundle.is_empty());
+        let node = bundle.schemas.get("TreeNode").expect("TreeNode schema");
+        assert_eq!(node.description, "Recursive node");
+        assert!(node.schema.contains("#/components/schemas/TreeNode"));
+        let fields = crate::schema_docs::fields_of_schema_with_schemas(
+            r##"{"$ref":"#/components/schemas/TreeNode"}"##,
+            &bundle.schemas,
+        )
+        .expect("fields");
+        assert_eq!(fields.len(), 2);
     }
 
     #[test]

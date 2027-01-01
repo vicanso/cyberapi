@@ -104,6 +104,20 @@ pub fn export_dir(id: &CollectionId, config: &ProjectConfig) -> Vec<(String, Str
                     ..plan.clone()
                 })
                 .collect(),
+            schemas: config
+                .settings
+                .schemas
+                .iter()
+                .map(|(name, item)| {
+                    (
+                        name.clone(),
+                        crate::schemas::SharedSchema {
+                            description: yaml::normalize_newlines(&item.description),
+                            schema: yaml::normalize_newlines(&item.schema),
+                        },
+                    )
+                })
+                .collect(),
         },
         environments,
         variables: yaml::build_dir_vars(&config.variables, secrets, None, VariableCategory::Environment),
@@ -617,6 +631,7 @@ pub fn remap_ids(config: &ProjectConfig, mut next_id: impl FnMut() -> String) ->
                 ..plan.clone()
             })
             .collect(),
+        schemas: config.settings.schemas.clone(),
     };
 
     ProjectConfig {

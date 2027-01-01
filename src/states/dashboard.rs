@@ -1900,6 +1900,12 @@ async fn merge_bundle_into_storage(
         .cloned();
     let merge = cyberapi_core::import::merge::merge(&data, target_parent.as_ref(), &bundle.items, true);
     let mut settings_dirty = false;
+    for (name, schema) in bundle.schemas {
+        if data.settings.schemas.get(&name) != Some(&schema) {
+            data.settings.schemas.insert(name, schema);
+            settings_dirty = true;
+        }
+    }
     if bundle.auth.signs() && !data.settings.auth.signs() {
         data.settings.auth = bundle.auth;
         settings_dirty = true;

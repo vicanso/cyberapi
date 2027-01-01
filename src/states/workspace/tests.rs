@@ -6,6 +6,7 @@ mod helpers;
 mod hints_vars;
 mod history_runs;
 mod import;
+mod schemas;
 mod send_ws;
 mod sources;
 mod tabs_pins;

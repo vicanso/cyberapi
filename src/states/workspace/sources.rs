@@ -531,7 +531,7 @@ impl WorkspaceState {
             if project_folder.as_ref().is_none_or(|pf| !folders.contains(pf)) {
                 targets.push_back(None);
             } else if let Some(bundle) = self.cached_bundles.get(url).cloned() {
-                self.import_settings(bundle.auth, bundle.environments, None, cx);
+                self.import_settings(bundle.auth, bundle.environments, bundle.schemas, true, None, cx);
                 self.apply_imported_scripts(
                     None,
                     &bundle.pre_request_script,
@@ -609,7 +609,26 @@ impl WorkspaceState {
             return;
         }
         if folder.is_none() {
-            self.import_settings(bundle.auth.clone(), bundle.environments.clone(), None, cx);
+            self.import_settings(
+                bundle.auth.clone(),
+                bundle.environments.clone(),
+                bundle.schemas.clone(),
+                true,
+                None,
+                cx,
+            );
+        } else if !bundle.schemas.is_empty() {
+            let mut settings = self.data.settings.clone();
+            let mut changed = false;
+            for (name, schema) in &bundle.schemas {
+                if settings.schemas.get(name) != Some(schema) {
+                    settings.schemas.insert(name.clone(), schema.clone());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.set_project_settings(settings, cx);
+            }
         }
         self.apply_imported_scripts(
             folder.as_ref(),
@@ -701,8 +720,18 @@ impl WorkspaceState {
             };
             let bundle = self.cached_bundles.get(url)?;
             let preview = match folder {
-                Some(id) => cyberapi_core::import::merge::preview_folder(&self.data, id, &bundle.items),
-                None => cyberapi_core::import::merge::preview(&self.data, self.source_folder().as_ref(), &bundle.items),
+                Some(id) => cyberapi_core::import::merge::preview_folder_with_schemas(
+                    &self.data,
+                    id,
+                    &bundle.items,
+                    &bundle.schemas,
+                ),
+                None => cyberapi_core::import::merge::preview_with_schemas(
+                    &self.data,
+                    self.source_folder().as_ref(),
+                    &bundle.items,
+                    &bundle.schemas,
+                ),
             };
             let added = preview.added.0 + preview.added.1;
             (added > 0 || preview.updated > 0).then_some((added, preview.updated))

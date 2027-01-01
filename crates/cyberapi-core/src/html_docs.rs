@@ -11,7 +11,7 @@ use crate::model::{
     ApiSetting, ApiStatus, Collection, ContentType, Environment, HttpMethod, HttpRequest, KvParam, Variable,
     VariableCategory, path_param_names, replace_path_params, split_env_prefix,
 };
-use crate::schema_docs::{SchemaField, fields_of_schema};
+use crate::schema_docs::{SchemaField, fields_of_schema_with_schemas};
 use crate::send::{PreparedRequest, form_fields};
 use crate::tree::{Tree, TreeData};
 use std::collections::HashSet;
@@ -27,7 +27,7 @@ const CODE_TARGETS: [CodeTarget; 5] = [
 
 /// Half of the docs `ETag`. Bump it when the page markup changes so a
 /// conditional GET does not keep the previous HTML after a deploy.
-pub const RENDER: &str = "6";
+pub const RENDER: &str = "7";
 
 /// A schema table longer than this starts folded to the first rows.
 const SCHEMA_FOLD_AT: usize = 25;
@@ -65,7 +65,7 @@ const PAGE_SCRIPT: &str = r##"(function () {
       var visible = section.querySelector('article.api-card:not(.hidden)');
       section.classList.toggle('hidden', !!q && !visible);
     });
-    document.querySelectorAll('#doc-nav details.nav-group').forEach(function (group) {
+    document.querySelectorAll('#doc-nav details.nav-group:not(.nav-models)').forEach(function (group) {
       var visible = group.querySelector('a.nav-item:not(.hidden)');
       group.classList.toggle('hidden', !!q && !visible);
       if (q && visible) group.open = true;
@@ -273,6 +273,7 @@ const PAGE_SCRIPT: &str = r##"(function () {
         var main = document.querySelector('main.content');
         var bodyMd = main ? collectSectionMarkdown(main, false, meta).trim() : '';
         if (bodyMd) parts.push(bodyMd);
+        if (meta.modelsMarkdown) parts.push(meta.modelsMarkdown.trim());
         writeText(copy, parts.join('\n\n') + '\n');
       }
       return;
@@ -410,6 +411,7 @@ fn render_scope(
 
     render_env_section(data, environments, variables, &prefixes, &mut main_html);
     walk_items(&ctx, &top, &[], &mut nav_html, &mut main_html);
+    crate::docs_models::render_models_html(&data.settings.schemas, &mut nav_html, &mut main_html);
 
     let title_text = folder
         .and_then(|id| tree.get(id))
@@ -438,10 +440,12 @@ fn render_scope(
             .unwrap_or(""),
         None => desc,
     };
+    let models_md = crate::docs_models::render_models_markdown(&data.settings.schemas, 2);
     let md_meta = serde_json::json!({
         "title": title_text.trim(),
         "description": desc_for_meta,
         "envMarkdown": crate::markdown_docs::render_env_section_md(data, environments, variables, &prefixes),
+        "modelsMarkdown": models_md,
     });
     let md_meta_json = serde_json::to_string(&md_meta)
         .unwrap_or_else(|_| "{}".into())
@@ -656,7 +660,7 @@ body {{
 }}
 .folder-heading h3 {{ margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }}
 .folder-desc {{ margin: 4px 0 0 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }}
-.api-card {{
+.api-card, .model-card {{
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1466,7 +1470,7 @@ fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: 
     // F11: request body JSON Schema fields.
     let mut request_schema = String::new();
     if let Some(schema_text) = req.request_schema.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(fields) = fields_of_schema(schema_text)
+        && let Ok(fields) = fields_of_schema_with_schemas(schema_text, &data.settings.schemas)
         && !fields.is_empty()
     {
         render_schema_table("Request Body Schema", &fields, &mut request_schema);
@@ -1529,7 +1533,7 @@ fn render_api(ctx: &HtmlCtx<'_>, api: &ApiSetting, folder_path: &[String], nav: 
         .assertions
         .iter()
         .find(|a| a.subject == Subject::Schema && !a.expected.trim().is_empty())
-        && let Ok(fields) = fields_of_schema(&assertion.expected)
+        && let Ok(fields) = fields_of_schema_with_schemas(&assertion.expected, &data.settings.schemas)
         && !fields.is_empty()
     {
         render_schema_table("Response Body Schema", &fields, main);
@@ -1900,7 +1904,7 @@ fn render_params_table(ctx: &HtmlCtx<'_>, api: &ApiSetting, out: &mut String) {
     let _ = writeln!(out, "</tbody></table>");
 }
 
-fn render_schema_table(title: &str, fields: &[SchemaField], out: &mut String) {
+pub(crate) fn render_schema_table(title: &str, fields: &[SchemaField], out: &mut String) {
     let fold = fields.len() > SCHEMA_FOLD_AT;
     let _ = writeln!(out, "<div class=\"section-title\">{}</div>", escape(title));
     let _ = writeln!(
@@ -3096,5 +3100,50 @@ mod tests {
         assert!(html.contains("<span class=\"tag-chip\">#auth</span>"), "{html}");
         assert!(html.contains("@deprecated"), "{html}");
         assert!(html.contains("#auth"), "{html}");
+    }
+
+    #[test]
+    fn shared_schemas_render_inline_fields_and_data_models_section_in_html() {
+        let collection = Collection {
+            id: "01PROJ".into(),
+            name: "Models Docs".into(),
+            ..Default::default()
+        };
+        let mut settings = crate::model::ProjectSettings::default();
+        settings.schemas.insert(
+            "User".into(),
+            crate::schemas::SharedSchema {
+                description: "Account model".into(),
+                schema: r#"{"type":"object","required":["email"],"properties":{"email":{"type":"string","format":"email","description":"Login address"}}}"#.into(),
+            },
+        );
+        let data = TreeData {
+            top_order: vec!["a1".into()],
+            settings,
+            apis: vec![ApiSetting {
+                id: "a1".into(),
+                collection: "01PROJ".into(),
+                name: "Create User".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: "/users".into(),
+                    request_schema: Some(r##"{"$ref":"#/components/schemas/User"}"##.into()),
+                    assertions: vec![crate::assertions::Assertion {
+                        enabled: true,
+                        subject: Subject::Schema,
+                        expected: r##"{"$ref":"#/components/schemas/User"}"##.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = render(&collection, &data, &[], &[]);
+        assert!(html.contains("id=\"data-models\""), "{html}");
+        assert!(html.contains("id=\"model-user\""), "{html}");
+        assert!(html.contains("Data Models"), "{html}");
+        assert!(html.contains("Login address"), "{html}");
     }
 }

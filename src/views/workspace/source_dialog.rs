@@ -223,8 +223,15 @@ impl SourceView {
                             t!("import.unreadable", why = i18n::import_error(&failure)).to_string()
                         })?;
                         let preview = match &own_folder {
-                            Some(folder) => merge::preview_folder(&tree, folder, &bundle.items),
-                            None => merge::preview(&tree, project_folder.as_ref(), &bundle.items),
+                            Some(folder) => {
+                                merge::preview_folder_with_schemas(&tree, folder, &bundle.items, &bundle.schemas)
+                            }
+                            None => merge::preview_with_schemas(
+                                &tree,
+                                project_folder.as_ref(),
+                                &bundle.items,
+                                &bundle.schemas,
+                            ),
                         };
                         let missing = preview
                             .missing

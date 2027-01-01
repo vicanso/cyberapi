@@ -50,7 +50,10 @@ pub struct MockRequest<'a> {
 
 /// What answers where.
 #[derive(Clone, Debug, Default)]
-pub struct Routes(Vec<Route>);
+pub struct Routes {
+    routes: Vec<Route>,
+    schemas: std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+}
 
 #[derive(Clone, Debug)]
 struct Route {
@@ -119,8 +122,9 @@ fn route_response_schema(assertions: &[Assertion]) -> Option<String> {
 impl Routes {
     /// The project's HTTP APIs; a gRPC call or a WebSocket answers none.
     pub fn of(data: &TreeData) -> Self {
-        Self(
-            data.apis
+        Self {
+            routes: data
+                .apis
                 .iter()
                 .filter(|api| !matches!(api.request.method, HttpMethod::Grpc | HttpMethod::WebSocket))
                 .map(|api| Route {
@@ -135,7 +139,8 @@ impl Routes {
                     response_schema: route_response_schema(&api.request.assertions),
                 })
                 .collect(),
-        )
+            schemas: data.settings.schemas.clone(),
+        }
     }
 
     /// How many APIs answer, and how many of them have an example or response schema.
@@ -147,10 +152,10 @@ impl Routes {
     /// Detailed breakdown of APIs with saved examples vs response schemas.
     pub fn counts_detail(&self) -> MockCounts {
         let mut counts = MockCounts {
-            apis: self.0.len(),
+            apis: self.routes.len(),
             ..Default::default()
         };
-        for route in &self.0 {
+        for route in &self.routes {
             let has_examples = !route.examples.is_empty();
             let has_schema = route.response_schema.is_some();
             if has_examples {
@@ -219,7 +224,11 @@ impl Routes {
             .min(MAX_MOCK_DELAY_MS);
 
         let asked = segments(raw_path);
-        let found: Vec<&Route> = self.0.iter().filter(|route| route_matches(route, &asked)).collect();
+        let found: Vec<&Route> = self
+            .routes
+            .iter()
+            .filter(|route| route_matches(route, &asked))
+            .collect();
         let Some(route) = found
             .iter()
             .filter(|route| route.method.as_str().eq_ignore_ascii_case(req.method))
@@ -245,7 +254,7 @@ impl Routes {
             .flatten();
 
         if force_dynamic {
-            return schema_answer(route, req.seed, status_override, delay_ms);
+            return schema_answer(route, &self.schemas, req.seed, status_override, delay_ms);
         }
 
         if let Some(name) = wanted {
@@ -268,7 +277,7 @@ impl Routes {
             return example_answer(route, example, status_override, delay_ms);
         }
         if route.response_schema.is_some() {
-            return schema_answer(route, req.seed, status_override, delay_ms);
+            return schema_answer(route, &self.schemas, req.seed, status_override, delay_ms);
         }
         if let Some(status) = status_override {
             return Answer {
@@ -297,7 +306,7 @@ impl Routes {
     /// The API that answers, for tests and the log.
     pub fn api_of(&self, method: &str, path: &str) -> Option<&ItemId> {
         let asked = segments(path);
-        self.0
+        self.routes
             .iter()
             .filter(|route| route.method.as_str().eq_ignore_ascii_case(method))
             .filter(|route| route_matches(route, &asked))
@@ -388,7 +397,13 @@ fn example_answer(route: &Route, example: &Example, status_override: Option<u16>
     }
 }
 
-fn schema_answer(route: &Route, seed: u64, status_override: Option<u16>, delay_ms: u64) -> Answer {
+fn schema_answer(
+    route: &Route,
+    schemas: &std::collections::BTreeMap<String, crate::schemas::SharedSchema>,
+    seed: u64,
+    status_override: Option<u16>,
+    delay_ms: u64,
+) -> Answer {
     let Some(schema) = &route.response_schema else {
         return error_answer(
             404,
@@ -397,7 +412,7 @@ fn schema_answer(route: &Route, seed: u64, status_override: Option<u16>, delay_m
             delay_ms,
         );
     };
-    match schema_docs::mock_of_schema(schema, seed) {
+    match schema_docs::mock_of_schema_with_schemas(schema, seed, schemas) {
         Ok(value) => Answer {
             status: status_override.unwrap_or(200),
             headers: cors(vec![
@@ -893,5 +908,62 @@ mod tests {
         let pre = r.answer("OPTIONS", "/users/1", None, Some("x-token"));
         assert_eq!(pre.delay_ms, 0);
         let _ = &mut r;
+    }
+
+    #[test]
+    fn schema_mock_resolves_shared_component_ref_and_cycles() {
+        let mut settings = crate::model::ProjectSettings::default();
+        settings.schemas.insert(
+            "User".into(),
+            crate::schemas::SharedSchema {
+                description: "User".into(),
+                schema: r##"{"type":"object","required":["id","email","tree"],"properties":{"id":{"type":"string","format":"uuid"},"email":{"type":"string","format":"email"},"tree":{"$ref":"#/components/schemas/TreeNode"}}}"##.into(),
+            },
+        );
+        settings.schemas.insert(
+            "TreeNode".into(),
+            crate::schemas::SharedSchema {
+                description: "Tree".into(),
+                schema: r##"{"type":"object","required":["name","children"],"properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+            },
+        );
+        let tree = TreeData {
+            settings: settings.clone(),
+            apis: vec![ApiSetting {
+                id: ItemId::new("a1"),
+                collection: crate::CollectionId::new("c1"),
+                name: "Get User".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: "https://api.test/user".into(),
+                    assertions: vec![Assertion {
+                        enabled: true,
+                        subject: Subject::Schema,
+                        expected: r##"{"$ref":"#/components/schemas/User"}"##.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            top_order: vec![ItemId::new("a1")],
+            ..Default::default()
+        };
+        let routes = Routes::of(&tree);
+        let answer = routes.respond(&MockRequest {
+            method: "GET",
+            path: "/user",
+            query: Some("_mock_example=@schema"),
+            seed: 7,
+            ..Default::default()
+        });
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.source, Some("schema"));
+        let body: Value = serde_json::from_slice(&answer.body).expect("json body");
+        assert!(body["email"].as_str().expect("email").contains('@'));
+        let validator =
+            crate::schema_cache::validator_with_schemas(r##"{"$ref":"#/components/schemas/User"}"##, &settings.schemas)
+                .expect("validator");
+        assert!(validator.is_valid(&body), "generated mock invalid: {body}");
     }
 }
