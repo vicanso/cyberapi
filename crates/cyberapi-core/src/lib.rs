@@ -119,6 +119,8 @@ mod response_summary;
 #[cfg(feature = "full")]
 pub mod run;
 #[cfg(feature = "full")]
+pub mod run_plan;
+#[cfg(feature = "full")]
 pub mod run_record;
 #[cfg(feature = "full")]
 mod schema_cache;

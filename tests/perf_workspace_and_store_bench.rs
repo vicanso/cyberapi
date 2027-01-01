@@ -454,6 +454,7 @@ fn bench_05_runner_scripts_and_variables() {
                     ..Default::default()
                 },
                 inherited: Inherited::default(),
+                condition: Default::default(),
             });
         }
         (col.id, steps)

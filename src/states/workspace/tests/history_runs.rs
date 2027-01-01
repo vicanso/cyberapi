@@ -685,3 +685,174 @@ async fn the_recent_list_opens_a_response_where_it_was(cx: &mut TestAppContext) 
         assert!(!api.can_restore_shown_request());
     });
 }
+
+#[gpui_kit::test]
+async fn saved_run_plan_preserves_settings_executes_conditions_and_tallies_skips(cx: &mut TestAppContext) {
+    use crate::states::{RunState, RunTarget};
+    use cyberapi_core::assertions::{Assertion, Extraction, Op, Subject};
+    use cyberapi_core::run_plan::{RunPlan, RunPlanStep, StepCondition};
+    use std::sync::Mutex;
+
+    struct LoginFlowEngine {
+        hits: Mutex<Vec<String>>,
+    }
+    impl HttpEngine for LoginFlowEngine {
+        fn send(&self, req: PreparedRequest) -> SendFuture {
+            self.hits.lock().expect("hits").push(req.url.clone());
+            let body = if req.url.ends_with("/login") {
+                br#"{"token":"tok-9"}"#.to_vec()
+            } else {
+                b"{}".to_vec()
+            };
+            Box::pin(async move {
+                Ok(Exchange {
+                    status: 200,
+                    body,
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let storage = MemoryStore::new().storage();
+    let collection = project(&storage).await;
+    let engine = Arc::new(LoginFlowEngine {
+        hits: Mutex::new(Vec::new()),
+    });
+    let state = cx.new(|cx| {
+        let mut s = sender(&storage, false);
+        s.engine = engine.clone();
+        WorkspaceState::new(s, collection.clone(), cx)
+    });
+    cx.run_until_parked();
+
+    // Preserve pre-existing settings fields when saving a run plan.
+    state.update(cx, |ws, cx| {
+        let mut settings = ws.project_settings().clone();
+        settings.public_docs = true;
+        ws.set_project_settings(settings, cx);
+    });
+    cx.run_until_parked();
+
+    state.update(cx, |ws, cx| ws.create_api(None, "login".into(), cx));
+    state.update(cx, |ws, cx| ws.create_api(None, "profile".into(), cx));
+    cx.run_until_parked();
+    let login = find(&state, "login", cx);
+    let profile = find(&state, "profile", cx);
+
+    state.update(cx, |ws, cx| ws.select(&login, cx));
+    cx.run_until_parked();
+    editor(&state, cx).update(cx, |api, cx| {
+        api.set_uri("http://plan.test/login".into(), cx);
+        api.set_extractions(
+            vec![Extraction {
+                name: "token".into(),
+                subject: Subject::Json,
+                target: "$.token".into(),
+                ..Default::default()
+            }],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    state.update(cx, |ws, cx| ws.select(&profile, cx));
+    cx.run_until_parked();
+    editor(&state, cx).update(cx, |api, cx| {
+        api.set_uri("http://plan.test/profile".into(), cx);
+        api.set_assertions(
+            vec![Assertion {
+                enabled: true,
+                subject: Subject::Status,
+                op: Op::Equals,
+                expected: "200".into(),
+                ..Default::default()
+            }],
+            cx,
+        );
+    });
+    cx.executor().advance_clock(SAVE_DELAY);
+    cx.run_until_parked();
+
+    let missing_id = cyberapi_core::ItemId::new("01MISSING00000000000000001");
+    let saved = state
+        .update(cx, |ws, cx| {
+            ws.save_run_plan(
+                RunPlan {
+                    id: String::new(),
+                    name: "Auth Chain".into(),
+                    description: "Login once then reuse token".into(),
+                    steps: vec![
+                        RunPlanStep {
+                            id: String::new(),
+                            api: login.clone(),
+                            enabled: true,
+                            condition: StepCondition::VarMissing { name: "token".into() },
+                        },
+                        RunPlanStep {
+                            id: String::new(),
+                            api: profile.clone(),
+                            enabled: true,
+                            condition: StepCondition::VarExists { name: "token".into() },
+                        },
+                        RunPlanStep {
+                            id: String::new(),
+                            api: missing_id,
+                            enabled: true,
+                            condition: StepCondition::Always,
+                        },
+                    ],
+                    delay_ms: 0,
+                    retries: 0,
+                    bail: true,
+                },
+                cx,
+            )
+        })
+        .expect("saved plan");
+    cx.run_until_parked();
+    assert!(!saved.id.is_empty());
+    state.read_with(cx, |ws, _| {
+        assert!(ws.project_settings().public_docs, "unrelated settings preserved");
+        assert_eq!(ws.run_plans().len(), 1);
+    });
+
+    let run = cx.new(|cx| RunState::with_target(state.clone(), RunTarget::Plan(saved.id.clone()), cx));
+    run.update(cx, |r, cx| {
+        r.start(
+            "n\n1\n2",
+            HashMap::new(),
+            cyberapi_core::run::RunOptions {
+                delay_ms: 0,
+                retries: 0,
+                bail: true,
+            },
+            cx,
+        )
+    })
+    .expect("start plan");
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+    }
+
+    run.read_with(cx, |r, cx| {
+        assert!(!r.running());
+        assert_eq!(r.passes(), 2);
+        // Pass 1: login (pass), profile (pass), missing (skip)
+        // Pass 2: login (skip), profile (pass), missing (skip)
+        assert_eq!(r.tally(), (3, 0));
+        assert_eq!(r.skipped_count(), 3);
+        let (suite, cases) = r.report_cases(cx);
+        assert_eq!(suite, "Auth Chain");
+        assert_eq!(cases.len(), 6);
+        assert_eq!(cases.iter().filter(|c| c.skipped.is_some()).count(), 3);
+    });
+    assert_eq!(
+        *engine.hits.lock().expect("hits"),
+        [
+            "http://plan.test/login",
+            "http://plan.test/profile",
+            "http://plan.test/profile",
+        ]
+    );
+}

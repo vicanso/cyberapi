@@ -1054,4 +1054,62 @@ mod tests {
             crate::model::ApiStatus::Released
         );
     }
+
+    #[test]
+    fn run_plans_merge_disjointly_by_id_and_conflict_on_same_plan_edits() {
+        use crate::run_plan::{RunPlan, RunPlanStep, StepCondition};
+
+        let plan = |id: &str, name: &str, bail: bool| RunPlan {
+            id: id.into(),
+            name: name.into(),
+            steps: vec![RunPlanStep {
+                id: format!("s-{id}"),
+                api: ItemId::from("a-login"),
+                enabled: true,
+                condition: StepCondition::Always,
+            }],
+            bail,
+            ..Default::default()
+        };
+
+        let mut base = base_cfg();
+        base.settings.run_plans = vec![plan("p1", "Base", false), plan("p2", "Old", false)];
+
+        let mut mine = base.clone();
+        mine.settings.run_plans[0].delay_ms = 200;
+        mine.settings.run_plans.remove(1);
+        mine.settings.run_plans.push(plan("p3", "Mine New", true));
+
+        let mut theirs = base.clone();
+        theirs.settings.run_plans.push(plan("p4", "Theirs New", false));
+
+        let auto = merge_configs(Some(&base), &mine, &theirs);
+        assert!(auto.conflicts.is_empty(), "{:?}", auto.conflicts);
+        let ids: Vec<&str> = auto.merged.settings.run_plans.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["p1", "p3", "p4"]);
+        assert_eq!(auto.merged.settings.run_plans[0].delay_ms, 200);
+
+        let mut theirs_conflict = base.clone();
+        theirs_conflict.settings.run_plans[0].bail = true;
+        theirs_conflict.settings.run_plans[0].steps[0].condition = StepCondition::PreviousPassed;
+
+        let conflict = merge_configs(Some(&base), &mine, &theirs_conflict);
+        assert!(
+            conflict
+                .conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::ProjectSettings(_)))
+        );
+        let mine_res = conflict.apply_all(ConflictChoice::Mine);
+        assert_eq!(mine_res.settings.run_plans[0].delay_ms, 200);
+        assert!(!mine_res.settings.run_plans[0].bail);
+        assert!(mine_res.settings.run_plans.iter().any(|p| p.id == "p3"));
+        let theirs_res = conflict.apply_all(ConflictChoice::Theirs);
+        assert!(theirs_res.settings.run_plans[0].bail);
+        assert_eq!(
+            theirs_res.settings.run_plans[0].steps[0].condition,
+            StepCondition::PreviousPassed
+        );
+        assert!(theirs_res.settings.run_plans.iter().any(|p| p.id == "p3"));
+    }
 }

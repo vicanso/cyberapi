@@ -221,6 +221,6 @@ fn trap_network<'js>(ctx: Ctx<'js>) -> Result<Value<'js>> {
 pub(crate) fn trap_set_next_request<'js>(ctx: Ctx<'js>) -> Result<Value<'js>> {
     Err(forbidden(
         &ctx,
-        "setNextRequest is not supported; CyberAPI runs folders and collections in tree order",
+        "setNextRequest is not supported; use a saved RunPlan (运行方案) for custom step ordering and skip conditions",
     ))
 }

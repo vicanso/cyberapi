@@ -5,17 +5,20 @@
 //! answer, how its assertions held, what it took for the ones after it.
 //! Closing the dialog stops the run; a send picked opens its API there.
 
-use super::response_panel::HistoryRow;
-use crate::states::{RunState, WorkspaceState};
+use super::run_dialog_parts::{data_error, parse_bounded_u32, render_options_row, render_row_body};
+use super::run_plan_editor::{RunPlanEditor, RunPlanEditorEvent};
+use crate::states::{RunState, RunTarget, WorkspaceState};
 use crate::this_build;
 use crate::views::inline_confirm::inline_confirm;
+use crate::views::pick::pick;
 use cyberapi_core::ItemId;
 use cyberapi_core::assertions::tally;
 use cyberapi_core::response::format_duration;
-use cyberapi_core::run::{self as rules, DataError, MAX_DELAY_MS, MAX_RETRIES, RunOptions};
+use cyberapi_core::run::{self as rules, MAX_DELAY_MS, MAX_RETRIES, RunOptions};
+use cyberapi_core::run_plan::RunPlan;
 use cyberapi_service::StepResult;
+use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::notification::Notification;
@@ -61,6 +64,14 @@ pub fn open_run_dialog(workspace: Entity<WorkspaceState>, folder: Option<ItemId>
     });
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ScopeOption {
+    WholeProject,
+    Folder(ItemId),
+    Plan(String),
+    LocalPlan,
+}
+
 struct RunView {
     workspace: Entity<WorkspaceState>,
     run: Entity<RunState>,
@@ -71,6 +82,9 @@ struct RunView {
     bail: bool,
     /// D1: a field for each label the run's requests ask for.
     prompts: Vec<(String, Entity<InputState>)>,
+    /// Inline scenario editor when creating or editing a `RunPlan`.
+    editing_plan: Option<Entity<RunPlanEditor>>,
+    plan_sub: Option<Subscription>,
     /// Why the data or options did not read, or a picked file could not be.
     error: Option<String>,
     /// D6: asking whether a run in production should start.
@@ -86,17 +100,7 @@ impl RunView {
         cx: &mut Context<Self>,
     ) -> Self {
         let run = cx.new(|cx| RunState::new(workspace.clone(), folder, cx));
-        let typed = crate::states::typed_prompts(&workspace.read(cx).collection().id, cx);
-        let prompts = run
-            .read(cx)
-            .prompts(cx)
-            .into_iter()
-            .map(|prompt| {
-                let start = typed.get(&prompt.label).cloned().or(prompt.start).unwrap_or_default();
-                let input = cx.new(|cx| InputState::new(window, cx).default_value(start));
-                (prompt.label, input)
-            })
-            .collect();
+        let prompts = Self::build_prompts(&workspace, &run, window, cx);
         let data = cx.new(|cx| {
             EditorState::new(window, cx)
                 .soft_wrap(false)
@@ -113,26 +117,181 @@ impl RunView {
             retries,
             bail: false,
             prompts,
+            editing_plan: None,
+            plan_sub: None,
             error: None,
             confirming: false,
             _observe: observe,
         }
     }
 
-    fn options(&self, cx: &App) -> Result<RunOptions, String> {
-        let read = |input: &Entity<InputState>, most: u32, cx: &App| -> Result<u32, String> {
-            let text = input.read(cx).value().trim().to_string();
-            if text.is_empty() {
-                return Ok(0);
+    fn build_prompts(
+        workspace: &Entity<WorkspaceState>,
+        run: &Entity<RunState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(String, Entity<InputState>)> {
+        let typed = crate::states::typed_prompts(&workspace.read(cx).collection().id, cx);
+        run.read(cx)
+            .prompts(cx)
+            .into_iter()
+            .map(|prompt| {
+                let start = typed.get(&prompt.label).cloned().or(prompt.start).unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(start));
+                (prompt.label, input)
+            })
+            .collect()
+    }
+
+    fn select_target(&mut self, target: RunTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.confirming = false;
+        self.run.update(cx, |run, cx| run.set_target(target, cx));
+        if let Some(plan) = self.run.read(cx).active_plan(cx) {
+            let opts = plan.options();
+            self.delay_ms
+                .update(cx, |input, cx| input.set_value(opts.delay_ms.to_string(), window, cx));
+            self.retries
+                .update(cx, |input, cx| input.set_value(opts.retries.to_string(), window, cx));
+            self.bail = opts.bail;
+        }
+        self.prompts = Self::build_prompts(&self.workspace, &self.run, window, cx);
+        cx.notify();
+    }
+
+    fn close_plan_editor(&mut self, cx: &mut Context<Self>) {
+        self.editing_plan = None;
+        self.plan_sub = None;
+        cx.notify();
+    }
+
+    fn open_plan_editor(&mut self, existing: Option<RunPlan>, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.workspace.clone();
+        let editor = cx.new(|cx| RunPlanEditor::new(ws, existing.as_ref(), window, cx));
+        let sub = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+            this.close_plan_editor(cx);
+            match event {
+                RunPlanEditorEvent::Saved(plan_id) => this.select_target(RunTarget::Plan(plan_id.clone()), window, cx),
+                RunPlanEditorEvent::AppliedLocal(plan) => {
+                    this.select_target(RunTarget::LocalPlan(plan.clone()), window, cx);
+                }
+                RunPlanEditorEvent::Deleted(deleted_id) => {
+                    if matches!(this.run.read(cx).target(), RunTarget::Plan(id) if id == deleted_id) {
+                        this.select_target(RunTarget::WholeProject, window, cx);
+                    } else {
+                        this.run.update(cx, |run, cx| run.refresh_target(cx));
+                    }
+                }
+                RunPlanEditorEvent::Cancelled => {}
             }
-            text.parse::<u32>()
-                .ok()
-                .filter(|value| *value <= most)
-                .ok_or_else(|| t!("run.bad_number", most = most).to_string())
+        });
+        self.editing_plan = Some(editor);
+        self.plan_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn scope_bar(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ws = self.workspace.read(cx);
+        let (editable, folders, plans) = (ws.editable(), ws.folder_paths(), ws.run_plans());
+        let run = self.run.read(cx);
+        let target = run.target().clone();
+        let active_plan = run.active_plan(cx);
+        let (selected, label) = match &target {
+            RunTarget::WholeProject => (ScopeOption::WholeProject, t!("run.whole_project").to_string()),
+            RunTarget::Folder(id) => (
+                ScopeOption::Folder(id.clone()),
+                folders
+                    .iter()
+                    .find(|(fid, _)| fid == id)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| t!("run.whole_project").to_string()),
+            ),
+            RunTarget::Plan(id) => (
+                ScopeOption::Plan(id.clone()),
+                plans
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .map(|p| t!("run.plan_prefix", name = p.name).to_string())
+                    .unwrap_or_else(|| t!("run.whole_project").to_string()),
+            ),
+            RunTarget::LocalPlan(plan) => (
+                ScopeOption::LocalPlan,
+                t!("run.plan_local_prefix", name = plan.name).to_string(),
+            ),
         };
+        let mut options = vec![(ScopeOption::WholeProject, t!("run.whole_project").to_string())];
+        options.extend(plans.iter().map(|p| {
+            (
+                ScopeOption::Plan(p.id.clone()),
+                t!("run.plan_prefix", name = p.name).to_string(),
+            )
+        }));
+        if let RunTarget::LocalPlan(plan) = &target {
+            options.push((
+                ScopeOption::LocalPlan,
+                t!("run.plan_local_prefix", name = plan.name).to_string(),
+            ));
+        }
+        options.extend(folders.into_iter().map(|(fid, n)| (ScopeOption::Folder(fid), n)));
+        let view = cx.entity();
+        let edit_label = if editable {
+            t!("run.edit_plan")
+        } else {
+            t!("run.view_plan")
+        }
+        .to_string();
+
+        h_flex()
+            .flex_wrap()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .child(div().text_xs().font_medium().child(t!("run.scope_label").to_string()))
+            .child(pick(
+                "run-scope-pick",
+                label,
+                options,
+                Some(selected),
+                running,
+                move |c, w, cx| {
+                    view.update(cx, |this, cx| {
+                        let next = match c {
+                            ScopeOption::WholeProject => RunTarget::WholeProject,
+                            ScopeOption::Folder(fid) => RunTarget::Folder(fid),
+                            ScopeOption::Plan(pid) => RunTarget::Plan(pid),
+                            ScopeOption::LocalPlan => return,
+                        };
+                        this.select_target(next, w, cx);
+                    });
+                },
+            ))
+            .when_some(active_plan, |row, plan| {
+                row.child(
+                    Button::new("run-edit-plan")
+                        .outline()
+                        .small()
+                        .disabled(running)
+                        .icon(Icons::Pencil)
+                        .label(edit_label)
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_plan_editor(Some(plan.clone()), w, cx))),
+                )
+            })
+            .child(
+                Button::new("run-new-plan")
+                    .outline()
+                    .small()
+                    .disabled(running)
+                    .icon(Icons::Plus)
+                    .label(t!("run.new_plan").to_string())
+                    .on_click(cx.listener(|this, _, w, cx| this.open_plan_editor(None, w, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn options(&self, cx: &App) -> Result<RunOptions, String> {
         Ok(RunOptions {
-            delay_ms: read(&self.delay_ms, MAX_DELAY_MS, cx)?,
-            retries: read(&self.retries, MAX_RETRIES, cx)?,
+            delay_ms: parse_bounded_u32(&self.delay_ms, MAX_DELAY_MS, cx)?,
+            retries: parse_bounded_u32(&self.retries, MAX_RETRIES, cx)?,
             bail: self.bail,
         })
     }
@@ -247,10 +406,27 @@ impl RunView {
             return t!("run.running", done = run.results().len(), total = total, time = elapsed).to_string();
         }
         if run.results().is_empty() {
-            return crate::i18n::counted("run.planned", run.planned().len());
+            let key = if matches!(run.target(), RunTarget::Plan(_) | RunTarget::LocalPlan(_)) {
+                "run.planned_plan"
+            } else {
+                "run.planned"
+            };
+            return crate::i18n::counted(key, run.planned().len());
         }
         let (held, failed) = run.tally();
-        t!("run.done", held = held, failed = failed, time = elapsed).to_string()
+        let skipped = run.skipped_count();
+        if skipped > 0 {
+            t!(
+                "run.done_skipped",
+                held = held,
+                failed = failed,
+                skipped = skipped,
+                time = elapsed
+            )
+            .to_string()
+        } else {
+            t!("run.done", held = held, failed = failed, time = elapsed).to_string()
+        }
     }
 
     /// A step's row: its answer in two lines, then a line of what it noted
@@ -283,49 +459,15 @@ impl RunView {
             let names: Vec<&str> = result.extracted.iter().map(|(name, _)| name.as_str()).collect();
             notes.push((t!("run.took", names = names.join(", ")).to_string(), muted));
         }
-        let body: AnyElement = match &result.response {
-            Ok(response) => {
-                if let Some(error) = &response.error {
-                    notes.push((error.clone(), danger));
-                }
-                let today = jiff::ZonedDateTime::now().date();
-                HistoryRow::of(response, today, cx)
-                    .render(Some(&name), Some(640.), cx)
-                    .into_any_element()
-            }
-            Err(why) => v_flex()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(
-                            div()
-                                .font_semibold()
-                                .text_color(danger)
-                                .child(t!("run.not_sent").to_string()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(crate::views::ellipsis_text(name.clone())),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_xs()
-                        .text_color(danger)
-                        .child(crate::views::ellipsis_text(why.clone())),
-                )
-                .into_any_element(),
-        };
-        let open = result.response.as_ref().ok().map(|response| response.id.clone());
-        let (workspace, api) = (self.workspace.clone(), planned.map(|planned| planned.api));
-        let hover = cx.theme().accent;
-        let wash = crate::views::design::active_wash(cx);
+        let body = render_row_body(result, &name, &mut notes, cx);
+        let open = result.response.as_ref().ok().map(|r| r.id.clone());
+        let (workspace, api, hover, wash) = (
+            self.workspace.clone(),
+            planned.map(|p| p.api),
+            theme.accent,
+            crate::views::design::active_wash(cx),
+        );
         let notes = if notes.is_empty() {
-            // As tall as a line of notes.
             vec![div().child("\u{a0}")]
         } else {
             notes
@@ -358,10 +500,9 @@ impl RunView {
                     .child(body)
                     .child(h_flex().gap_3().text_xs().overflow_hidden().children(notes)),
             )
-            // Picked once the run is over: closing the dialog would stop it.
             .when(!running && open.is_some(), |row| {
-                row.hover(move |style| style.bg(hover))
-                    .active(move |style| style.bg(wash))
+                row.hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(wash))
                     .on_click(move |_, window, cx| {
                         if let (Some(api), Some(id)) = (&api, &open) {
                             workspace.update(cx, |workspace, cx| workspace.open_response(api, id, cx));
@@ -371,46 +512,67 @@ impl RunView {
             })
             .into_any_element()
     }
-}
 
-fn data_error(error: &DataError) -> String {
-    match error {
-        DataError::Json { message } => t!("run.data_json", why = message).to_string(),
-        DataError::NotRows => t!("run.data_not_rows").to_string(),
-        DataError::Quote { line } => t!("run.data_quote", line = line).to_string(),
-        DataError::Width { line, found, named } => {
-            t!("run.data_width", line = line, found = found, named = named).to_string()
-        }
-    }
-}
-
-impl Render for RunView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_data_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
-        let running = self.run.read(cx).running();
-        let empty = self.run.read(cx).planned().is_empty();
-        let summary = self.summary(cx);
-        let count = self.run.read(cx).results().len();
-        let prompts: Vec<AnyElement> = self
-            .prompts
-            .iter()
-            .map(|(label, input)| {
+        v_flex()
+            .gap_1()
+            .child(
                 h_flex()
-                    .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .w(rems(11.5))
-                            .flex_none()
-                            .overflow_hidden()
-                            .text_sm()
-                            .child(crate::views::ellipsis_text(label.clone())),
-                    )
-                    .child(div().flex_1().child(Input::new(input).small()))
-                    .into_any_element()
+                    .child(div().flex_1().text_sm().child(t!("run.data").to_string()))
+                    .when(this_build::reads_files(), |this| {
+                        this.child(
+                            Button::new("run-pick")
+                                .ghost()
+                                .small()
+                                .label(t!("import.choose_file").to_string())
+                                .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .h(px(96.))
+                    .border_1()
+                    .border_color(border)
+                    .rounded_md()
+                    .child(Editor::new(&self.data).w_full().h_full().bordered(false)),
+            )
+            .child(div().text_xs().text_color(muted).child(t!("run.data_hint").to_string()))
+            .when_some(self.error.clone(), |this, error| {
+                this.child(div().text_xs().text_color(danger).child(error))
             })
-            .collect();
+            .into_any_element()
+    }
+
+    fn render_action_section(&self, running: bool, empty: bool, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        if self.confirming {
+            let env = self
+                .workspace
+                .read(cx)
+                .current_environment()
+                .map(|e| e.name.clone())
+                .unwrap_or_default();
+            let (keep, go) = (cx.entity().downgrade(), cx.entity().downgrade());
+            return inline_confirm(
+                t!("production.title").to_string(),
+                t!("production.run_ask", environment = env).to_string(),
+                None,
+                t!("run.start").to_string(),
+                move |_, cx| {
+                    let _ = keep.update(cx, |this, cx| (this.confirming = false, cx.notify()).1);
+                },
+                move |_, cx| {
+                    let _ = go.update(cx, |this, cx| this.start_unasked(cx));
+                },
+                cx,
+            )
+            .into_any_element();
+        }
+        let muted = cx.theme().muted_foreground;
+        let summary = self.summary(cx);
         let action = if running {
             Button::new("run-stop")
                 .outline()
@@ -424,61 +586,123 @@ impl Render for RunView {
                 .disabled(empty)
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
-        v_flex()
+        h_flex()
+            .flex_wrap()
             .gap_3()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .child(div().flex_1().text_sm().child(t!("run.data").to_string()))
-                            .when(this_build::reads_files(), |this| {
-                                this.child(
-                                    Button::new("run-pick")
-                                        .ghost()
-                                        .small()
-                                        .label(t!("import.choose_file").to_string())
-                                        .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .h(px(96.))
-                            .border_1()
-                            .border_color(border)
-                            .rounded_md()
-                            .child(Editor::new(&self.data).w_full().h_full().bordered(false)),
-                    )
-                    .child(div().text_xs().text_color(muted).child(t!("run.data_hint").to_string()))
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(div().text_xs().text_color(danger).child(error))
-                    }),
-            )
+            .items_center()
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_1()
+                    .flex_wrap()
+                    .min_w(rems(14.))
+                    .gap_3()
                     .items_center()
-                    .text_sm()
-                    .child(t!("run.delay_ms").to_string())
-                    .child(div().w(rems(5.2)).child(Input::new(&self.delay_ms).small()))
-                    .child(div().text_color(muted).child("ms"))
-                    .child(div().w(px(12.)))
-                    .child(t!("run.retries").to_string())
-                    .child(div().w(rems(4.0)).child(Input::new(&self.retries).small()))
-                    .child(div().w(px(12.)))
+                    .child(action)
                     .child(
-                        Checkbox::new("run-bail")
-                            .checked(self.bail)
-                            .label(t!("run.bail").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bail = !this.bail;
-                                cx.notify();
-                            })),
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(muted)
+                            .font_features(crate::views::design::tabular_nums())
+                            .child(summary),
                     ),
             )
-            .when(!prompts.is_empty(), |this| {
+            .when(!running && count > 0, |row| {
+                let open_rec = outline_btn(
+                    "run-open-records",
+                    "run_records.open",
+                    None,
+                    cx.listener(|this, _, window, cx| {
+                        let (id, ws) = (
+                            this.run.read(cx).saved_record_id().map(str::to_string),
+                            this.workspace.clone(),
+                        );
+                        window.close_dialog(cx);
+                        super::run_records_dialog::open_run_records_dialog(ws, id, None, window, cx);
+                    }),
+                );
+                let junit = outline_btn(
+                    "run-export-junit",
+                    "run.export_junit",
+                    None,
+                    cx.listener(|this, _, w, cx| this.export_report(false, w, cx)),
+                );
+                let html = outline_btn(
+                    "run-export-html",
+                    "run.export_html",
+                    None,
+                    cx.listener(|this, _, w, cx| this.export_report(true, w, cx)),
+                );
+                row.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(open_rec)
+                        .child(junit)
+                        .child(html),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn outline_btn(
+    id: &'static str,
+    label_key: &str,
+    icon: Option<Icons>,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut b = Button::new(id)
+        .outline()
+        .small()
+        .label(t!(label_key).to_string())
+        .on_click(on_click);
+    if let Some(icon) = icon {
+        b = b.icon(icon);
+    }
+    b.into_any_element()
+}
+
+impl Render for RunView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = &self.editing_plan {
+            return editor.clone().into_any_element();
+        }
+        let border = cx.theme().border;
+        let running = self.run.read(cx).running();
+        let empty = self.run.read(cx).planned().is_empty();
+        let count = self.run.read(cx).results().len();
+        let prompts = self.prompts.iter().map(|(label, input)| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .w(rems(11.5))
+                        .flex_none()
+                        .overflow_hidden()
+                        .text_sm()
+                        .child(crate::views::ellipsis_text(label.clone())),
+                )
+                .child(div().flex_1().child(Input::new(input).small()))
+        });
+        let has_prompts = !self.prompts.is_empty();
+        let view = cx.entity();
+
+        v_flex()
+            .gap_3()
+            .child(self.scope_bar(running, cx))
+            .child(self.render_data_section(cx))
+            .child(render_options_row(
+                &self.delay_ms,
+                &self.retries,
+                self.bail,
+                "run-bail",
+                move |_, cx| view.update(cx, |this, cx| (this.bail = !this.bail, cx.notify()).1),
+                cx,
+            ))
+            .when(has_prompts, |this| {
                 this.child(
                     v_flex()
                         .gap_1p5()
@@ -486,84 +710,7 @@ impl Render for RunView {
                         .children(prompts),
                 )
             })
-            .map(|this| {
-                if !self.confirming {
-                    return this.child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(action)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .font_features(crate::views::design::tabular_nums())
-                                    .child(crate::views::ellipsis_text(summary)),
-                            )
-                            .when(!running && count > 0, |row| {
-                                row.child(
-                                    Button::new("run-open-records")
-                                        .outline()
-                                        .small()
-                                        .label(t!("run_records.open").to_string())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let id = this.run.read(cx).saved_record_id().map(str::to_string);
-                                            let workspace = this.workspace.clone();
-                                            window.close_dialog(cx);
-                                            super::run_records_dialog::open_run_records_dialog(
-                                                workspace, id, None, window, cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("run-export-junit")
-                                        .outline()
-                                        .small()
-                                        .label(t!("run.export_junit").to_string())
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| this.export_report(false, window, cx)),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("run-export-html")
-                                        .outline()
-                                        .small()
-                                        .label(t!("run.export_html").to_string())
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| this.export_report(true, window, cx)),
-                                        ),
-                                )
-                            }),
-                    );
-                }
-                // D6: asked in the dialog — one over it is not drawn in a page.
-                let environment = self
-                    .workspace
-                    .read(cx)
-                    .current_environment()
-                    .map(|environment| environment.name.clone())
-                    .unwrap_or_default();
-                let (keep, go) = (cx.entity().downgrade(), cx.entity().downgrade());
-                this.child(inline_confirm(
-                    t!("production.title").to_string(),
-                    t!("production.run_ask", environment = environment).to_string(),
-                    None,
-                    t!("run.start").to_string(),
-                    move |_, cx| {
-                        let _ = keep.update(cx, |this, cx| {
-                            this.confirming = false;
-                            cx.notify();
-                        });
-                    },
-                    move |_, cx| {
-                        let _ = go.update(cx, |this, cx| this.start_unasked(cx));
-                    },
-                    cx,
-                ))
-            })
+            .child(self.render_action_section(running, empty, count, cx))
             .when(count > 0, |this| {
                 this.child(
                     div().border_t_1().border_color(border).pt_1().child(
@@ -585,5 +732,6 @@ impl Render for RunView {
                     ),
                 )
             })
+            .into_any_element()
     }
 }

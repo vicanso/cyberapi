@@ -292,6 +292,7 @@ fn sample_project() -> (CollectionId, ProjectConfig) {
                 address: "127.0.0.1".into(),
                 description: "local gateway".into(),
             }],
+            ..Default::default()
         },
         environments: vec![
             Environment {
@@ -579,4 +580,73 @@ fn api_status_and_tags_round_trip_through_dir_format() {
         .expect("login");
     assert_eq!(parsed_login.request.status, crate::model::ApiStatus::Deprecated);
     assert_eq!(parsed_login.request.tags, vec!["auth", "legacy"]);
+}
+
+#[test]
+fn run_plans_round_trip_and_remap_ids_through_dir_format() {
+    use crate::run_plan::{RunPlan, RunPlanStep, StepCondition};
+
+    let (id, mut config) = sample_project();
+    let api_login = config.apis[0].id.clone();
+    let api_users = config.apis[1].id.clone();
+    config.settings.run_plans = vec![RunPlan {
+        id: "01JPLAN0000000000000000001".into(),
+        name: "Auth Flow".into(),
+        description: "Login first\r\nthen list users".into(),
+        steps: vec![
+            RunPlanStep {
+                id: "01JSTEP0000000000000000001".into(),
+                api: api_login.clone(),
+                enabled: true,
+                condition: StepCondition::VarMissing { name: "TOKEN".into() },
+            },
+            RunPlanStep {
+                id: "01JSTEP0000000000000000002".into(),
+                api: api_users.clone(),
+                enabled: true,
+                condition: StepCondition::PreviousPassed,
+            },
+            RunPlanStep {
+                id: "01JSTEP0000000000000000003".into(),
+                api: api_users.clone(),
+                enabled: false,
+                condition: StepCondition::VarEquals {
+                    name: "ENV".into(),
+                    value: "staging".into(),
+                },
+            },
+        ],
+        delay_ms: 100,
+        retries: 2,
+        bail: true,
+    }];
+
+    let exported = export_dir(&id, &config);
+    let root_yaml = exported
+        .iter()
+        .find(|(path, _)| path == ROOT_FILE)
+        .map(|(_, content)| content.as_str())
+        .expect("cyberapi.yaml");
+    assert!(root_yaml.contains("runPlans"), "{root_yaml}");
+    assert!(root_yaml.contains("varMissing"), "{root_yaml}");
+
+    let parsed = parse_dir(&exported).expect("parse dir");
+    assert_eq!(parsed.config.settings.run_plans.len(), 1);
+    let parsed_plan = &parsed.config.settings.run_plans[0];
+    assert_eq!(parsed_plan.id, "01JPLAN0000000000000000001");
+    assert_eq!(parsed_plan.description, "Login first\nthen list users");
+    assert_eq!(parsed_plan.steps, config.settings.run_plans[0].steps);
+
+    let mut seq = 1u32;
+    let remapped = remap_ids(&parsed.config, || {
+        let next = format!("01JREMAP{seq:018}");
+        seq += 1;
+        next
+    });
+    let remapped_plan = &remapped.settings.run_plans[0];
+    assert_ne!(remapped_plan.id, parsed_plan.id);
+    assert_ne!(remapped_plan.steps[0].id, parsed_plan.steps[0].id);
+    assert!(remapped.apis.iter().any(|a| a.id == remapped_plan.steps[0].api));
+    assert_ne!(remapped_plan.steps[0].api, api_login);
+    assert_eq!(remapped_plan.steps[1].api, remapped_plan.steps[2].api);
 }

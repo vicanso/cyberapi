@@ -99,6 +99,9 @@ pub struct ImportBundle {
     /// A13: project-level shared ES module helpers imported from a CyberAPI collection.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub shared_script: String,
+    /// Saved run plans exported with a CyberAPI project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_plans: Vec<crate::run_plan::RunPlan>,
     /// B4: named environments.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<ImportEnvironment>,

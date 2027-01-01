@@ -17,13 +17,14 @@ use cyberapi_core::import::{self, ImportBundle};
 use cyberapi_core::inherit;
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
 use cyberapi_core::run::{self as rules, Values};
+use cyberapi_core::run_plan::{RunPlan, find_plan};
 use cyberapi_core::sync::ProjectConfig;
 use cyberapi_core::template::{Answers, BaseDir, Env, EnvReader, FileReader, Op, OpReader, is_valid_op_ref};
 use cyberapi_core::tree::{ItemKind, Tree};
 use cyberapi_core::{ItemId, version};
 use cyberapi_http::{NativeEngine, TargetPolicy};
 use cyberapi_service::dir_zip::{MAX_ZIP_ENTRIES, MAX_ZIP_TOTAL_BYTES, unpack_dir_zip};
-use cyberapi_service::{RunStep, Sender, StepResult};
+use cyberapi_service::{PlannedStep, RunPlanExecution, RunStep, Sender, StepResult};
 use cyberapi_store::{MemoryStore, NewCollection};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Runs a project file's APIs, or one folder's, in the tree's order.
+    /// Runs a project file's APIs, one folder's in tree order, or a saved RunPlan.
     Run(RunArgs),
 }
 
@@ -58,8 +59,11 @@ struct RunArgs {
     /// a Bruno or Hoppscotch file…
     file: PathBuf,
     /// Runs only the folder of this path (`users/admin`) or id.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "plan")]
     folder: Option<String>,
+    /// Runs a saved RunPlan by ULID id or case-insensitive name.
+    #[arg(long, conflicts_with = "folder", value_name = "NAME_OR_ID")]
+    plan: Option<String>,
     /// The named environment to run in, by its name in any case.
     #[arg(long)]
     env: Option<String>,
@@ -87,14 +91,14 @@ struct RunArgs {
     #[arg(long, value_name = "FILE")]
     html: Option<PathBuf>,
     /// Pause between sends, in milliseconds (up to 60000).
-    #[arg(long = "delay-ms", default_value_t = 0, value_name = "MS")]
-    delay_ms: u32,
+    #[arg(long = "delay-ms", value_name = "MS")]
+    delay_ms: Option<u32>,
     /// Retries a failed send up to this many times (up to 10).
-    #[arg(long, default_value_t = 0, value_name = "COUNT")]
-    retries: u32,
-    /// Stops the run as soon as a send fails.
-    #[arg(long)]
-    bail: bool,
+    #[arg(long, value_name = "COUNT")]
+    retries: Option<u32>,
+    /// Stops the run as soon as a send fails (pass `--bail=false` to override a plan's bail).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, value_name = "BOOL")]
+    bail: Option<bool>,
     /// Follows redirects, as the app's setting does.
     #[arg(long)]
     follow_redirects: bool,
@@ -387,10 +391,210 @@ fn folder(tree: &Tree, wanted: &str) -> Option<ItemId> {
     found
 }
 
-/// Runs it; whether every send held, or why it could not run.
+struct BuiltSteps {
+    steps: Vec<PlannedStep>,
+    places: Vec<report::Place>,
+    assertions: Vec<Vec<cyberapi_core::assertions::Assertion>>,
+    plan: Option<RunPlan>,
+}
+
+fn build_cli_steps(
+    config: &ProjectConfig,
+    tree_data: &cyberapi_core::tree::TreeData,
+    tree: &Tree,
+    folder_arg: Option<&str>,
+    plan_arg: Option<&str>,
+) -> Result<BuiltSteps, String> {
+    if let Some(wanted) = plan_arg {
+        let plan = find_plan(&config.settings.run_plans, wanted).cloned().ok_or_else(|| {
+            let named: Vec<&str> = config.settings.run_plans.iter().map(|p| p.name.as_str()).collect();
+            format!("no run plan {wanted:?}; the project has {}", report::listed(&named))
+        })?;
+        let mut steps = Vec::new();
+        let mut places = Vec::new();
+        let mut assertions = Vec::new();
+        for step in plan.steps.iter().filter(|s| s.enabled) {
+            if let Some(api) = tree_data.apis.iter().find(|a| a.id == step.api) {
+                places.push(report::place(tree, &api.id));
+                assertions.push(api.request.assertions.clone());
+                steps.push(PlannedStep::Step(Box::new(RunStep {
+                    api: api.id.clone(),
+                    name: api.name.clone(),
+                    request: api.request.clone(),
+                    inherited: inherit::inherited(tree_data, &api.id),
+                    condition: step.condition.clone(),
+                })));
+            } else {
+                let id_str = step.api.as_str().to_string();
+                places.push(report::Place {
+                    folders: String::new(),
+                    name: format!("[missing: {id_str}]"),
+                });
+                assertions.push(Vec::new());
+                steps.push(PlannedStep::Skipped {
+                    api: step.api.clone(),
+                    name: id_str.clone(),
+                    reason: format!("API {id_str} no longer exists in the project"),
+                });
+            }
+        }
+        if steps.is_empty() {
+            return Err("nothing to run: the plan has no enabled steps".into());
+        }
+        return Ok(BuiltSteps {
+            steps,
+            places,
+            assertions,
+            plan: Some(plan),
+        });
+    }
+
+    let within = match folder_arg {
+        Some(wanted) => Some(folder(tree, wanted).ok_or_else(|| format!("no folder {wanted:?} in the project"))?),
+        None => None,
+    };
+    let planned = rules::plan(tree_data, within.as_ref());
+    if planned.is_empty() {
+        return Err("nothing to run: no API there".into());
+    }
+    let mut steps = Vec::with_capacity(planned.len());
+    let mut places = Vec::with_capacity(planned.len());
+    let mut assertions = Vec::with_capacity(planned.len());
+    for id in planned {
+        let Some(api) = tree_data.apis.iter().find(|api| api.id == id) else {
+            continue;
+        };
+        places.push(report::place(tree, &api.id));
+        assertions.push(api.request.assertions.clone());
+        steps.push(PlannedStep::Step(Box::new(RunStep {
+            api: api.id.clone(),
+            name: api.name.clone(),
+            request: api.request.clone(),
+            inherited: inherit::inherited(tree_data, &api.id),
+            condition: Default::default(),
+        })));
+    }
+    Ok(BuiltSteps {
+        steps,
+        places,
+        assertions,
+        plan: None,
+    })
+}
+
+fn load_cli_rows(data_file: Option<&Path>, cli_vars: &[(String, String)]) -> Result<Vec<Values>, String> {
+    let rows: Vec<Values> = match data_file {
+        Some(file) => rules::rows(&read(file)?).map_err(|error| format!("{}: {error}", file.display()))?,
+        None => Vec::new(),
+    };
+    if rows.is_empty() {
+        return Ok(if cli_vars.is_empty() {
+            Vec::new()
+        } else {
+            vec![cli_vars.to_vec()]
+        });
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mut values = cli_vars.to_vec();
+            for (name, value) in row {
+                rules::set(&mut values, &name, value);
+            }
+            values
+        })
+        .collect())
+}
+
+fn write_cli_reports(
+    suite: &str,
+    results: &[StepResult],
+    built: &BuiltSteps,
+    passes: usize,
+    junit: Option<&Path>,
+    html: Option<&Path>,
+) -> Result<(), String> {
+    if junit.is_none() && html.is_none() {
+        return Ok(());
+    }
+    let cases: Vec<rules::Case> = results
+        .iter()
+        .map(|result| {
+            report::case(
+                result,
+                &built.places[result.step],
+                passes > 1,
+                &built.assertions[result.step],
+            )
+        })
+        .collect();
+    if let Some(file) = junit {
+        std::fs::write(file, rules::junit(suite, &cases)).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    if let Some(file) = html {
+        std::fs::write(file, rules::html_report(suite, &cases))
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    Ok(())
+}
+
+fn resolve_cli_environment(
+    config: &ProjectConfig,
+    requested: Option<&str>,
+) -> Result<Option<cyberapi_core::model::Environment>, String> {
+    let Some(wanted) = requested else {
+        return Ok(None);
+    };
+    config
+        .environments
+        .iter()
+        .find(|environment| environment.name.eq_ignore_ascii_case(wanted.trim()))
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| {
+            let named: Vec<&str> = config.environments.iter().map(|e| e.name.as_str()).collect();
+            format!("no environment {wanted:?}; the project has {}", report::listed(&named))
+        })
+}
+
+fn build_cli_sender(
+    storage: cyberapi_store::Storage,
+    handle: tokio::runtime::Handle,
+    base: PathBuf,
+    environment: Option<cyberapi_core::model::Environment>,
+    follow_redirects: bool,
+    insecure: bool,
+) -> Sender {
+    Sender {
+        storage,
+        engine: Arc::new(
+            NativeEngine::new(handle, TargetPolicy::Anywhere)
+                .with_proxies()
+                .with_host_mappings(),
+        ),
+        files: Arc::new(Files { base }),
+        env: Arc::new(ProcessEnv),
+        op: Arc::new(ProcessOp::default()),
+        user_agent: format!("CyberAPI/{} (cli)", version::VERSION),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs {
+            follow_redirects,
+            accept_invalid_certs: insecure,
+            ..Default::default()
+        },
+        inherited: Default::default(),
+        environment,
+        tokens: Default::default(),
+        secrets: Default::default(),
+        runtime: Vec::new(),
+        cookie_scope: Default::default(),
+        scripts: Default::default(),
+    }
+}
+
+/// Runs it; whether every non-skipped send held, or why it could not run.
 async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, String> {
     let (mut config, base) = load_project(&args.file)?;
-    // An environment file's own environment, the last one's.
     let mut from_file = None;
     for file in &args.env_files {
         let bundle: ImportBundle =
@@ -407,46 +611,9 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
     }
     let tree_data = config.tree();
     let tree = Tree::build(&tree_data);
-    let within = match &args.folder {
-        Some(wanted) => Some(folder(&tree, wanted).ok_or_else(|| format!("no folder {wanted:?} in the project"))?),
-        None => None,
-    };
-    let environment = match args.env.as_ref().or(from_file.as_ref()) {
-        Some(wanted) => Some(
-            config
-                .environments
-                .iter()
-                .find(|environment| environment.name.eq_ignore_ascii_case(wanted.trim()))
-                .cloned()
-                .ok_or_else(|| {
-                    let named: Vec<&str> = config.environments.iter().map(|e| e.name.as_str()).collect();
-                    format!("no environment {wanted:?}; the project has {}", report::listed(&named))
-                })?,
-        ),
-        None => None,
-    };
-    let rows: Vec<Values> = match &args.data {
-        Some(file) => rules::rows(&read(file)?).map_err(|error| format!("{}: {error}", file.display()))?,
-        None => Vec::new(),
-    };
-    // --var under each row's values, which stand for it.
-    let rows: Vec<Values> = if rows.is_empty() {
-        if args.vars.is_empty() {
-            Vec::new()
-        } else {
-            vec![args.vars.clone()]
-        }
-    } else {
-        rows.into_iter()
-            .map(|row| {
-                let mut values = args.vars.clone();
-                for (name, value) in row {
-                    rules::set(&mut values, &name, value);
-                }
-                values
-            })
-            .collect()
-    };
+    let built = build_cli_steps(&config, &tree_data, &tree, args.folder.as_deref(), args.plan.as_deref())?;
+    let environment = resolve_cli_environment(&config, args.env.as_deref().or(from_file.as_deref()))?;
+    let rows = load_cli_rows(args.data.as_deref(), &args.vars)?;
     let passes = rows.len().max(1);
 
     let storage = MemoryStore::new().storage();
@@ -464,111 +631,69 @@ async fn run(args: RunArgs, handle: tokio::runtime::Handle) -> Result<bool, Stri
         .await
         .map_err(|error| error.to_string())?;
 
-    let planned = rules::plan(&tree_data, within.as_ref());
-    if planned.is_empty() {
-        return Err("nothing to run: no API there".into());
-    }
-    let steps: Vec<RunStep> = planned
-        .iter()
-        .filter_map(|id| tree_data.apis.iter().find(|api| &api.id == id))
-        .map(|api| RunStep {
-            api: api.id.clone(),
-            name: api.name.clone(),
-            request: api.request.clone(),
-            inherited: inherit::inherited(&tree_data, &api.id),
-        })
-        .collect();
-    let sender = Sender {
-        storage,
-        engine: Arc::new(
-            NativeEngine::new(handle, TargetPolicy::Anywhere)
-                .with_proxies()
-                .with_host_mappings(),
-        ),
-        files: Arc::new(Files { base }),
-        env: Arc::new(ProcessEnv),
-        op: Arc::new(ProcessOp::default()),
-        user_agent: format!("CyberAPI/{} (cli)", version::VERSION),
-        timeouts: Timeouts::default(),
-        sending: SendPrefs {
-            follow_redirects: args.follow_redirects,
-            accept_invalid_certs: args.insecure,
-            ..Default::default()
-        },
-        inherited: Default::default(),
-        environment,
-        // One run's: each token is asked for once.
-        tokens: Default::default(),
-        secrets: Default::default(),
-        runtime: Vec::new(),
-        cookie_scope: Default::default(),
-        scripts: Default::default(),
-    };
-    let places: HashMap<ItemId, report::Place> = steps
-        .iter()
-        .map(|step| (step.api.clone(), report::place(&tree, &step.api)))
-        .collect();
-    let named: Vec<report::Place> = steps.iter().map(|step| places[&step.api].clone()).collect();
+    let sender = build_cli_sender(storage, handle, base, environment, args.follow_redirects, args.insecure);
     let started = Instant::now();
     let results: Arc<Mutex<Vec<StepResult>>> = Arc::default();
     let told = results.clone();
-    let printed = named.clone();
-    let steps_kept = steps.clone();
+    let printed = built.places.clone();
+    let assertions_for_log = built.assertions.clone();
+    let plan_opts = built.plan.as_ref().map(RunPlan::options).unwrap_or_default();
     let options = rules::RunOptions {
-        delay_ms: args.delay_ms,
-        retries: args.retries,
-        bail: args.bail,
+        delay_ms: args.delay_ms.unwrap_or(plan_opts.delay_ms),
+        retries: args.retries.unwrap_or(plan_opts.retries),
+        bail: args.bail.unwrap_or(plan_opts.bail),
     }
     .bounded();
-    cyberapi_service::run_with_options(
+    cyberapi_service::run_planned_with_options(
         sender,
-        collection.id,
-        steps.clone(),
-        rows,
-        Answers {
-            file: None,
-            prompts: args.prompts.into_iter().collect(),
+        RunPlanExecution {
+            collection: collection.id,
+            steps: built.steps.clone(),
+            rows,
+            answers: Answers {
+                file: None,
+                prompts: args.prompts.into_iter().collect(),
+            },
+            options,
+            sleep: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+            report: Arc::new(move |result| {
+                let place = &printed[result.step];
+                println!("{}", report::line(&result, place, passes > 1));
+                for detail in report::details(&result, &assertions_for_log[result.step]) {
+                    println!("    {detail}");
+                }
+                if let Ok(mut results) = told.lock() {
+                    results.push(result);
+                }
+            }),
         },
-        options,
-        Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
-        Arc::new(move |result| {
-            let place = &printed[result.step];
-            println!("{}", report::line(&result, place, passes > 1));
-            for detail in report::details(&result, &steps[result.step].request.assertions) {
-                println!("    {detail}");
-            }
-            if let Ok(mut results) = told.lock() {
-                results.push(result);
-            }
-        }),
     )
     .await;
     let results = results.lock().map(|results| results.clone()).unwrap_or_default();
     let held = results.iter().filter(|result| result.held()).count();
+    let skipped = results.iter().filter(|result| result.is_skipped()).count();
+    let failed = results.len() - held - skipped;
     println!();
-    println!(
-        "{held} held, {} failed, in {:.2} s",
-        results.len() - held,
-        started.elapsed().as_secs_f64()
-    );
-    if args.junit.is_some() || args.html.is_some() {
-        let cases: Vec<rules::Case> = results
-            .iter()
-            .map(|result| {
-                let assertions = &steps_kept[result.step].request.assertions;
-                report::case(result, &named[result.step], passes > 1, assertions)
-            })
-            .collect();
-        if let Some(file) = &args.junit {
-            std::fs::write(file, rules::junit(&config.name, &cases))
-                .map_err(|error| format!("{}: {error}", file.display()))?;
-        }
-        if let Some(file) = &args.html {
-            std::fs::write(file, rules::html_report(&config.name, &cases))
-                .map_err(|error| format!("{}: {error}", file.display()))?;
-        }
+    if skipped > 0 {
+        println!(
+            "{held} held, {failed} failed, {skipped} skipped, in {:.2} s",
+            started.elapsed().as_secs_f64()
+        );
+    } else {
+        println!(
+            "{held} held, {failed} failed, in {:.2} s",
+            started.elapsed().as_secs_f64()
+        );
     }
-    Ok(held == results.len())
+    write_cli_reports(
+        &config.name,
+        &results,
+        &built,
+        passes,
+        args.junit.as_deref(),
+        args.html.as_deref(),
+    )?;
+    Ok(failed == 0)
 }
 
 #[cfg(test)]
@@ -739,6 +864,7 @@ mod tests {
         let run_args = |file: PathBuf| RunArgs {
             file,
             folder: None,
+            plan: None,
             env: None,
             env_files: vec![],
             vars: vec![],
@@ -746,9 +872,9 @@ mod tests {
             prompts: vec![],
             junit: None,
             html: None,
-            delay_ms: 0,
-            retries: 0,
-            bail: true,
+            delay_ms: None,
+            retries: None,
+            bail: Some(true),
             follow_redirects: false,
             insecure: false,
             resolves: vec![],
@@ -854,6 +980,7 @@ mod tests {
         let args = RunArgs {
             file: json_path,
             folder: None,
+            plan: None,
             env: None,
             env_files: vec![],
             vars: vec![],
@@ -861,9 +988,9 @@ mod tests {
             prompts: vec![],
             junit: None,
             html: None,
-            delay_ms: 0,
-            retries: 0,
-            bail: true,
+            delay_ms: None,
+            retries: None,
+            bail: Some(true),
             follow_redirects: false,
             insecure: false,
             resolves: vec![resolve],
@@ -878,5 +1005,242 @@ mod tests {
             seen_host.lock().expect("seen host").as_str(),
             format!("example.invalid:{}", addr.port())
         );
+    }
+
+    #[test]
+    fn cli_run_plan_resolves_by_id_or_name_honors_conditions_writes_junit_and_overrides() {
+        use clap::Parser as _;
+        use cyberapi_core::assertions::{Assertion, Extraction, Op, Subject};
+        use cyberapi_core::import::export_project;
+        use cyberapi_core::model::{ApiSetting, HttpMethod, HttpRequest, ProjectSettings};
+        use cyberapi_core::run_plan::{RunPlanStep, StepCondition};
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        assert!(Cli::try_parse_from(["cyberapi-cli", "run", "p.json", "--folder", "a", "--plan", "b"]).is_err());
+
+        let parsed = Cli::try_parse_from(["cyberapi-cli", "run", "p.json", "--plan", "Smoke", "--bail=false"])
+            .expect("parse --plan with --bail=false");
+        let Command::Run(parsed_args) = parsed.command;
+        assert_eq!(parsed_args.plan.as_deref(), Some("Smoke"));
+        assert_eq!(parsed_args.bail, Some(false));
+        assert_eq!(parsed_args.delay_ms, None);
+
+        let parsed_flag = Cli::try_parse_from(["cyberapi-cli", "run", "--bail", "p.json", "--plan", "Smoke"])
+            .expect("parse --bail flag without eating file arg");
+        let Command::Run(flag_args) = parsed_flag.command;
+        assert_eq!(flag_args.file, PathBuf::from("p.json"));
+        assert_eq!(flag_args.bail, Some(true));
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hit_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let hit_paths_srv = hit_paths.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                hit_paths_srv.lock().expect("hits").push(path.clone());
+                let (status, body) = match path.as_str() {
+                    "/login" => ("200 OK", r#"{"token":"tok-1"}"#),
+                    "/fail" => ("500 Internal Server Error", r#"{"ok":false}"#),
+                    _ => ("200 OK", r#"{"ok":true}"#),
+                };
+                let resp = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let login_id = cyberapi_core::ItemId::new("01CLIP_LOGIN00000000000001");
+        let profile_id = cyberapi_core::ItemId::new("01CLIP_PROF000000000000002");
+        let fail_id = cyberapi_core::ItemId::new("01CLIP_FAIL000000000000003");
+        let plan_id = "01CLIP_PLAN000000000000001".to_string();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json_path = dir.path().join("project.json");
+        let data_path = dir.path().join("rows.json");
+        let junit_path = dir.path().join("junit.xml");
+        std::fs::write(&data_path, r#"[{"n":"1"},{"n":"2"}]"#).expect("data");
+
+        let json_export = export_project(
+            &cyberapi_core::tree::TreeData {
+                folders: vec![],
+                apis: vec![
+                    ApiSetting {
+                        id: login_id.clone(),
+                        name: "Login".into(),
+                        request: HttpRequest {
+                            method: HttpMethod::Post,
+                            uri: format!("http://127.0.0.1:{}/login", addr.port()),
+                            extractions: vec![Extraction {
+                                name: "token".into(),
+                                subject: Subject::Json,
+                                target: "$.token".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    ApiSetting {
+                        id: profile_id.clone(),
+                        name: "Profile".into(),
+                        request: HttpRequest {
+                            method: HttpMethod::Get,
+                            uri: format!("http://127.0.0.1:{}/profile", addr.port()),
+                            assertions: vec![Assertion {
+                                enabled: true,
+                                subject: Subject::Status,
+                                op: Op::Equals,
+                                expected: "200".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    ApiSetting {
+                        id: fail_id.clone(),
+                        name: "Fail".into(),
+                        request: HttpRequest {
+                            method: HttpMethod::Get,
+                            uri: format!("http://127.0.0.1:{}/fail", addr.port()),
+                            assertions: vec![Assertion {
+                                enabled: true,
+                                subject: Subject::Status,
+                                op: Op::Equals,
+                                expected: "200".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                ],
+                top_order: vec![fail_id, login_id.clone(), profile_id.clone()],
+                settings: ProjectSettings {
+                    run_plans: vec![
+                        RunPlan {
+                            id: plan_id.clone(),
+                            name: "Smoke Flow".into(),
+                            delay_ms: 0,
+                            retries: 0,
+                            bail: true,
+                            steps: vec![
+                                // Runs only on pass 1 when token is missing.
+                                RunPlanStep {
+                                    id: "s1".into(),
+                                    api: login_id,
+                                    enabled: true,
+                                    condition: StepCondition::VarMissing { name: "token".into() },
+                                },
+                                // Runs on both passes once token exists.
+                                RunPlanStep {
+                                    id: "s2".into(),
+                                    api: profile_id.clone(),
+                                    enabled: true,
+                                    condition: StepCondition::VarExists { name: "token".into() },
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        RunPlan {
+                            id: "01CLIP_PLAN000000000000002".into(),
+                            name: "Bail Override".into(),
+                            bail: true,
+                            steps: vec![
+                                RunPlanStep {
+                                    id: "s3".into(),
+                                    api: ItemId::new("01CLIP_FAIL000000000000003"),
+                                    enabled: true,
+                                    condition: StepCondition::Always,
+                                },
+                                RunPlanStep {
+                                    id: "s4".into(),
+                                    api: profile_id,
+                                    enabled: true,
+                                    condition: StepCondition::Always,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            },
+            "Plan CLI",
+            &[],
+            &[],
+        );
+        std::fs::write(&json_path, json_export).expect("write json");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        // Run by case-insensitive plan name across 2 passes: pass 1 runs Login+Profile, pass 2 skips Login + runs Profile.
+        let passed = runtime
+            .block_on(run(
+                RunArgs {
+                    file: json_path.clone(),
+                    folder: None,
+                    plan: Some("  smoke flow ".into()),
+                    env: None,
+                    env_files: vec![],
+                    vars: vec![],
+                    data: Some(data_path),
+                    prompts: vec![],
+                    junit: Some(junit_path.clone()),
+                    html: None,
+                    delay_ms: None,
+                    retries: None,
+                    bail: None,
+                    follow_redirects: false,
+                    insecure: false,
+                    resolves: vec![],
+                },
+                runtime.handle().clone(),
+            ))
+            .expect("smoke flow run");
+        assert!(passed, "skipped steps must not fail CLI exit status");
+        let junit = std::fs::read_to_string(&junit_path).expect("junit");
+        assert!(junit.contains("<skipped message="), "{junit}");
+
+        // Now run plan 2 by ULID id with `--bail=false` overriding plan's `bail: true`.
+        let bail_overridden = runtime
+            .block_on(run(
+                RunArgs {
+                    file: json_path,
+                    folder: None,
+                    plan: Some("01CLIP_PLAN000000000000002".into()),
+                    env: None,
+                    env_files: vec![],
+                    vars: vec![],
+                    data: None,
+                    prompts: vec![],
+                    junit: None,
+                    html: None,
+                    delay_ms: None,
+                    retries: None,
+                    bail: Some(false),
+                    follow_redirects: false,
+                    insecure: false,
+                    resolves: vec![],
+                },
+                runtime.handle().clone(),
+            ))
+            .expect("bail override run");
+        assert!(!bail_overridden, "failing step fails exit status");
+
+        server.join().expect("server");
+        let paths = hit_paths.lock().expect("hits").clone();
+        assert_eq!(paths, ["/login", "/profile", "/profile", "/fail", "/profile"]);
     }
 }

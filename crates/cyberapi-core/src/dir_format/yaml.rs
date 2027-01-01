@@ -54,6 +54,8 @@ pub(crate) struct DirProjectSettings {
     pub shared_script: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub host_mappings: Vec<crate::host_map::HostMapping>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub run_plans: Vec<crate::run_plan::RunPlan>,
 }
 
 impl DirProjectSettings {
@@ -526,5 +528,6 @@ pub(crate) fn assemble_project_settings(
         post_response_script: settings.post_response_script,
         shared_script: settings.shared_script,
         host_mappings: settings.host_mappings,
+        run_plans: settings.run_plans,
     }
 }

@@ -122,6 +122,7 @@ impl MonitorsView {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let folders = state.folders(cx);
+        let plans = state.run_plans(cx);
         let envs = state.named_environments(cx);
 
         v_flex()
@@ -164,7 +165,7 @@ impl MonitorsView {
             .children(
                 monitors
                     .iter()
-                    .map(|mon| self.render_monitor_row(mon, &folders, &envs, channels, cx)),
+                    .map(|mon| self.render_monitor_row(mon, &folders, &plans, &envs, channels, cx)),
             )
             .into_any_element()
     }
@@ -173,6 +174,7 @@ impl MonitorsView {
         &self,
         mon: &Monitor,
         folders: &[(cyberapi_core::ItemId, String)],
+        plans: &[cyberapi_core::run_plan::RunPlan],
         envs: &[cyberapi_core::model::Environment],
         channels: &[NotificationChannel],
         cx: &mut Context<Self>,
@@ -182,11 +184,18 @@ impl MonitorsView {
         let running_now = state.triggering() == Some(mon.id.as_str());
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
-        let target_name = mon
-            .folder
-            .as_ref()
-            .and_then(|fid| folders.iter().find(|(id, _)| id == fid).map(|(_, n)| n.clone()))
-            .unwrap_or_else(|| t!("monitors.entire_project").to_string());
+        let target_name = if let Some(pid) = &mon.plan_id {
+            plans
+                .iter()
+                .find(|p| &p.id == pid)
+                .map(|p| t!("monitors.plan_target", name = p.name).to_string())
+                .unwrap_or_else(|| t!("monitors.missing_plan").to_string())
+        } else {
+            mon.folder
+                .as_ref()
+                .and_then(|fid| folders.iter().find(|(id, _)| id == fid).map(|(_, n)| n.clone()))
+                .unwrap_or_else(|| t!("monitors.entire_project").to_string())
+        };
         let env_name = mon
             .environment
             .as_ref()

@@ -105,6 +105,8 @@ pub enum Entity {
     RunRecord,
     /// G7: a scheduled monitor.
     Monitor,
+    /// Step 4: a saved run plan.
+    RunPlan,
     /// G7 / R16a: a project notification channel.
     NotificationChannel,
     /// #11: a per-API comment on a server project.

@@ -202,6 +202,7 @@ pub struct StepInput<'a> {
     pub assertions: &'a [Assertion],
     pub script_tests: &'a [crate::script::ScriptTestResult],
     pub secrets: &'a SecretValues,
+    pub skipped: Option<&'a str>,
 }
 
 /// Masks secret values first, then truncates to [`MAX_ACTUAL_BYTES`] on a
@@ -220,6 +221,24 @@ pub fn sanitize_text(text: &str, values: &SecretValues) -> String {
 
 /// Converts an execution step result into a compact, secret-masked [`RunStepRecord`].
 pub fn step_from_result(input: StepInput<'_>) -> RunStepRecord {
+    let pass = u32::try_from(input.pass).unwrap_or(u32::MAX);
+    if let Some(reason) = input.skipped {
+        return RunStepRecord {
+            pass,
+            api: input.api,
+            name: input.place.name.clone(),
+            folders: input.place.folders.clone(),
+            method: input.fallback_method,
+            path: sanitize_text(input.fallback_uri, input.secrets),
+            status: None,
+            status_text: None,
+            duration_ms: 0,
+            attempts: 0,
+            outcome: StepStatus::Skipped,
+            error: Some(sanitize_text(reason, input.secrets)),
+            checks: Vec::new(),
+        };
+    }
     let mut checks: Vec<CheckRecord> = input
         .outcomes
         .iter()
@@ -358,16 +377,19 @@ pub fn report_cases(record: &RunRecord) -> (String, Vec<Case>) {
                 (None, None, _) if step.error.is_some() => "not sent".into(),
                 (None, None, _) => "failed".into(),
             };
-            let failure = match step.outcome {
-                StepStatus::Passed => None,
-                StepStatus::Skipped => Some(step.error.clone().unwrap_or_else(|| "skipped".into())),
+            let (failure, skipped) = match step.outcome {
+                StepStatus::Passed => (None, None),
+                StepStatus::Skipped => (None, Some(step.error.clone().unwrap_or_else(|| "skipped".into()))),
                 StepStatus::Failed => {
                     let lines = step_failure_lines(step);
-                    Some(if lines.is_empty() {
-                        "did not hold".into()
-                    } else {
-                        lines.join("\n")
-                    })
+                    (
+                        Some(if lines.is_empty() {
+                            "did not hold".into()
+                        } else {
+                            lines.join("\n")
+                        }),
+                        None,
+                    )
                 }
             };
             Case {
@@ -375,6 +397,7 @@ pub fn report_cases(record: &RunRecord) -> (String, Vec<Case>) {
                 group: step.folders.clone(),
                 seconds: step.duration_ms as f64 / 1000.0,
                 failure,
+                skipped,
                 method: step.status.map(|_| step.method),
                 path: step.path.clone(),
                 status,
@@ -417,12 +440,16 @@ pub struct DurationDelta {
 pub struct RunComparison {
     pub newly_failed: Vec<ComparedStep>,
     pub newly_passed: Vec<ComparedStep>,
+    pub newly_skipped: Vec<ComparedStep>,
     pub duration_changes: Vec<DurationDelta>,
 }
 
 impl RunComparison {
     pub fn is_empty(&self) -> bool {
-        self.newly_failed.is_empty() && self.newly_passed.is_empty() && self.duration_changes.is_empty()
+        self.newly_failed.is_empty()
+            && self.newly_passed.is_empty()
+            && self.newly_skipped.is_empty()
+            && self.duration_changes.is_empty()
     }
 }
 
@@ -474,6 +501,17 @@ pub fn compare_runs(previous: &RunRecord, current: &RunRecord) -> RunComparison 
             });
         } else if curr.outcome == StepStatus::Passed && prev_outcome == Some(StepStatus::Failed) {
             out.newly_passed.push(ComparedStep {
+                api: curr.api.clone(),
+                pass: curr.pass,
+                folders: curr.folders.clone(),
+                name: curr.name.clone(),
+                method: curr.method,
+                path: curr.path.clone(),
+                previous_outcome: prev_outcome,
+                current: curr.clone(),
+            });
+        } else if curr.outcome == StepStatus::Skipped && prev_outcome != Some(StepStatus::Skipped) {
+            out.newly_skipped.push(ComparedStep {
                 api: curr.api.clone(),
                 pass: curr.pass,
                 folders: curr.folders.clone(),
@@ -629,6 +667,7 @@ mod tests {
             assertions: &assertions,
             script_tests: &script_tests,
             secrets: &secrets,
+            skipped: None,
         });
         assert_eq!(step.outcome, StepStatus::Failed);
         assert_eq!(step.path, "/users?key=••••");
@@ -754,5 +793,78 @@ mod tests {
         assert_eq!(cmp.duration_changes[0].previous_ms, 100);
         assert_eq!(cmp.duration_changes[0].current_ms, 260);
         assert_eq!(cmp.duration_changes[0].abs_diff_ms, 160);
+    }
+
+    #[test]
+    fn skipped_steps_round_trip_and_export_as_junit_skipped_and_html_skipped() {
+        let legacy: RunRecord =
+            serde_json::from_str(r#"{"id":"old-1","targetName":"Legacy","steps":[{"name":"A","outcome":"passed"}]}"#)
+                .expect("legacy record without skipped field");
+        assert_eq!(legacy.skipped, 0);
+        assert_eq!(legacy.steps[0].outcome, StepStatus::Passed);
+
+        let record = RunRecord {
+            id: "r-skip".into(),
+            collection: CollectionId::new("c1"),
+            target_name: "Smoke Plan".into(),
+            passes: 1,
+            steps: vec![
+                RunStepRecord {
+                    pass: 0,
+                    api: ItemId::new("a1"),
+                    name: "Login".into(),
+                    folders: "auth".into(),
+                    method: HttpMethod::Post,
+                    path: "/login".into(),
+                    outcome: StepStatus::Skipped,
+                    error: Some("variable TOKEN already exists".into()),
+                    ..Default::default()
+                },
+                RunStepRecord {
+                    pass: 0,
+                    api: ItemId::new("a2"),
+                    name: "Me".into(),
+                    folders: "auth".into(),
+                    method: HttpMethod::Get,
+                    path: "/me".into(),
+                    status: Some(200),
+                    duration_ms: 15,
+                    attempts: 1,
+                    outcome: StepStatus::Passed,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (suite, cases) = report_cases(&record);
+        let xml = run::junit(&suite, &cases);
+        assert!(xml.contains("tests=\"2\" failures=\"0\" skipped=\"1\""));
+        assert!(xml.contains("<skipped message=\"variable TOKEN already exists\"/>"));
+        assert!(!xml.contains("<failure"));
+
+        let html = run::html_report(&suite, &cases);
+        assert!(html.contains("Passed: <strong>1</strong>"));
+        assert!(html.contains("Failed: <strong>0</strong>"));
+        assert!(html.contains("Skipped: <strong>1</strong>"));
+        assert!(html.contains("badge skip"));
+
+        let prev = RunRecord {
+            id: "r-prev".into(),
+            steps: vec![RunStepRecord {
+                pass: 0,
+                api: ItemId::new("a1"),
+                name: "Login".into(),
+                folders: "auth".into(),
+                method: HttpMethod::Post,
+                path: "/login".into(),
+                status: Some(200),
+                outcome: StepStatus::Passed,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cmp = compare_runs(&prev, &record);
+        assert_eq!(cmp.newly_skipped.len(), 1);
+        assert_eq!(cmp.newly_skipped[0].previous_outcome, Some(StepStatus::Passed));
     }
 }

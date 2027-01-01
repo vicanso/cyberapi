@@ -68,7 +68,8 @@ pub const VERSION: &str = match option_env!("CYBERAPI_VERSION") {
 /// 32: OAuth 2.0 Device Authorization Grant and `private_key_jwt` client authentication (R6, `Grant::DeviceCode`, `ClientAuth::PrivateKeyJwt`).
 /// 33: custom host mappings (`ProjectSettings::host_mappings`).
 /// 34: API lifecycle status and custom tags (`HttpRequest.status`, `HttpRequest.tags`).
-pub const MODEL: u32 = 34;
+/// 35: saved run plans with custom step ordering and skip conditions (`ProjectSettings::run_plans`).
+pub const MODEL: u32 = 35;
 
 /// The commit's short hash, when the build was told it.
 pub const COMMIT: Option<&str> = match option_env!("CYBERAPI_COMMIT") {
@@ -112,7 +113,7 @@ mod tests {
     #[test]
     fn build_metadata_constants_are_populated() {
         assert!(!VERSION.is_empty());
-        assert_eq!(MODEL, 34);
+        assert_eq!(MODEL, 35);
         assert!(BUILD_TIME.is_some_and(|time| time.ends_with("UTC")));
     }
 

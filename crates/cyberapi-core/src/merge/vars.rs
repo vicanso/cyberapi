@@ -1,8 +1,10 @@
 use super::{
-    ConflictKind, EnvironmentConflict, ItemConflictReason, MergeConflict, VariableConflict, merge_id_set, merge_scalar,
+    ConflictKind, EnvironmentConflict, ItemConflictReason, MergeConflict, VariableConflict, merge_id_set,
+    merge_order_generic, merge_scalar,
 };
 use crate::environments::EnvironmentColor;
 use crate::model::{Environment, FolderSettings, ProjectSettings, Variable, VariableCategory};
+use crate::run_plan::RunPlan;
 use crate::sync::ProjectConfig;
 use crate::{EnvironmentId, VariableId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,6 +37,7 @@ struct MergedSettingsFields {
     secret_variables: Vec<crate::VariableId>,
     protected_environments: Vec<crate::EnvironmentId>,
     colors: MergedEnvColors,
+    run_plans: MergedRunPlans,
 }
 
 impl MergedSettingsFields {
@@ -91,6 +94,11 @@ impl MergedSettingsFields {
                     theirs.host_mappings.clone()
                 }
             }),
+            run_plans: if mine_side {
+                self.run_plans.mine.clone()
+            } else {
+                self.run_plans.theirs.clone()
+            },
         }
     }
 }
@@ -107,6 +115,8 @@ pub(super) fn merge_project_settings(
         &theirs.environment_colors,
     );
     conflicted |= colors.conflicted;
+    let run_plans = merge_run_plans(base.map(|b| b.run_plans.as_slice()), &mine.run_plans, &theirs.run_plans);
+    conflicted |= run_plans.conflicted;
     let fields = MergedSettingsFields {
         auth: pick_opt(
             merge_scalar(base.map(|b| &b.auth), &mine.auth, &theirs.auth),
@@ -171,10 +181,13 @@ pub(super) fn merge_project_settings(
             &theirs.protected_environments,
         ),
         colors,
+        run_plans,
     };
     let merged_colors = fields.colors.merged.clone();
+    let merged_plans = fields.run_plans.merged.clone();
     let default_merged = ProjectSettings {
         environment_colors: merged_colors,
+        run_plans: merged_plans,
         ..fields.build(mine, theirs, false)
     };
     (
@@ -241,6 +254,85 @@ fn merge_env_colors(
         merged,
         mine: mine_map,
         theirs: theirs_map,
+        conflicted,
+    }
+}
+
+struct MergedRunPlans {
+    merged: Vec<RunPlan>,
+    mine: Vec<RunPlan>,
+    theirs: Vec<RunPlan>,
+    conflicted: bool,
+}
+
+fn merge_run_plans(base: Option<&[RunPlan]>, mine: &[RunPlan], theirs: &[RunPlan]) -> MergedRunPlans {
+    let b_map: HashMap<&str, &RunPlan> = base.into_iter().flatten().map(|p| (p.id.as_str(), p)).collect();
+    let m_map: HashMap<&str, &RunPlan> = mine.iter().map(|p| (p.id.as_str(), p)).collect();
+    let t_map: HashMap<&str, &RunPlan> = theirs.iter().map(|p| (p.id.as_str(), p)).collect();
+
+    let mut seen = HashSet::new();
+    let mut merged_map: HashMap<String, RunPlan> = HashMap::new();
+    let mut mine_map: HashMap<String, RunPlan> = HashMap::new();
+    let mut theirs_map: HashMap<String, RunPlan> = HashMap::new();
+    let mut conflicted = false;
+
+    for plan in mine.iter().chain(theirs).chain(base.into_iter().flatten()) {
+        if !seen.insert(plan.id.clone()) {
+            continue;
+        }
+        let key = plan.id.as_str();
+        let b = b_map.get(key).copied().cloned();
+        let m = m_map.get(key).copied().cloned();
+        let t = t_map.get(key).copied().cloned();
+        match merge_scalar(base.map(|_| &b), &m, &t) {
+            Some(Some(resolved)) => {
+                merged_map.insert(plan.id.clone(), resolved.clone());
+                mine_map.insert(plan.id.clone(), resolved.clone());
+                theirs_map.insert(plan.id.clone(), resolved);
+            }
+            Some(None) => {}
+            None => {
+                conflicted = true;
+                if let Some(mp) = m {
+                    mine_map.insert(plan.id.clone(), mp);
+                }
+                if let Some(tp) = t {
+                    theirs_map.insert(plan.id.clone(), tp.clone());
+                    merged_map.insert(plan.id.clone(), tp);
+                }
+            }
+        }
+    }
+
+    let order_ids = |plans: &[RunPlan]| -> Vec<String> { plans.iter().map(|p| p.id.clone()).collect() };
+    let b_ids = base.map(order_ids);
+    let m_ids = order_ids(mine);
+    let t_ids = order_ids(theirs);
+
+    let collect_ordered = |ids: Vec<String>, map: &mut HashMap<String, RunPlan>| -> Vec<RunPlan> {
+        let mut out: Vec<RunPlan> = ids.into_iter().filter_map(|id| map.remove(&id)).collect();
+        let mut rest: Vec<RunPlan> = map.drain().map(|(_, p)| p).collect();
+        rest.sort_by(|a, b| a.id.cmp(&b.id));
+        out.extend(rest);
+        out
+    };
+
+    let merged_valid: HashSet<String> = merged_map.keys().cloned().collect();
+    let merged_ids = merge_order_generic(b_ids.as_deref(), &m_ids, &t_ids, &merged_valid);
+    let merged = collect_ordered(merged_ids, &mut merged_map);
+
+    let mine_valid: HashSet<String> = mine_map.keys().cloned().collect();
+    let mine_ids = merge_order_generic(b_ids.as_deref(), &m_ids, &t_ids, &mine_valid);
+    let mine_out = collect_ordered(mine_ids, &mut mine_map);
+
+    let theirs_valid: HashSet<String> = theirs_map.keys().cloned().collect();
+    let theirs_ids = merge_order_generic(b_ids.as_deref(), &m_ids, &t_ids, &theirs_valid);
+    let theirs_out = collect_ordered(theirs_ids, &mut theirs_map);
+
+    MergedRunPlans {
+        merged,
+        mine: mine_out,
+        theirs: theirs_out,
         conflicted,
     }
 }

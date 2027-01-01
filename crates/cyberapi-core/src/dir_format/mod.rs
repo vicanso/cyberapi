@@ -95,6 +95,15 @@ pub fn export_dir(id: &CollectionId, config: &ProjectConfig) -> Vec<(String, Str
             post_response_script: yaml::normalize_newlines(&config.settings.post_response_script),
             shared_script: yaml::normalize_newlines(&config.settings.shared_script),
             host_mappings: config.settings.host_mappings.clone(),
+            run_plans: config
+                .settings
+                .run_plans
+                .iter()
+                .map(|plan| crate::run_plan::RunPlan {
+                    description: yaml::normalize_newlines(&plan.description),
+                    ..plan.clone()
+                })
+                .collect(),
         },
         environments,
         variables: yaml::build_dir_vars(&config.variables, secrets, None, VariableCategory::Environment),
@@ -590,6 +599,24 @@ pub fn remap_ids(config: &ProjectConfig, mut next_id: impl FnMut() -> String) ->
         post_response_script: config.settings.post_response_script.clone(),
         shared_script: config.settings.shared_script.clone(),
         host_mappings: config.settings.host_mappings.clone(),
+        run_plans: config
+            .settings
+            .run_plans
+            .iter()
+            .map(|plan| crate::run_plan::RunPlan {
+                id: next_id(),
+                steps: plan
+                    .steps
+                    .iter()
+                    .map(|step| crate::run_plan::RunPlanStep {
+                        id: next_id(),
+                        api: map_item(&step.api),
+                        ..step.clone()
+                    })
+                    .collect(),
+                ..plan.clone()
+            })
+            .collect(),
     };
 
     ProjectConfig {

@@ -63,6 +63,7 @@ pub struct ProjectChanges {
     pub items: Vec<ItemChange>,
     pub variables: Vec<NamedChange>,
     pub environments: Vec<NamedChange>,
+    pub run_plans: Vec<NamedChange>,
     /// Items in the same folders as before, put in another order.
     pub reordered: bool,
 }
@@ -101,7 +102,8 @@ impl ProjectChanges {
             .iter()
             .map(|item| &item.change)
             .chain(self.variables.iter().map(|var| &var.change))
-            .chain(self.environments.iter().map(|env| &env.change));
+            .chain(self.environments.iter().map(|env| &env.change))
+            .chain(self.run_plans.iter().map(|plan| &plan.change));
         for change in all {
             match change {
                 Change::Added => added += 1,
@@ -380,6 +382,28 @@ pub fn changes(old: &ProjectConfig, new: &ProjectConfig) -> ProjectChanges {
         })
     });
 
+    let variables = diff_variables(old, new);
+    let environments = diff_environments(old, new);
+    let (run_plans, plans_reordered) = diff_run_plans(old, new);
+    let settings_without_plans = |settings: &crate::model::ProjectSettings| crate::model::ProjectSettings {
+        run_plans: Vec::new(),
+        ..settings.clone()
+    };
+    let other_settings_changed = settings_without_plans(&old.settings) != settings_without_plans(&new.settings);
+
+    ProjectChanges {
+        renamed_from: (old.name != new.name).then(|| old.name.clone()),
+        description: old.description != new.description,
+        settings: other_settings_changed || plans_reordered,
+        items,
+        variables,
+        environments,
+        run_plans,
+        reordered,
+    }
+}
+
+fn diff_variables(old: &ProjectConfig, new: &ProjectConfig) -> Vec<NamedChange> {
     let environment_name = |config: &ProjectConfig, id: &Option<EnvironmentId>| {
         id.as_ref().map(|id| {
             config
@@ -423,7 +447,10 @@ pub fn changes(old: &ProjectConfig, new: &ProjectConfig) -> ProjectChanges {
             });
         }
     }
+    variables
+}
 
+fn diff_environments(old: &ProjectConfig, new: &ProjectConfig) -> Vec<NamedChange> {
     let mut environments = Vec::new();
     for environment in &new.environments {
         let change = match old.environments.iter().find(|was| was.id == environment.id) {
@@ -454,16 +481,49 @@ pub fn changes(old: &ProjectConfig, new: &ProjectConfig) -> ProjectChanges {
             });
         }
     }
+    environments
+}
 
-    ProjectChanges {
-        renamed_from: (old.name != new.name).then(|| old.name.clone()),
-        description: old.description != new.description,
-        settings: old.settings != new.settings,
-        items,
-        variables,
-        environments,
-        reordered,
+fn diff_run_plans(old: &ProjectConfig, new: &ProjectConfig) -> (Vec<NamedChange>, bool) {
+    let mut run_plans = Vec::new();
+    for plan in &new.settings.run_plans {
+        let change = match old.settings.run_plans.iter().find(|was| was.id == plan.id) {
+            None => Some(Change::Added),
+            Some(was) => {
+                let renamed_from = (was.name != plan.name).then(|| was.name.clone());
+                let edited = was.description != plan.description
+                    || was.steps != plan.steps
+                    || was.delay_ms != plan.delay_ms
+                    || was.retries != plan.retries
+                    || was.bail != plan.bail;
+                (renamed_from.is_some() || edited).then_some(Change::Changed {
+                    renamed_from,
+                    moved: false,
+                    edited,
+                })
+            }
+        };
+        if let Some(change) = change {
+            run_plans.push(NamedChange {
+                name: plan.name.clone(),
+                category: None,
+                environment: None,
+                change,
+            });
+        }
     }
+    for plan in &old.settings.run_plans {
+        if !new.settings.run_plans.iter().any(|now| now.id == plan.id) {
+            run_plans.push(NamedChange {
+                name: plan.name.clone(),
+                category: None,
+                environment: None,
+                change: Change::Removed,
+            });
+        }
+    }
+    let plans_reordered = run_plans.is_empty() && old.settings.run_plans != new.settings.run_plans;
+    (run_plans, plans_reordered)
 }
 
 #[cfg(test)]
@@ -857,5 +917,64 @@ mod tests {
         let rendered = request_text(&next.apis[2].request);
         assert!(rendered.contains("\"status\": \"deprecated\""), "{rendered}");
         assert!(rendered.contains("\"auth\""), "{rendered}");
+    }
+
+    #[test]
+    fn run_plan_changes_are_classified_by_plan_id() {
+        use crate::run_plan::{RunPlan, RunPlanStep, StepCondition};
+
+        let mut base = old();
+        base.settings.run_plans = vec![
+            RunPlan {
+                id: "p1".into(),
+                name: "Smoke".into(),
+                steps: vec![RunPlanStep {
+                    id: "s1".into(),
+                    api: ItemId::new("a-login"),
+                    enabled: true,
+                    condition: StepCondition::Always,
+                }],
+                ..Default::default()
+            },
+            RunPlan {
+                id: "p2".into(),
+                name: "Cleanup".into(),
+                ..Default::default()
+            },
+        ];
+
+        let mut next = base.clone();
+        next.settings.run_plans[0].name = "Smoke v2".into();
+        next.settings.run_plans[0].bail = true;
+        next.settings.run_plans.remove(1);
+        next.settings.run_plans.push(RunPlan {
+            id: "p3".into(),
+            name: "Regression".into(),
+            ..Default::default()
+        });
+
+        let diff = changes(&base, &next);
+        assert!(!diff.settings);
+        assert_eq!(diff.run_plans.len(), 3);
+        assert_eq!(
+            diff.run_plans[0],
+            NamedChange {
+                name: "Smoke v2".into(),
+                category: None,
+                environment: None,
+                change: Change::Changed {
+                    renamed_from: Some("Smoke".into()),
+                    moved: false,
+                    edited: true,
+                },
+            }
+        );
+        assert_eq!(diff.run_plans[1].name, "Regression");
+        assert_eq!(diff.run_plans[1].change, Change::Added);
+        assert_eq!(diff.run_plans[2].name, "Cleanup");
+        assert_eq!(diff.run_plans[2].change, Change::Removed);
+        assert_eq!(diff.summary().added, 1);
+        assert_eq!(diff.summary().removed, 1);
+        assert_eq!(diff.summary().modified, 1);
     }
 }

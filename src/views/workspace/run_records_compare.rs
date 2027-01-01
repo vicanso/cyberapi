@@ -212,6 +212,41 @@ fn render_latency_section(items: &[DurationDelta], passes: u32, cx: &App) -> Any
         .into_any_element()
 }
 
+fn render_skipped_section(items: &[ComparedStep], passes: u32, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (muted, border) = (theme.muted_foreground, theme.border);
+    let rows: Vec<AnyElement> = items
+        .iter()
+        .map(|item| {
+            let title = step_display_name(&item.folders, &item.name, item.pass, passes);
+            let badge = match item.previous_outcome {
+                Some(StepStatus::Failed) => t!("run_records.was_failed").to_string(),
+                Some(StepStatus::Passed) => t!("run_records.was_passed").to_string(),
+                Some(StepStatus::Skipped) => t!("run_records.was_skipped").to_string(),
+                None => t!("run_records.new_step").to_string(),
+            };
+            div()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .child(step_header(item.method, title, item.path.clone(), badge, muted, cx))
+                .into_any_element()
+        })
+        .collect();
+    v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(muted)
+                .child(t!("run_records.compare_newly_skipped", count = items.len()).to_string()),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
 pub(super) fn render_comparison(previous: &RunRecord, current: &RunRecord, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let passes = current.passes.max(previous.passes);
@@ -245,6 +280,9 @@ pub(super) fn render_comparison(previous: &RunRecord, current: &RunRecord, cx: &
         })
         .when(!diff.newly_passed.is_empty(), |col| {
             col.child(render_passed_section(&diff.newly_passed, passes, cx))
+        })
+        .when(!diff.newly_skipped.is_empty(), |col| {
+            col.child(render_skipped_section(&diff.newly_skipped, passes, cx))
         })
         .when(!diff.duration_changes.is_empty(), |col| {
             col.child(render_latency_section(&diff.duration_changes, passes, cx))

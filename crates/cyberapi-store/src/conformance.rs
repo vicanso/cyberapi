@@ -714,6 +714,20 @@ async fn settings_are_kept(storage: &Storage) {
             address: "127.0.0.1".into(),
             description: "local override".into(),
         }],
+        run_plans: vec![cyberapi_core::run_plan::RunPlan {
+            id: "01CONFORMANCEPLAN000000001".into(),
+            name: "Smoke Plan".into(),
+            description: "Ordered check".into(),
+            steps: vec![cyberapi_core::run_plan::RunPlanStep {
+                id: "01CONFORMANCESTEP000000001".into(),
+                api: crate::new_ulid().into(),
+                enabled: true,
+                condition: cyberapi_core::run_plan::StepCondition::PreviousPassed,
+            }],
+            delay_ms: 10,
+            retries: 1,
+            bail: true,
+        }],
     };
     tree.set_project_settings(collection.id.clone(), project.clone())
         .await

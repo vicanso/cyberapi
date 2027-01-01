@@ -55,7 +55,7 @@ pub use mcp_local::{LocalMcpEvent, LocalMcpHandle, LocalMcpState};
 pub use mock::{DEFAULT_PORT as MOCK_PORT, MockHandle, MockState};
 pub use monitors::{MonitorsEvent, MonitorsState, MonitorsTab};
 pub use palette::{FoundApi, PaletteState, found_in};
-pub use run::{Planned, RunState};
+pub use run::{Planned, RunState, RunTarget};
 pub use run_records::RunRecordsState;
 pub use self_check::SelfCheckState;
 pub use server::{ServerEvent, ServerState, ServerStatus, SignInFailure};

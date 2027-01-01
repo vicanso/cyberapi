@@ -529,19 +529,19 @@ pub const CHANNEL_UPDATE: &str = "UPDATE notification_channels \
 pub const CHANNEL_DELETE: &str = "DELETE FROM notification_channels WHERE collection = $1 AND id = $2";
 
 pub const MONITORS_OF: &str = "SELECT id, collection, name, folder, environment, cron, delay_ms, retries, bail, \
-    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at \
+    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at, plan_id \
     FROM monitors WHERE collection = $1 ORDER BY seq";
 pub const MONITOR_GET: &str = "SELECT id, collection, name, folder, environment, cron, delay_ms, retries, bail, \
-    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at \
+    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at, plan_id \
     FROM monitors WHERE collection = $1 AND id = $2";
 pub const MONITOR_INSERT: &str = "INSERT INTO monitors \
     (id, collection, name, folder, environment, cron, delay_ms, retries, bail, channel_ids, credentials, enabled, \
-    last_run_at, next_run_at, next_run_unix, running_until_unix, last_status, last_run_id, created_at) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14, NULL, NULL, NULL, $15)";
+    last_run_at, next_run_at, next_run_unix, running_until_unix, last_status, last_run_id, created_at, plan_id) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14, NULL, NULL, NULL, $15, $16)";
 pub const MONITOR_UPDATE: &str = "UPDATE monitors \
     SET name = $1, folder = $2, environment = $3, cron = $4, delay_ms = $5, retries = $6, bail = $7, \
-    channel_ids = $8, credentials = $9, enabled = $10, next_run_at = $11, next_run_unix = $12 \
-    WHERE collection = $13 AND id = $14";
+    channel_ids = $8, credentials = $9, enabled = $10, next_run_at = $11, next_run_unix = $12, plan_id = $13 \
+    WHERE collection = $14 AND id = $15";
 pub const MONITOR_UPDATE_CHANNEL_IDS: &str = "UPDATE monitors SET channel_ids = $1 WHERE collection = $2 AND id = $3";
 pub const MONITOR_DELETE: &str = "DELETE FROM monitors WHERE collection = $1 AND id = $2";
 pub const RUN_RECORDS_DELETE_MONITOR: &str = "DELETE FROM run_records WHERE collection = $1 AND monitor_id = $2";
@@ -551,7 +551,7 @@ pub const MONITORS_DUE: &str = "SELECT id, collection FROM monitors \
     ORDER BY next_run_unix ASC, seq ASC LIMIT $3";
 pub const MONITOR_CLAIM_LOCK: &str = "UPDATE monitors SET running_until_unix = $1 WHERE id = $2 AND (running_until_unix IS NULL OR running_until_unix <= $3)";
 pub const MONITOR_BY_ID: &str = "SELECT id, collection, name, folder, environment, cron, delay_ms, retries, bail, \
-    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at \
+    channel_ids, credentials, enabled, last_run_at, next_run_at, last_status, last_run_id, created_at, plan_id \
     FROM monitors WHERE id = $1";
 pub const MONITOR_COLLECTION_META: &str = "SELECT name, description FROM collections WHERE id = $1";
 pub const MONITOR_FINISH_RUN: &str = "UPDATE monitors \

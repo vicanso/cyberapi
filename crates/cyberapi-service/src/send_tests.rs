@@ -593,6 +593,7 @@ fn a_run_hands_what_one_takes_to_the_next() {
                 ..Default::default()
             },
             inherited: Inherited::default(),
+            condition: Default::default(),
         },
         crate::RunStep {
             api: me.clone(),
@@ -609,6 +610,7 @@ fn a_run_hands_what_one_takes_to_the_next() {
                 ..Default::default()
             },
             inherited: Inherited::default(),
+            condition: Default::default(),
         },
     ];
     let rows = vec![

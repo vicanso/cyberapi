@@ -29,6 +29,8 @@ struct ProjectExport {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     shared_script: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    run_plans: Vec<crate::run_plan::RunPlan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     environment: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     environments: Vec<ImportEnvironment>,
@@ -81,6 +83,7 @@ pub(super) fn parse_value(json: &Value) -> ImportBundle {
             pre_request_script: exported.pre_request_script,
             post_response_script: exported.post_response_script,
             shared_script: exported.shared_script,
+            run_plans: exported.run_plans,
             environments: exported.environments,
             ..Default::default()
         };
@@ -349,6 +352,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         && named.is_empty()
         && data.settings.environment_colors.is_empty()
         && data.settings.protected_environments.is_empty()
+        && data.settings.run_plans.is_empty()
     {
         return pretty(&records);
     }
@@ -359,6 +363,7 @@ pub fn export_project(data: &TreeData, name: &str, variables: &[Variable], envir
         pre_request_script: data.settings.pre_request_script.clone(),
         post_response_script: data.settings.post_response_script.clone(),
         shared_script: data.settings.shared_script.clone(),
+        run_plans: data.settings.run_plans.clone(),
         environment: shared,
         environments: named,
         records,

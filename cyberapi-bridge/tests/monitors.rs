@@ -419,3 +419,235 @@ async fn postgres_monitors_execute_and_notify_on_state_change() {
     .await;
     assert_eq!(runs.len(), 4);
 }
+
+#[tokio::test]
+async fn postgres_monitor_executes_saved_run_plan_and_conditions() {
+    use cyberapi_core::assertions::Extraction;
+    use cyberapi_core::model::ProjectSettings;
+    use cyberapi_core::run_plan::{RunPlan, RunPlanStep, StepCondition};
+
+    let Some(store) = isolated_store("mon_plan_pg").await else {
+        return;
+    };
+
+    let hit_order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let hit_order_srv = hit_order.clone();
+    let mock_router = Router::new()
+        .route(
+            "/step1",
+            post({
+                let hits = hit_order_srv.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.lock().expect("hits").push("step1".into());
+                        (StatusCode::OK, axum::Json(json!({ "token": "abc" })))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/step2",
+            get({
+                let hits = hit_order_srv.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.lock().expect("hits").push("step2".into());
+                        (StatusCode::OK, axum::Json(json!({ "ok": true })))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/skipped",
+            get({
+                let hits = hit_order_srv;
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.lock().expect("hits").push("skipped".into());
+                        (StatusCode::OK, axum::Json(json!({ "ok": true })))
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock server");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+    let base = format!("http://{addr}");
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let key_path = temp_dir.path().join("monitor.key");
+    std::fs::write(&key_path, "b7".repeat(32)).expect("write hex key");
+
+    let loopback: IpNet = "127.0.0.1/32".parse().expect("cidr");
+    let engine = Arc::new(NativeEngine::new(
+        tokio::runtime::Handle::current(),
+        TargetPolicy::PublicOnly {
+            allowed: vec![loopback],
+        },
+    ));
+    let bridge = Bridge::new(store, engine, SETUP_TOKEN.into(), false, String::new(), 16)
+        .with_monitors(MonitorOptions {
+            key_file: Some(key_path),
+            min_interval_secs: 300,
+            keep_runs: 10,
+            public_url: None,
+        })
+        .expect("configure monitors");
+    let app = bridge.router(None);
+    let cookie = setup_admin(&app).await;
+
+    let collection: cyberapi_core::model::Collection = store_rpc(
+        &app,
+        &cookie,
+        Call::CollectionsCreate {
+            input: NewCollection {
+                name: "PlanMon".into(),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+
+    let s1 = ItemId::new("01MONP_S100000000000000001");
+    let s2 = ItemId::new("01MONP_S200000000000000002");
+    let s3 = ItemId::new("01MONP_S300000000000000003");
+    let plan_id = "01MONP_PLAN000000000000001".to_string();
+
+    let config = ProjectConfig {
+        name: "PlanMon".into(),
+        apis: vec![
+            ApiSetting {
+                id: s1.clone(),
+                collection: collection.id.clone(),
+                name: "Get Token".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Post,
+                    uri: format!("{base}/step1"),
+                    extractions: vec![Extraction {
+                        name: "tok".into(),
+                        subject: Subject::Json,
+                        target: "$.token".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: s2.clone(),
+                collection: collection.id.clone(),
+                name: "Use Token".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: format!("{base}/step2"),
+                    assertions: vec![Assertion {
+                        enabled: true,
+                        subject: Subject::Status,
+                        op: Op::Equals,
+                        expected: "200".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ApiSetting {
+                id: s3.clone(),
+                collection: collection.id.clone(),
+                name: "Should Skip".into(),
+                request: HttpRequest {
+                    method: HttpMethod::Get,
+                    uri: format!("{base}/skipped"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ],
+        // Deliberately opposite of plan order.
+        top_order: vec![s3.clone(), s2.clone(), s1.clone()],
+        settings: ProjectSettings {
+            run_plans: vec![RunPlan {
+                id: plan_id.clone(),
+                name: "Ordered Smoke".into(),
+                bail: true,
+                steps: vec![
+                    RunPlanStep {
+                        id: "st1".into(),
+                        api: s1,
+                        enabled: true,
+                        condition: StepCondition::Always,
+                    },
+                    RunPlanStep {
+                        id: "st2".into(),
+                        api: s3,
+                        enabled: true,
+                        condition: StepCondition::VarMissing { name: "tok".into() },
+                    },
+                    RunPlanStep {
+                        id: "st3".into(),
+                        api: s2,
+                        enabled: true,
+                        condition: StepCondition::VarExists { name: "tok".into() },
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let _: u64 = store_rpc(
+        &app,
+        &cookie,
+        Call::TreeReplace {
+            collection: collection.id.clone(),
+            config,
+            base: None,
+        },
+    )
+    .await;
+
+    let monitor: cyberapi_core::monitor::Monitor = store_rpc(
+        &app,
+        &cookie,
+        Call::MonitorsCreate {
+            collection: collection.id.clone(),
+            input: MonitorInput {
+                name: "Plan Cron".into(),
+                plan_id: Some(plan_id.clone()),
+                cron: "*/5 * * * *".into(),
+                enabled: true,
+                bail: true,
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    assert_eq!(monitor.plan_id.as_deref(), Some(plan_id.as_str()));
+
+    let run: RunRecord = store_rpc(
+        &app,
+        &cookie,
+        Call::MonitorsTrigger {
+            collection: collection.id.clone(),
+            id: monitor.id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(run.target_name, "Ordered Smoke");
+    assert_eq!(run.total, 3);
+    assert_eq!(run.passed, 2);
+    assert_eq!(run.failed, 0);
+    assert_eq!(run.skipped, 1);
+    assert_eq!(run.steps[0].outcome, StepStatus::Passed);
+    assert_eq!(run.steps[1].outcome, StepStatus::Skipped);
+    assert_eq!(run.steps[2].outcome, StepStatus::Passed);
+    assert_eq!(*hit_order.lock().expect("hits"), ["step1", "step2"]);
+}

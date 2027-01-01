@@ -352,6 +352,7 @@ fn runner_threads_runtime_without_polluting_from_csv_rows_and_fails_on_script_te
                     ..Default::default()
                 },
                 inherited: Default::default(),
+                condition: Default::default(),
             },
             RunStep {
                 api: b.item.id.clone(),
@@ -371,6 +372,7 @@ fn runner_threads_runtime_without_polluting_from_csv_rows_and_fails_on_script_te
                     ..Default::default()
                 },
                 inherited: Default::default(),
+                condition: Default::default(),
             },
         ];
         let results = Arc::new(Mutex::new(Vec::new()));
@@ -692,6 +694,7 @@ fn shared_scripts_work_across_send_code_run_and_load_with_builtin_priority() {
             name: "Call".into(),
             request: req.clone(),
             inherited: sender.inherited.clone(),
+            condition: Default::default(),
         }];
         let collected = Arc::new(Mutex::new(Vec::new()));
         let sink = collected.clone();

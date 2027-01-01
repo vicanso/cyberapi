@@ -4,22 +4,24 @@
 use crate::in_flight::InFlight;
 use crate::notify::{CountedEngine, send_project_sync_notifications, send_webhook};
 use cyberapi_core::cookie::CookieScope;
+use cyberapi_core::model::HttpMethod;
 use cyberapi_core::monitor::{
     CronSchedule, DEFAULT_MIN_INTERVAL_SECS, DEFAULT_MONITOR_RUN_LIMIT, MonitorAlert, MonitorHealth,
     browser_oauth_skip_reason, format_monitor_alert, should_notify,
 };
 use cyberapi_core::prefs::{SendPrefs, Timeouts};
-use cyberapi_core::run::{self, RunOptions};
-use cyberapi_core::run_record::{
-    RunRecord, RunStepRecord, RunTrigger, StepInput, StepStatus, sanitize_text, step_from_result,
-};
+use cyberapi_core::run::{self, Place, RunOptions};
+use cyberapi_core::run_plan::StepCondition;
+use cyberapi_core::run_record::{RunRecord, RunStepRecord, RunTrigger, StepInput, StepStatus, step_from_result};
 use cyberapi_core::secrets::SecretValues;
 use cyberapi_core::template::{Answers, NoEnv, NoFiles, NoOp};
 use cyberapi_core::tree::Tree;
 use cyberapi_core::{CollectionId, Timestamp, inherit, version};
 use cyberapi_http::HttpEngine;
-use cyberapi_service::{RunStep, ScriptEngine, Sender, SleepFn, StepResult, Tokens, run_with_options};
-use cyberapi_store::{MemoryStore, NewCollection, Refusal, StoreError, StoreFuture};
+use cyberapi_service::{
+    PlannedStep, RunPlanExecution, RunStep, ScriptEngine, Sender, SleepFn, StepResult, Tokens, run_planned_with_options,
+};
+use cyberapi_store::{Entity, MemoryStore, NewCollection, Refusal, StoreError, StoreFuture};
 use cyberapi_store_sql::{ClaimedMonitor, LeaderKey, MonitorRunner, ProjectSyncEvent, SqlStore, parse_monitor_key};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -284,23 +286,18 @@ async fn run_claimed(
 
     let tree_data = claimed.config.tree();
     let tree = Tree::build(&tree_data);
-    let planned = run::plan(&tree_data, monitor.folder.as_ref());
+    let secrets: SecretValues = claimed.secrets.of(&claimed.config.settings.secret_variables);
+    let (target_name, planned_steps) = build_monitor_steps(monitor, &claimed.project_name, &tree_data, &tree)?;
     let environment = monitor
         .environment
         .as_ref()
         .and_then(|eid| claimed.config.environments.iter().find(|e| &e.id == eid).cloned());
     let environment_name = environment.as_ref().map(|e| e.name.clone()).unwrap_or_default();
-    let target_name = monitor
-        .folder
-        .as_ref()
-        .and_then(|fid| tree.get(fid).map(|node| node.name().to_string()))
-        .unwrap_or_else(|| claimed.project_name.clone());
 
     let counted_engine = Arc::new(CountedEngine {
         engine: service.engine.clone(),
         in_flight: service.in_flight.clone(),
     });
-    let secrets: SecretValues = claimed.secrets.of(&claimed.config.settings.secret_variables);
     let sender = Sender {
         storage,
         engine: counted_engine.clone(),
@@ -325,17 +322,7 @@ async fn run_claimed(
         bail: monitor.bail,
     }
     .bounded();
-    let steps = execute_steps(
-        &sender,
-        &collection,
-        &claimed.config,
-        &tree_data,
-        &tree,
-        &planned,
-        &secrets,
-        options,
-    )
-    .await;
+    let steps = execute_steps(&sender, &collection, planned_steps, &secrets, options).await;
     let health = if steps.iter().any(|s| s.outcome == StepStatus::Failed) {
         MonitorHealth::Failing
     } else {
@@ -389,105 +376,160 @@ async fn run_claimed(
     Ok(saved)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PlannedMonitorStep {
+    planned: PlannedStep,
+    place: Place,
+    fallback_method: HttpMethod,
+    fallback_uri: String,
+    assertions: Vec<cyberapi_core::assertions::Assertion>,
+}
+
+fn push_api_monitor_step(
+    out: &mut Vec<PlannedMonitorStep>,
+    tree_data: &cyberapi_core::tree::TreeData,
+    tree: &Tree,
+    api: &cyberapi_core::model::ApiSetting,
+    condition: StepCondition,
+) {
+    let place = run::place(tree, &api.id);
+    if let Some(reason) = browser_oauth_skip_reason(tree_data, api) {
+        out.push(PlannedMonitorStep {
+            planned: PlannedStep::Skipped {
+                api: api.id.clone(),
+                name: place.name.clone(),
+                reason: reason.to_string(),
+            },
+            place,
+            fallback_method: api.request.method,
+            fallback_uri: api.request.uri.clone(),
+            assertions: Vec::new(),
+        });
+    } else {
+        out.push(PlannedMonitorStep {
+            planned: PlannedStep::Step(Box::new(RunStep {
+                api: api.id.clone(),
+                name: api.name.clone(),
+                request: api.request.clone(),
+                inherited: inherit::inherited(tree_data, &api.id),
+                condition,
+            })),
+            place,
+            fallback_method: api.request.method,
+            fallback_uri: api.request.uri.clone(),
+            assertions: api.request.assertions.clone(),
+        });
+    }
+}
+
+fn build_monitor_steps(
+    monitor: &cyberapi_core::monitor::Monitor,
+    project_name: &str,
+    tree_data: &cyberapi_core::tree::TreeData,
+    tree: &Tree,
+) -> Result<(String, Vec<PlannedMonitorStep>), StoreError> {
+    if let Some(plan_id) = &monitor.plan_id {
+        let plan = tree_data
+            .settings
+            .run_plans
+            .iter()
+            .find(|p| &p.id == plan_id)
+            .ok_or_else(|| StoreError::not_found(Entity::RunPlan, plan_id))?;
+        let mut out = Vec::new();
+        for step in plan.steps.iter().filter(|s| s.enabled) {
+            if let Some(api) = tree_data.apis.iter().find(|a| a.id == step.api) {
+                push_api_monitor_step(&mut out, tree_data, tree, api, step.condition.clone());
+            } else {
+                let id_str = step.api.as_str().to_string();
+                out.push(PlannedMonitorStep {
+                    planned: PlannedStep::Skipped {
+                        api: step.api.clone(),
+                        name: id_str.clone(),
+                        reason: format!("API {id_str} no longer exists in the project"),
+                    },
+                    place: Place {
+                        folders: String::new(),
+                        name: id_str,
+                    },
+                    fallback_method: HttpMethod::Get,
+                    fallback_uri: String::new(),
+                    assertions: Vec::new(),
+                });
+            }
+        }
+        return Ok((plan.name.clone(), out));
+    }
+
+    let planned = run::plan(tree_data, monitor.folder.as_ref());
+    let target_name = monitor
+        .folder
+        .as_ref()
+        .and_then(|fid| tree.get(fid).map(|node| node.name().to_string()))
+        .unwrap_or_else(|| project_name.to_string());
+    let mut out = Vec::with_capacity(planned.len());
+    for api_id in planned {
+        if let Some(api) = tree_data.apis.iter().find(|a| a.id == api_id) {
+            push_api_monitor_step(&mut out, tree_data, tree, api, StepCondition::Always);
+        }
+    }
+    Ok((target_name, out))
+}
+
 async fn execute_steps(
     sender: &Sender,
     collection: &CollectionId,
-    config: &cyberapi_core::sync::ProjectConfig,
-    tree_data: &cyberapi_core::tree::TreeData,
-    tree: &Tree,
-    planned: &[cyberapi_core::ItemId],
+    planned_items: Vec<PlannedMonitorStep>,
     secrets: &SecretValues,
     options: RunOptions,
 ) -> Vec<RunStepRecord> {
-    let mut out = Vec::with_capacity(planned.len());
-    let mut runtime = cyberapi_core::script::RuntimeValues::default();
-    let mut first_send = true;
-    let delay = options.delay();
+    if planned_items.is_empty() {
+        return Vec::new();
+    }
     let sleep: SleepFn = Arc::new(|dur| Box::pin(tokio::time::sleep(dur)));
+    let collected: Arc<Mutex<Vec<StepResult>>> = Arc::default();
+    let sink = collected.clone();
+    let steps = planned_items.iter().map(|item| item.planned.clone()).collect();
+    run_planned_with_options(
+        sender.clone(),
+        RunPlanExecution {
+            collection: collection.clone(),
+            steps,
+            rows: Vec::new(),
+            answers: Answers::default(),
+            options,
+            sleep,
+            report: Arc::new(move |res| {
+                if let Ok(mut guard) = sink.lock() {
+                    guard.push(res);
+                }
+            }),
+        },
+    )
+    .await;
 
-    for api_id in planned {
-        let Some(api) = config.apis.iter().find(|a| &a.id == api_id) else {
+    let results = collected.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut out = Vec::with_capacity(results.len());
+    for result in results {
+        let Some(item) = planned_items.get(result.step) else {
             continue;
         };
-        let place = run::place(tree, api_id);
-        if let Some(reason) = browser_oauth_skip_reason(tree_data, api) {
-            out.push(RunStepRecord {
-                pass: 0,
-                api: api.id.clone(),
-                name: place.name,
-                folders: place.folders,
-                method: api.request.method,
-                path: sanitize_text(&api.request.uri, secrets),
-                status: None,
-                status_text: None,
-                duration_ms: 0,
-                attempts: 0,
-                outcome: StepStatus::Skipped,
-                error: Some(reason.to_string()),
-                checks: Vec::new(),
-            });
-            continue;
-        }
-        if !first_send && !delay.is_zero() {
-            tokio::time::sleep(delay).await;
-        }
-        first_send = false;
-
-        let captured: Arc<Mutex<Option<StepResult>>> = Arc::new(Mutex::new(None));
-        let slot = captured.clone();
-        let report: Arc<dyn Fn(StepResult) + Send + Sync> = Arc::new(move |res| {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some(res);
-            }
-        });
-        let step = RunStep {
-            api: api.id.clone(),
-            name: api.name.clone(),
-            request: api.request.clone(),
-            inherited: inherit::inherited(tree_data, &api.id),
+        let api_id = match &item.planned {
+            PlannedStep::Step(s) => s.api.clone(),
+            PlannedStep::Skipped { api, .. } => api.clone(),
         };
-        let step_opts = RunOptions {
-            delay_ms: options.delay_ms,
-            retries: options.retries,
-            bail: false,
-        };
-        let mut step_sender = sender.clone();
-        step_sender.runtime = runtime.to_pairs();
-        run_with_options(
-            step_sender,
-            collection.clone(),
-            vec![step],
-            Vec::new(),
-            Answers::default(),
-            step_opts,
-            sleep.clone(),
-            report,
-        )
-        .await;
-
-        let Some(result) = captured.lock().ok().and_then(|mut g| g.take()) else {
-            continue;
-        };
-        runtime = result.runtime.clone();
-        let step_rec = step_from_result(StepInput {
+        out.push(step_from_result(StepInput {
             pass: result.pass,
-            api: api.id.clone(),
-            place: &place,
-            fallback_method: api.request.method,
-            fallback_uri: &api.request.uri,
+            api: api_id,
+            place: &item.place,
+            fallback_method: item.fallback_method,
+            fallback_uri: &item.fallback_uri,
             attempts: result.attempts,
             response: &result.response,
             outcomes: &result.outcomes,
-            assertions: &api.request.assertions,
+            assertions: &item.assertions,
             script_tests: &result.script_tests,
+            skipped: result.skipped.as_deref(),
             secrets,
-        });
-        let failed = step_rec.outcome == StepStatus::Failed;
-        out.push(step_rec);
-        if failed && options.bail {
-            break;
-        }
+        }));
     }
     out
 }

@@ -148,6 +148,10 @@ fn monitor_from_row(row: &sqlx::any::AnyRow) -> Result<StoredMonitor, StoreError
         .try_get::<Option<String>, _>(15)
         .map_err(db)?
         .filter(|s| !s.is_empty());
+    let plan_id = row
+        .try_get::<Option<String>, _>(17)
+        .map_err(db)?
+        .filter(|s| !s.is_empty());
 
     let monitor = Monitor {
         id: rows::text(row, 0)?,
@@ -158,6 +162,7 @@ fn monitor_from_row(row: &sqlx::any::AnyRow) -> Result<StoredMonitor, StoreError
             .map_err(db)?
             .filter(|s| !s.is_empty())
             .map(ItemId::new),
+        plan_id,
         environment: row
             .try_get::<Option<String>, _>(4)
             .map_err(db)?
@@ -242,8 +247,23 @@ async fn validate_targets(
     dialect: crate::Dialect,
     collection: &CollectionId,
     input: &MonitorInput,
-) -> Result<Vec<String>, StoreError> {
-    if let Some(folder) = &input.folder {
+) -> Result<(Option<ItemId>, Option<String>, Vec<String>), StoreError> {
+    let plan_id = input.plan_id.clone();
+    let folder = if plan_id.is_some() { None } else { input.folder.clone() };
+    if let Some(plan_id) = &plan_id {
+        let settings: cyberapi_core::model::ProjectSettings = sqlx::query(dialect.sql(sql::PROJECT_SETTINGS_OF))
+            .bind(collection.as_str().to_string())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+            .map(|row| rows::text(&row, 0))
+            .transpose()?
+            .map(|text| crate::scoped::settings_of(&text))
+            .unwrap_or_default();
+        if !settings.run_plans.iter().any(|plan| plan.id == *plan_id) {
+            return Err(StoreError::not_found(Entity::RunPlan, plan_id));
+        }
+    } else if let Some(folder) = &folder {
         let found = sqlx::query(dialect.sql(sql::FOLDER_GET))
             .bind(folder.as_str().to_string())
             .bind(collection.as_str().to_string())
@@ -282,7 +302,7 @@ async fn validate_targets(
         .filter(|id| valid_channels.contains(id.as_str()) && seen.insert((*id).clone()))
         .cloned()
         .collect();
-    Ok(channel_ids)
+    Ok((folder, plan_id, channel_ids))
 }
 
 impl MonitorStore for Scoped {
@@ -332,7 +352,7 @@ impl MonitorStore for Scoped {
 
             let mut tx = this.pool.begin().await.map_err(db)?;
             this.require(&mut tx, &collection, CollectionRole::Editor).await?;
-            let channel_ids = validate_targets(&mut tx, this.dialect, &collection, &input).await?;
+            let (folder, plan_id, channel_ids) = validate_targets(&mut tx, this.dialect, &collection, &input).await?;
             let id = new_id();
             let mut configured_secrets: Vec<VariableId> = credentials.keys().cloned().collect();
             configured_secrets.sort();
@@ -345,7 +365,7 @@ impl MonitorStore for Scoped {
                 .bind(id.clone())
                 .bind(collection.as_str().to_string())
                 .bind(name.clone())
-                .bind(input.folder.as_ref().map(|f| f.as_str().to_string()))
+                .bind(folder.as_ref().map(|f| f.as_str().to_string()))
                 .bind(input.environment.as_ref().map(|e| e.as_str().to_string()))
                 .bind(cron.clone())
                 .bind(i32::try_from(input.delay_ms).unwrap_or(i32::MAX))
@@ -357,6 +377,7 @@ impl MonitorStore for Scoped {
                 .bind(next_str)
                 .bind(next_unix)
                 .bind(at.to_rfc3339())
+                .bind(plan_id.clone())
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
@@ -367,7 +388,8 @@ impl MonitorStore for Scoped {
                 id,
                 collection,
                 name,
-                folder: input.folder,
+                folder,
+                plan_id,
                 environment: input.environment,
                 cron,
                 delay_ms: input.delay_ms,
@@ -403,7 +425,7 @@ impl MonitorStore for Scoped {
                 .ok_or_else(|| StoreError::not_found(Entity::Monitor, &id))?;
             let existing = monitor_from_row(&existing_row)?;
             let credentials = apply_credential_updates(existing.credentials, &input, this.store.monitors.key.as_ref())?;
-            let channel_ids = validate_targets(&mut tx, this.dialect, &collection, &input).await?;
+            let (folder, plan_id, channel_ids) = validate_targets(&mut tx, this.dialect, &collection, &input).await?;
             let mut configured_secrets: Vec<VariableId> = credentials.keys().cloned().collect();
             configured_secrets.sort();
             let channels_json = serde_json::to_string(&channel_ids).map_err(db)?;
@@ -413,7 +435,7 @@ impl MonitorStore for Scoped {
 
             sqlx::query(this.dialect.sql(sql::MONITOR_UPDATE))
                 .bind(name.clone())
-                .bind(input.folder.as_ref().map(|f| f.as_str().to_string()))
+                .bind(folder.as_ref().map(|f| f.as_str().to_string()))
                 .bind(input.environment.as_ref().map(|e| e.as_str().to_string()))
                 .bind(cron.clone())
                 .bind(i32::try_from(input.delay_ms).unwrap_or(i32::MAX))
@@ -424,6 +446,7 @@ impl MonitorStore for Scoped {
                 .bind(i32::from(input.enabled))
                 .bind(next_str)
                 .bind(next_unix)
+                .bind(plan_id.clone())
                 .bind(collection.as_str().to_string())
                 .bind(id.clone())
                 .execute(&mut *tx)
@@ -436,7 +459,8 @@ impl MonitorStore for Scoped {
                 id,
                 collection,
                 name,
-                folder: input.folder,
+                folder,
+                plan_id,
                 environment: input.environment,
                 cron,
                 delay_ms: input.delay_ms,

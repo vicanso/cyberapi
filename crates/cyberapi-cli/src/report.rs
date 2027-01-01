@@ -21,14 +21,17 @@ pub fn listed(names: &[&str]) -> String {
     }
 }
 
-/// `✓ [2] users/login  POST /login  200  12 ms`.
+/// `✓ [2] users/login  POST /login  200  12 ms`, or `- users/login  skipped: ...`.
 pub fn line(result: &StepResult, place: &Place, numbered: bool) -> String {
-    let mark = if result.held() { "✓" } else { "✗" };
     let pass = if numbered {
         format!("[{}] ", result.pass + 1)
     } else {
         String::new()
     };
+    if let Some(reason) = &result.skipped {
+        return format!("- {pass}{}  skipped: {reason}", place.shown());
+    }
+    let mark = if result.held() { "✓" } else { "✗" };
     let retried = if result.attempts > 1 {
         format!("  (attempt {})", result.attempts)
     } else {
@@ -57,11 +60,17 @@ pub fn line(result: &StepResult, place: &Place, numbered: bool) -> String {
 /// the assertions and script tests that failed — with what was there — or
 /// could not be checked; with none to check, the error status.
 pub fn details(result: &StepResult, assertions: &[Assertion]) -> Vec<String> {
+    if result.skipped.is_some() {
+        return Vec::new();
+    }
     cyberapi_core::run::details_with_scripts(&result.response, &result.outcomes, assertions, &result.script_tests)
 }
 
 /// The send as JUnit has it; `assertions` are its API's.
 pub fn case(result: &StepResult, place: &Place, numbered: bool, assertions: &[Assertion]) -> Case {
+    if let Some(reason) = &result.skipped {
+        return cyberapi_core::run::case_of_skipped(result.pass, place, numbered, reason);
+    }
     cyberapi_core::run::case_of_with_scripts(
         result.pass,
         place,
@@ -96,6 +105,7 @@ mod tests {
             script_tests: Vec::new(),
             extracted: Vec::new(),
             runtime: Default::default(),
+            skipped: None,
         }
     }
 
@@ -152,6 +162,21 @@ mod tests {
             case(&failed, &place, false, &[assertion]).failure.as_deref(),
             Some("✗ status equals 201: was 200")
         );
+
+        let skipped = StepResult {
+            skipped: Some("variable token already exists".into()),
+            ..unsent
+        };
+        assert!(!skipped.held());
+        assert!(skipped.is_skipped());
+        assert_eq!(
+            line(&skipped, &place, false),
+            "- users/login  skipped: variable token already exists"
+        );
+        assert!(details(&skipped, &[]).is_empty());
+        let skipped_case = case(&skipped, &place, true, &[]);
+        assert_eq!(skipped_case.failure, None);
+        assert_eq!(skipped_case.skipped.as_deref(), Some("variable token already exists"));
     }
 
     #[test]

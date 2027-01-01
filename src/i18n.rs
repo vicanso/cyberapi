@@ -55,6 +55,7 @@ pub fn store_error(error: &StoreError) -> String {
             Entity::Response => t!("errors.response_not_found").into(),
             Entity::RunRecord => t!("errors.run_record_not_found").into(),
             Entity::Monitor => t!("errors.monitor_not_found").into(),
+            Entity::RunPlan => t!("errors.run_plan_not_found").into(),
             Entity::NotificationChannel => t!("errors.channel_not_found").into(),
             Entity::Comment => t!("errors.comment_not_found").into(),
             Entity::Session => t!("errors.session_not_found").into(),

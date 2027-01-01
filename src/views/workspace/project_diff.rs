@@ -258,6 +258,12 @@ impl Render for ProjectDiffView {
                 for change in changes.environments.iter().chain(&changes.variables) {
                     lines.push(named_line(change, cx).into_any_element());
                 }
+                let plan_kind = t!("versions.kind_run_plan").to_string();
+                for change in &changes.run_plans {
+                    lines.push(
+                        change_line(plan_kind.clone(), change.name.clone(), &change.change, cx).into_any_element(),
+                    );
+                }
                 v_flex().children(lines).into_any_element()
             }
         };

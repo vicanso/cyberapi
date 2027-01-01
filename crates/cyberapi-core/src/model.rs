@@ -143,6 +143,9 @@ pub struct ProjectSettings {
     /// Custom host-to-IP mappings (desktop and CLI only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_mappings: Vec<crate::host_map::HostMapping>,
+    /// Saved run plans with custom step ordering and skip conditions (MODEL 35).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_plans: Vec<crate::run_plan::RunPlan>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1067,5 +1070,42 @@ mod tests {
         let future = HttpRequest::from_json_lenient(r#"{"status":"archived","tags":[" #beta ",""]}"#);
         assert_eq!(future.status, ApiStatus::None);
         assert_eq!(future.tags, vec!["beta"]);
+    }
+
+    #[test]
+    fn run_plans_default_empty_and_round_trip_on_project_settings() {
+        use crate::run_plan::{RunPlan, RunPlanStep, StepCondition};
+
+        let stored: ProjectSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(stored.run_plans.is_empty());
+        assert!(stored.is_empty());
+
+        let planned = ProjectSettings {
+            run_plans: vec![RunPlan {
+                id: "01PLAN001".into(),
+                name: "Smoke".into(),
+                description: "Auth + profile".into(),
+                steps: vec![RunPlanStep {
+                    id: "01STEP001".into(),
+                    api: ItemId::new("a1"),
+                    enabled: true,
+                    condition: StepCondition::VarMissing { name: "TOKEN".into() },
+                }],
+                delay_ms: 50,
+                retries: 1,
+                bail: true,
+            }],
+            ..Default::default()
+        };
+        assert!(!planned.is_empty());
+        let text = serde_json::to_string(&planned).expect("serialize");
+        assert!(text.contains("runPlans"), "{text}");
+        let back: ProjectSettings = serde_json::from_str(&text).expect("back");
+        assert_eq!(back, planned);
+        assert!(
+            !serde_json::to_string(&ProjectSettings::default())
+                .expect("empty")
+                .contains("runPlans")
+        );
     }
 }

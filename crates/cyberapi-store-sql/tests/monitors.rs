@@ -474,3 +474,144 @@ async fn postgres_project_sync_events() {
 async fn mysql_project_sync_events() {
     project_sync_events("CYBERAPI_TEST_MYSQL").await;
 }
+
+async fn monitor_run_plan_round_trip(variable: &str) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let store = SqlStore::connect(&url).await.expect("connect");
+    let ann = create_user(&store, "mon-plan-ann").await;
+    let project = store
+        .scoped(ann.clone())
+        .collections()
+        .create(NewCollection {
+            name: "mon-plan-proj".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("create project");
+
+    let folder_id = ItemId::new(ulid::Ulid::generate().to_string());
+    let api_id = ItemId::new(ulid::Ulid::generate().to_string());
+    let plan_id = ulid::Ulid::generate().to_string();
+    let step_id = ulid::Ulid::generate().to_string();
+    let config = ProjectConfig {
+        name: "mon-plan-proj".into(),
+        folders: vec![Folder {
+            id: folder_id.clone(),
+            collection: project.id.clone(),
+            name: "Auth".into(),
+            children: vec![api_id.clone()],
+            ..Default::default()
+        }],
+        apis: vec![ApiSetting {
+            id: api_id.clone(),
+            collection: project.id.clone(),
+            name: "Login".into(),
+            request: HttpRequest {
+                method: HttpMethod::Post,
+                uri: "https://example.com/login".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        top_order: vec![folder_id.clone()],
+        settings: cyberapi_core::model::ProjectSettings {
+            run_plans: vec![cyberapi_core::run_plan::RunPlan {
+                id: plan_id.clone(),
+                name: "Smoke Plan".into(),
+                steps: vec![cyberapi_core::run_plan::RunPlanStep {
+                    id: step_id,
+                    api: api_id,
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    store
+        .scoped(ann.clone())
+        .tree()
+        .replace(project.id.clone(), config, None)
+        .await
+        .expect("seed config");
+
+    let ann_mon = store.monitors(ann);
+    // Rejects unknown plan_id with Entity::RunPlan NotFound.
+    let err = ann_mon
+        .create(
+            project.id.clone(),
+            MonitorInput {
+                name: "Missing Plan".into(),
+                plan_id: Some("01MISSINGPLAN0000000000001".into()),
+                cron: "*/5 * * * *".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("missing plan_id must fail");
+    assert!(matches!(
+        err,
+        StoreError::NotFound {
+            what: cyberapi_store::Entity::RunPlan,
+            ..
+        }
+    ));
+
+    // Passing plan_id persists it and clears folder; reloading preserves plan_id.
+    let created = ann_mon
+        .create(
+            project.id.clone(),
+            MonitorInput {
+                name: "Plan Monitor".into(),
+                folder: Some(folder_id.clone()),
+                plan_id: Some(plan_id.clone()),
+                cron: "*/5 * * * *".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create plan monitor");
+    assert_eq!(created.plan_id.as_deref(), Some(plan_id.as_str()));
+    assert_eq!(created.folder, None);
+
+    let snap = ann_mon.load(project.id.clone()).await.expect("load monitors");
+    assert_eq!(snap.monitors.len(), 1);
+    assert_eq!(snap.monitors[0].plan_id.as_deref(), Some(plan_id.as_str()));
+    assert_eq!(snap.monitors[0].folder, None);
+
+    // Updating back to a folder clears plan_id.
+    let updated = ann_mon
+        .update(
+            project.id.clone(),
+            created.id.clone(),
+            MonitorInput {
+                name: "Folder Monitor".into(),
+                folder: Some(folder_id.clone()),
+                plan_id: None,
+                cron: "*/10 * * * *".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update back to folder");
+    assert_eq!(updated.plan_id, None);
+    assert_eq!(updated.folder, Some(folder_id));
+}
+
+#[tokio::test]
+async fn postgres_monitor_run_plan_round_trip() {
+    monitor_run_plan_round_trip("CYBERAPI_TEST_POSTGRES").await;
+}
+
+#[tokio::test]
+async fn mysql_monitor_run_plan_round_trip() {
+    monitor_run_plan_round_trip("CYBERAPI_TEST_MYSQL").await;
+}

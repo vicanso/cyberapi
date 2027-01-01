@@ -144,6 +144,17 @@ fn render_summary_row(
             t!("run_records.failed_count", count = record.failed).to_string(),
             danger,
         )
+    } else if record.skipped > 0 {
+        (
+            t!(
+                "run_records.passed_with_skipped",
+                passed = record.passed,
+                total = record.total,
+                skipped = record.skipped
+            )
+            .to_string(),
+            success,
+        )
     } else {
         (format!("{}/{}", record.passed, record.total), success)
     };
@@ -207,6 +218,7 @@ fn render_summary_row(
         )
         .child(
             h_flex()
+                .gap_2()
                 .text_xs()
                 .text_color(muted)
                 .font_features(design::tabular_nums())
@@ -382,6 +394,34 @@ fn render_step_row(
         .into_any_element()
 }
 
+fn detail_title_text(state: &RunRecordsState, today: jiff::civil::Date) -> String {
+    let Some(summary) = state.selected_summary() else {
+        return String::new();
+    };
+    let target = if summary.target_name.is_empty() {
+        t!("run_records.untitled").to_string()
+    } else {
+        summary.target_name.clone()
+    };
+    if summary.skipped > 0 {
+        return t!(
+            "run_records.detail_with_skipped",
+            target = target,
+            passed = summary.passed,
+            total = summary.total,
+            skipped = summary.skipped,
+            when = format_when(summary.started_at, today)
+        )
+        .to_string();
+    }
+    format!(
+        "{target} · {}/{} · {}",
+        summary.passed,
+        summary.total,
+        format_when(summary.started_at, today)
+    )
+}
+
 impl RunRecordsView {
     fn render_detail(&self, today: jiff::civil::Date, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -389,23 +429,7 @@ impl RunRecordsView {
         let comparing = state.is_comparing();
         let has_prev = state.previous_candidate().is_some();
         let has_record = matches!(state.selected_record(), Some(Ok(r)) if !r.steps.is_empty());
-
-        let title_text = state
-            .selected_summary()
-            .map(|summary| {
-                let target = if summary.target_name.is_empty() {
-                    t!("run_records.untitled").to_string()
-                } else {
-                    summary.target_name.clone()
-                };
-                format!(
-                    "{target} · {}/{} · {}",
-                    summary.passed,
-                    summary.total,
-                    format_when(summary.started_at, today)
-                )
-            })
-            .unwrap_or_default();
+        let title_text = detail_title_text(state, today);
 
         let compare_btn = if comparing {
             Button::new("run-records-back")
@@ -575,16 +599,21 @@ impl Render for RunRecordsView {
                     .min_h_0()
                     .child(
                         div()
-                            .id("run-records-list")
-                            .w(rems(17.85))
+                            .w(rems(18.5))
+                            .min_w(rems(14.5))
                             .max_w(relative(0.38))
                             .flex_none()
                             .h_full()
-                            .overflow_y_scrollbar()
-                            .pr_2()
                             .border_r_1()
                             .border_color(design::subtle_hairline(cx))
-                            .child(v_flex().gap_1p5().children(rows)),
+                            .child(
+                                div()
+                                    .id("run-records-list")
+                                    .size_full()
+                                    .overflow_y_scrollbar()
+                                    .pr_2()
+                                    .child(v_flex().gap_1p5().children(rows)),
+                            ),
                     )
                     .child(self.render_detail(today, cx)),
             )

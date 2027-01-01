@@ -42,6 +42,8 @@ mod request_editor;
 mod request_settings;
 mod response_panel;
 mod run_dialog;
+mod run_dialog_parts;
+mod run_plan_editor;
 mod run_records_compare;
 mod run_records_dialog;
 mod schema_browser;

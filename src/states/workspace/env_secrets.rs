@@ -262,9 +262,86 @@ impl WorkspaceState {
         self.data.folders.iter().find(|folder| &folder.id == id)
     }
 
+    /// Folders in depth-first tree order as `(id, "parent / child")` for target pickers.
+    pub fn folder_paths(&self) -> Vec<(ItemId, String)> {
+        fn visit(tree: &cyberapi_core::tree::Tree, id: &ItemId, prefix: &str, out: &mut Vec<(ItemId, String)>) {
+            let Some(node) = tree.get(id) else {
+                return;
+            };
+            if node.kind() != cyberapi_core::tree::ItemKind::Folder {
+                return;
+            }
+            let label = if prefix.is_empty() {
+                node.name().to_string()
+            } else {
+                format!("{prefix} / {}", node.name())
+            };
+            out.push((id.clone(), label.clone()));
+            for child in node.children() {
+                visit(tree, child, &label, out);
+            }
+        }
+        let mut out = Vec::new();
+        for id in self.tree.top_level_ids() {
+            visit(&self.tree, &id, "", &mut out);
+        }
+        out
+    }
+
     /// #66: what the project sets for its APIs.
     pub fn project_settings(&self) -> &ProjectSettings {
         &self.data.settings
+    }
+
+    /// Step 4: saved run plans declared on this project.
+    pub fn run_plans(&self) -> &[cyberapi_core::run_plan::RunPlan] {
+        &self.data.settings.run_plans
+    }
+
+    /// Step 4: looks up a saved run plan by ULID ID.
+    pub fn run_plan(&self, id: &str) -> Option<&cyberapi_core::run_plan::RunPlan> {
+        self.data.settings.run_plans.iter().find(|plan| plan.id == id)
+    }
+
+    /// Step 4: creates or updates a saved [`RunPlan`] in `ProjectSettings`,
+    /// preserving every other project settings field. Editors only.
+    pub fn save_run_plan(
+        &mut self,
+        mut plan: cyberapi_core::run_plan::RunPlan,
+        cx: &mut Context<Self>,
+    ) -> Option<cyberapi_core::run_plan::RunPlan> {
+        if !self.editable() {
+            return None;
+        }
+        if plan.id.trim().is_empty() {
+            plan.id = cyberapi_store::new_ulid();
+        }
+        for step in &mut plan.steps {
+            if step.id.trim().is_empty() {
+                step.id = cyberapi_store::new_ulid();
+            }
+        }
+        let mut settings = self.data.settings.clone();
+        if let Some(existing) = settings.run_plans.iter_mut().find(|kept| kept.id == plan.id) {
+            *existing = plan.clone();
+        } else {
+            settings.run_plans.push(plan.clone());
+        }
+        self.set_project_settings(settings, cx);
+        Some(plan)
+    }
+
+    /// Step 4: deletes a saved [`RunPlan`] from `ProjectSettings`. Editors only.
+    pub fn delete_run_plan(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
+        let mut settings = self.data.settings.clone();
+        let before = settings.run_plans.len();
+        settings.run_plans.retain(|plan| plan.id != id);
+        if settings.run_plans.len() != before {
+            self.set_project_settings(settings, cx);
+        }
     }
 
     /// A3: what a run sends with: the stores and engine of this project,

@@ -138,6 +138,8 @@ pub struct Monitor {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<ItemId>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentId>,
     pub cron: String,
     pub delay_ms: u32,
@@ -164,6 +166,8 @@ pub struct MonitorInput {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<ItemId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentId>,
     pub cron: String,
@@ -426,14 +430,26 @@ pub fn secret_variables_used(
     folder: Option<&ItemId>,
     environment: Option<&EnvironmentId>,
 ) -> Vec<Variable> {
+    let planned = run::plan(tree_data, folder);
+    secret_variables_used_for_apis(tree_data, variables, secret_ids, &planned, environment)
+}
+
+/// Discovers every enabled secret variable referenced by an explicit list of API
+/// IDs (such as a saved [`crate::run_plan::RunPlan`]) under `environment`.
+pub fn secret_variables_used_for_apis(
+    tree_data: &TreeData,
+    variables: &[Variable],
+    secret_ids: &[VariableId],
+    api_ids: &[ItemId],
+    environment: Option<&EnvironmentId>,
+) -> Vec<Variable> {
     if secret_ids.is_empty() {
         return Vec::new();
     }
     let effective = environments::effective(variables, environment);
-    let planned = run::plan(tree_data, folder);
     let mut refs: Vec<(String, bool)> = Vec::new();
-    for api_id in planned {
-        let Some(api) = tree_data.apis.iter().find(|api| api.id == api_id) else {
+    for api_id in api_ids {
+        let Some(api) = tree_data.apis.iter().find(|api| api.id == *api_id) else {
             continue;
         };
         let inherited = inherit::inherited(tree_data, &api.id);
@@ -898,5 +914,76 @@ mod tests {
             assert!(text.contains("Orders Check"));
             assert!(text.contains("https://api.example.com/#project=c1&monitor=m1&run=r1"));
         }
+    }
+
+    #[test]
+    fn monitor_plan_id_serde_and_secret_discovery_work() {
+        let input = MonitorInput {
+            name: "Checkout Plan".into(),
+            plan_id: Some("01JPLAN0000000000000000001".into()),
+            cron: "*/5 * * * *".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&input).expect("serialize");
+        assert!(encoded.contains("\"planId\":\"01JPLAN0000000000000000001\""));
+        let decoded: MonitorInput = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, input);
+
+        let api1 = ApiSetting {
+            id: ItemId::new("a1"),
+            name: "Auth".into(),
+            request: HttpRequest {
+                uri: "https://example.com?token={{secret_a}}".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let api2 = ApiSetting {
+            id: ItemId::new("a2"),
+            name: "Billing".into(),
+            request: HttpRequest {
+                uri: "https://example.com?key={{secret_b}}".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let tree = TreeData {
+            apis: vec![api1, api2],
+            ..Default::default()
+        };
+        let vars = vec![
+            Variable {
+                id: VariableId::new("va"),
+                collection: CollectionId::default(),
+                category: VariableCategory::Custom,
+                name: "secret_a".into(),
+                value: String::new(),
+                enabled: true,
+                environment: None,
+                created_at: Timestamp::default(),
+                updated_at: Timestamp::default(),
+            },
+            Variable {
+                id: VariableId::new("vb"),
+                collection: CollectionId::default(),
+                category: VariableCategory::Custom,
+                name: "secret_b".into(),
+                value: String::new(),
+                enabled: true,
+                environment: None,
+                created_at: Timestamp::default(),
+                updated_at: Timestamp::default(),
+            },
+        ];
+        let used = secret_variables_used_for_apis(
+            &tree,
+            &vars,
+            &[VariableId::new("va"), VariableId::new("vb")],
+            &[ItemId::new("a2")],
+            None,
+        );
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].id, VariableId::new("vb"));
     }
 }

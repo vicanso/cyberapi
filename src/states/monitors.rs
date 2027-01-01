@@ -114,10 +114,19 @@ impl MonitorsState {
             .unwrap_or_default()
     }
 
-    /// Discovers enabled secret variables referenced under `(folder, environment)`.
+    /// Saved [`cyberapi_core::run_plan::RunPlan`]s configured on the project.
+    pub fn run_plans(&self, cx: &App) -> Vec<cyberapi_core::run_plan::RunPlan> {
+        self.workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).run_plans().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Discovers enabled secret variables referenced under `(folder, plan_id, environment)`.
     pub fn secret_variables_for(
         &self,
         folder: Option<&ItemId>,
+        plan_id: Option<&str>,
         environment: Option<&EnvironmentId>,
         cx: &App,
     ) -> Vec<Variable> {
@@ -125,8 +134,28 @@ impl MonitorsState {
             return Vec::new();
         };
         let workspace = workspace.read(cx);
+        let tree_data = workspace.tree_data_with_open(cx);
+        if let Some(pid) = plan_id {
+            let api_ids: Vec<ItemId> = workspace
+                .run_plan(pid)
+                .map(|plan| {
+                    plan.steps
+                        .iter()
+                        .filter(|step| step.enabled)
+                        .map(|step| step.api.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            return cyberapi_core::monitor::secret_variables_used_for_apis(
+                &tree_data,
+                &workspace.all_variables(),
+                workspace.secret_variables(),
+                &api_ids,
+                environment,
+            );
+        }
         secret_variables_used(
-            &workspace.tree_data_with_open(cx),
+            &tree_data,
             &workspace.all_variables(),
             workspace.secret_variables(),
             folder,
@@ -183,6 +212,7 @@ impl MonitorsState {
         let input = MonitorInput {
             name: monitor.name.clone(),
             folder: monitor.folder.clone(),
+            plan_id: monitor.plan_id.clone(),
             environment: monitor.environment.clone(),
             cron: monitor.cron.clone(),
             delay_ms: monitor.delay_ms,
@@ -363,11 +393,13 @@ mod tests {
         }
 
         fn create(&self, collection: CollectionId, input: MonitorInput) -> StoreFuture<Monitor> {
+            let mut list = self.monitors.lock().expect("monitors");
             let mon = Monitor {
-                id: "m1".into(),
+                id: format!("m{}", list.len() + 1),
                 collection,
                 name: input.name,
                 folder: input.folder,
+                plan_id: input.plan_id,
                 environment: input.environment,
                 cron: input.cron,
                 channel_ids: input.channel_ids,
@@ -375,7 +407,7 @@ mod tests {
                 enabled: input.enabled,
                 ..Default::default()
             };
-            self.monitors.lock().expect("monitors").push(mon.clone());
+            list.push(mon.clone());
             Box::pin(async move { Ok(mon) })
         }
 
@@ -383,6 +415,8 @@ mod tests {
             let mut list = self.monitors.lock().expect("monitors");
             let mon = list.iter_mut().find(|m| m.id == id).expect("exists");
             mon.name = input.name;
+            mon.folder = input.folder;
+            mon.plan_id = input.plan_id;
             mon.enabled = input.enabled;
             for k in input.clear_credentials {
                 mon.configured_secrets.retain(|id| id != &k);
@@ -525,7 +559,7 @@ mod tests {
         cx.run_until_parked();
 
         // Secret discovery locates secret variable referenced by project.
-        let discovered = state.read_with(cx, |s, cx| s.secret_variables_for(None, None, cx));
+        let discovered = state.read_with(cx, |s, cx| s.secret_variables_for(None, None, None, cx));
         assert_eq!(discovered.len(), 1);
         assert_eq!(discovered[0].id, sec_id);
 
@@ -586,5 +620,68 @@ mod tests {
         state.update(cx, |s, cx| s.trigger_monitor("m1".into(), cx));
         cx.run_until_parked();
         assert_eq!(*triggered_events.lock().expect("sink"), vec!["run-1".to_string()]);
+
+        // Secret discovery & toggle_monitor_enabled preserve plan_id.
+        let plan_id = "01MONPLANSTATE000000000001".to_string();
+        workspace.update(cx, |w, cx| {
+            let mut settings = w.project_settings().clone();
+            settings.run_plans.push(cyberapi_core::run_plan::RunPlan {
+                id: plan_id.clone(),
+                name: "Smoke".into(),
+                steps: vec![cyberapi_core::run_plan::RunPlanStep {
+                    id: "st1".into(),
+                    api: ItemId::new("a1"),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            w.set_project_settings(settings, cx);
+        });
+        cx.run_until_parked();
+        let plan_secrets = state.read_with(cx, |s, cx| s.secret_variables_for(None, Some(&plan_id), None, cx));
+        assert_eq!(plan_secrets.len(), 1);
+        assert_eq!(plan_secrets[0].id, sec_id);
+
+        state.update(cx, |s, cx| {
+            s.save_monitor(
+                None,
+                MonitorInput {
+                    name: "Plan Check".into(),
+                    plan_id: Some(plan_id.clone()),
+                    cron: "*/5 * * * *".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let plan_mon = state.read_with(cx, |s, _| {
+            s.snapshot()
+                .expect("snap")
+                .as_ref()
+                .expect("ok")
+                .monitors
+                .iter()
+                .find(|m| m.plan_id.as_deref() == Some(plan_id.as_str()))
+                .cloned()
+                .expect("plan monitor")
+        });
+        state.update(cx, |s, cx| s.toggle_monitor_enabled(&plan_mon, cx));
+        cx.run_until_parked();
+        let toggled_plan_mon = state.read_with(cx, |s, _| {
+            s.snapshot()
+                .expect("snap")
+                .as_ref()
+                .expect("ok")
+                .monitors
+                .iter()
+                .find(|m| m.id == plan_mon.id)
+                .cloned()
+                .expect("reloaded plan monitor")
+        });
+        assert!(!toggled_plan_mon.enabled);
+        assert_eq!(toggled_plan_mon.plan_id.as_deref(), Some(plan_id.as_str()));
     }
 }

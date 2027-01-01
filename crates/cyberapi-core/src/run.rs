@@ -262,9 +262,29 @@ pub fn case_of_with_scripts(
                 false => lines.join("\n"),
             }
         }),
+        skipped: None,
         method,
         path,
         status,
+    }
+}
+
+/// A skipped send as JUnit and HTML reports show it.
+pub fn case_of_skipped(pass: usize, place: &Place, numbered: bool, reason: &str) -> Case {
+    let name = if numbered {
+        format!("{} [{}]", place.name, pass + 1)
+    } else {
+        place.name.clone()
+    };
+    Case {
+        name,
+        group: place.folders.clone(),
+        seconds: 0.0,
+        failure: None,
+        skipped: Some(reason.to_string()),
+        method: None,
+        path: String::new(),
+        status: "skipped".into(),
     }
 }
 
@@ -372,6 +392,7 @@ pub fn project(text: &str) -> Result<ProjectConfig, ImportError> {
     config.settings.pre_request_script = bundle.pre_request_script;
     config.settings.post_response_script = bundle.post_response_script;
     config.settings.shared_script = bundle.shared_script;
+    config.settings.run_plans = bundle.run_plans;
     add_environments(&mut config, &bundle.environment, &bundle.environments);
     Ok(config)
 }
@@ -432,8 +453,10 @@ pub struct Case {
     /// Where it is: its folders, `/` between.
     pub group: String,
     pub seconds: f64,
-    /// Why it did not hold; `None` when it did.
+    /// Why it did not hold; `None` when it did (or was skipped).
     pub failure: Option<String>,
+    /// Why it was skipped; `None` when it ran.
+    pub skipped: Option<String>,
     /// The request method, when sent.
     pub method: Option<HttpMethod>,
     /// The request path, when sent.
@@ -455,20 +478,16 @@ fn html_escape(text: &str) -> String {
         .collect()
 }
 
-/// A9: a run as a self-contained HTML report.
-pub fn html_report(suite: &str, cases: &[Case]) -> String {
-    let total_cases = cases.len();
-    let failed_cases = cases.iter().filter(|case| case.failure.is_some()).count();
-    let passed_cases = total_cases.saturating_sub(failed_cases);
-    let total_seconds: f64 = cases.iter().map(|case| case.seconds).sum();
-    let total_time = format_duration(Duration::from_secs_f64(total_seconds));
-    let title = html_escape(suite);
-
+fn render_html_rows(cases: &[Case]) -> String {
     let mut rows = String::new();
     for case in cases {
-        let passed = case.failure.is_none();
-        let badge_class = if passed { "pass" } else { "fail" };
-        let mark = if passed { "PASS" } else { "FAIL" };
+        let (badge_class, mark) = if case.skipped.is_some() {
+            ("skip", "SKIP")
+        } else if case.failure.is_some() {
+            ("fail", "FAIL")
+        } else {
+            ("pass", "PASS")
+        };
         let full_name = if case.group.is_empty() {
             case.name.clone()
         } else {
@@ -491,7 +510,13 @@ pub fn html_report(suite: &str, cases: &[Case]) -> String {
             html_escape(&case.status),
             html_escape(&duration),
         );
-        if let Some(why) = &case.failure {
+        if let Some(why) = &case.skipped {
+            let _ = writeln!(
+                rows,
+                "<tr class=\"skipped-row\"><td colspan=\"5\"><pre>{}</pre></td></tr>",
+                html_escape(why)
+            );
+        } else if let Some(why) = &case.failure {
             let _ = writeln!(
                 rows,
                 "<tr class=\"failure-row\"><td colspan=\"5\"><pre>{}</pre></td></tr>",
@@ -499,6 +524,50 @@ pub fn html_report(suite: &str, cases: &[Case]) -> String {
             );
         }
     }
+    rows
+}
+
+const HTML_REPORT_STYLE: &str = r#":root {
+  --bg: #f8fafc; --panel: #ffffff; --fg: #0f172a; --muted: #64748b; --border: #e2e8f0;
+  --pass-bg: #dcfce7; --pass-fg: #15803d; --fail-bg: #fee2e2; --fail-fg: #b91c1c;
+  --skip-bg: #f1f5f9; --skip-fg: #475569;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f19; --panel: #111827; --fg: #f1f5f9; --muted: #94a3b8; --border: #1e293b;
+    --pass-bg: #064e3b; --pass-fg: #6ee7b7; --fail-bg: #7f1d1d; --fail-fg: #fca5a5;
+    --skip-bg: #1e293b; --skip-fg: #94a3b8;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 24px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+.container { max-width: 960px; margin: 0 auto; }
+h1 { margin: 0 0 8px; font-size: 22px; }
+.summary { display: flex; gap: 16px; margin-bottom: 20px; font-size: 14px; color: var(--muted); }
+.summary strong { color: var(--fg); }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 13px; }
+th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+th { font-weight: 600; color: var(--muted); background: var(--bg); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.right { text-align: right; }
+.badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+.badge.pass { background: var(--pass-bg); color: var(--pass-fg); }
+.badge.fail { background: var(--fail-bg); color: var(--fail-fg); }
+.badge.skip { background: var(--skip-bg); color: var(--skip-fg); }
+.failure-row td { background: var(--fail-bg); color: var(--fail-fg); padding: 8px 12px; }
+.skipped-row td { background: var(--skip-bg); color: var(--skip-fg); padding: 8px 12px; }
+.failure-row pre, .skipped-row pre { margin: 0; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }"#;
+
+/// A9: a run as a self-contained HTML report.
+pub fn html_report(suite: &str, cases: &[Case]) -> String {
+    let total_cases = cases.len();
+    let failed_cases = cases.iter().filter(|case| case.failure.is_some()).count();
+    let skipped_cases = cases.iter().filter(|case| case.skipped.is_some()).count();
+    let passed_cases = total_cases.saturating_sub(failed_cases + skipped_cases);
+    let total_seconds: f64 = cases.iter().map(|case| case.seconds).sum();
+    let total_time = format_duration(Duration::from_secs_f64(total_seconds));
+    let title = html_escape(suite);
+    let rows = render_html_rows(cases);
 
     format!(
         r#"<!DOCTYPE html>
@@ -508,81 +577,7 @@ pub fn html_report(suite: &str, cases: &[Case]) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} — CyberAPI Run Report</title>
 <style>
-:root {{
-  --bg: #f8fafc;
-  --panel: #ffffff;
-  --fg: #0f172a;
-  --muted: #64748b;
-  --border: #e2e8f0;
-  --pass-bg: #dcfce7;
-  --pass-fg: #15803d;
-  --fail-bg: #fee2e2;
-  --fail-fg: #b91c1c;
-}}
-@media (prefers-color-scheme: dark) {{
-  :root {{
-    --bg: #0b0f19;
-    --panel: #111827;
-    --fg: #f1f5f9;
-    --muted: #94a3b8;
-    --border: #1e293b;
-    --pass-bg: #064e3b;
-    --pass-fg: #6ee7b7;
-    --fail-bg: #7f1d1d;
-    --fail-fg: #fca5a5;
-  }}
-}}
-* {{ box-sizing: border-box; }}
-body {{
-  margin: 0;
-  padding: 32px 24px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background: var(--bg);
-  color: var(--fg);
-  line-height: 1.5;
-}}
-.container {{ max-width: 960px; margin: 0 auto; }}
-h1 {{ margin: 0 0 8px; font-size: 22px; }}
-.summary {{
-  display: flex;
-  gap: 16px;
-  margin-bottom: 20px;
-  font-size: 14px;
-  color: var(--muted);
-}}
-.summary strong {{ color: var(--fg); }}
-table {{
-  width: 100%;
-  border-collapse: collapse;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  font-size: 13px;
-}}
-th, td {{
-  padding: 10px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-}}
-th {{
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--bg);
-}}
-.mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
-.right {{ text-align: right; }}
-.badge {{
-  display: inline-block;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-}}
-.badge.pass {{ background: var(--pass-bg); color: var(--pass-fg); }}
-.badge.fail {{ background: var(--fail-bg); color: var(--fail-fg); }}
-.failure-row td {{ background: var(--fail-bg); color: var(--fail-fg); padding: 8px 12px; }}
-.failure-row pre {{ margin: 0; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }}
+{HTML_REPORT_STYLE}
 </style>
 </head>
 <body>
@@ -592,6 +587,7 @@ th {{
     <span>Total: <strong>{total_cases}</strong></span>
     <span>Passed: <strong>{passed_cases}</strong></span>
     <span>Failed: <strong>{failed_cases}</strong></span>
+    <span>Skipped: <strong>{skipped_cases}</strong></span>
     <span>Duration: <strong>{total_time}</strong></span>
   </div>
   <table>
@@ -630,14 +626,20 @@ pub fn junit(suite: &str, cases: &[Case]) -> String {
             .collect()
     }
     let failures = cases.iter().filter(|case| case.failure.is_some()).count();
+    let skipped = cases.iter().filter(|case| case.skipped.is_some()).count();
+    let skipped_attr = if skipped > 0 {
+        format!(" skipped=\"{skipped}\"")
+    } else {
+        String::new()
+    };
     let total: f64 = cases.iter().map(|case| case.seconds).sum();
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str(&format!(
-        "<testsuites tests=\"{}\" failures=\"{failures}\" time=\"{total:.3}\">\n",
+        "<testsuites tests=\"{}\" failures=\"{failures}\"{skipped_attr} time=\"{total:.3}\">\n",
         cases.len()
     ));
     out.push_str(&format!(
-        "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failures}\" time=\"{total:.3}\">\n",
+        "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failures}\"{skipped_attr} time=\"{total:.3}\">\n",
         escaped(suite),
         cases.len()
     ));
@@ -648,16 +650,21 @@ pub fn junit(suite: &str, cases: &[Case]) -> String {
             escaped(&case.name),
             case.seconds
         );
-        match &case.failure {
-            None => out.push_str(&format!("{opening}/>\n")),
-            Some(why) => {
-                let first = why.lines().next().unwrap_or_default();
-                out.push_str(&format!(
-                    "{opening}>\n      <failure message=\"{}\">{}</failure>\n    </testcase>\n",
-                    escaped(first),
-                    escaped(why)
-                ));
-            }
+        if let Some(why) = &case.skipped {
+            let first = why.lines().next().unwrap_or("skipped");
+            out.push_str(&format!(
+                "{opening}>\n      <skipped message=\"{}\"/>\n    </testcase>\n",
+                escaped(first),
+            ));
+        } else if let Some(why) = &case.failure {
+            let first = why.lines().next().unwrap_or_default();
+            out.push_str(&format!(
+                "{opening}>\n      <failure message=\"{}\">{}</failure>\n    </testcase>\n",
+                escaped(first),
+                escaped(why)
+            ));
+        } else {
+            out.push_str(&format!("{opening}/>\n"));
         }
     }
     out.push_str("  </testsuite>\n</testsuites>\n");
@@ -976,6 +983,7 @@ mod tests {
                     group: "users".into(),
                     seconds: 0.012,
                     failure: None,
+                    skipped: None,
                     method: Some(HttpMethod::Post),
                     path: "/login".into(),
                     status: "200".into(),
@@ -985,6 +993,7 @@ mod tests {
                     group: String::new(),
                     seconds: 0.5,
                     failure: Some("status equals 200: was 401\nsecond line".into()),
+                    skipped: None,
                     method: Some(HttpMethod::Get),
                     path: "/me".into(),
                     status: "401".into(),
@@ -1056,6 +1065,7 @@ mod tests {
                     group: "users".into(),
                     seconds: 0.012,
                     failure: None,
+                    skipped: None,
                     method: Some(HttpMethod::Post),
                     path: "/login".into(),
                     status: "200".into(),
@@ -1065,18 +1075,55 @@ mod tests {
                     group: String::new(),
                     seconds: 0.5,
                     failure: Some("status equals 200: was 401".into()),
+                    skipped: None,
                     method: Some(HttpMethod::Get),
                     path: "/me".into(),
                     status: "401".into(),
                 },
+                Case {
+                    name: "skip".into(),
+                    group: "users".into(),
+                    seconds: 0.0,
+                    failure: None,
+                    skipped: Some("token already exists".into()),
+                    method: None,
+                    path: String::new(),
+                    status: "skipped".into(),
+                },
             ],
         );
         assert!(html.contains("Shop &lt;CI&gt; — CyberAPI Run Report"));
-        assert!(html.contains("Total: <strong>2</strong>"));
+        assert!(html.contains("Total: <strong>3</strong>"));
         assert!(html.contains("Passed: <strong>1</strong>"));
         assert!(html.contains("Failed: <strong>1</strong>"));
+        assert!(html.contains("Skipped: <strong>1</strong>"));
         assert!(html.contains("users/login"));
         assert!(html.contains("POST /login"));
         assert!(html.contains("status equals 200: was 401"));
+        assert!(html.contains("token already exists"));
+        assert!(html.contains("badge skip"));
+
+        let xml_with_skip = junit(
+            "Plan",
+            &[
+                Case {
+                    name: "login".into(),
+                    group: "users".into(),
+                    seconds: 0.0,
+                    failure: None,
+                    skipped: Some("variable TOKEN already exists".into()),
+                    ..Default::default()
+                },
+                Case {
+                    name: "me".into(),
+                    group: "users".into(),
+                    seconds: 0.01,
+                    ..Default::default()
+                },
+            ],
+        );
+        assert!(xml_with_skip.contains("tests=\"2\" failures=\"0\" skipped=\"1\""));
+        assert!(xml_with_skip.contains("<skipped message=\"variable TOKEN already exists\"/>"));
+        assert!(!xml_with_skip.contains("<failure"));
     }
 }

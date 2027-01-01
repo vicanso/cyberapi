@@ -6,6 +6,7 @@ use crate::states::MonitorsState;
 use crate::views::pick::pick;
 use cyberapi_core::model::{Environment, Variable};
 use cyberapi_core::monitor::{CronSchedule, Monitor, MonitorInput, NotificationChannel};
+use cyberapi_core::run_plan::RunPlan;
 use cyberapi_core::{EnvironmentId, ItemId, Timestamp, VariableId};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -27,6 +28,13 @@ const CRON_PRESETS: [(&str, &str); 4] = [
     ("1d", "0 0 * * *"),
 ];
 
+#[derive(Clone, PartialEq, Eq)]
+enum MonitorTarget {
+    EntireProject,
+    Folder(ItemId),
+    Plan(String),
+}
+
 pub(super) struct MonitorForm {
     editing_id: Option<String>,
     name: Entity<InputState>,
@@ -34,6 +42,7 @@ pub(super) struct MonitorForm {
     delay_ms: Entity<InputState>,
     retries: Entity<InputState>,
     folder: Option<ItemId>,
+    plan_id: Option<String>,
     environment: Option<EnvironmentId>,
     bail: bool,
     enabled: bool,
@@ -72,7 +81,12 @@ impl MonitorForm {
                 .placeholder("0")
                 .default_value(existing.map(|m| m.retries.to_string()).unwrap_or_else(|| "0".into()))
         });
-        let folder = existing.and_then(|m| m.folder.clone());
+        let plan_id = existing.and_then(|m| m.plan_id.clone());
+        let folder = if plan_id.is_some() {
+            None
+        } else {
+            existing.and_then(|m| m.folder.clone())
+        };
         let environment = existing.and_then(|m| m.environment.clone());
         let configured_secrets: BTreeSet<VariableId> = existing
             .map(|m| m.configured_secrets.iter().cloned().collect())
@@ -83,9 +97,10 @@ impl MonitorForm {
                 cx.notify();
             }
         });
-        let vars = monitors
-            .read(cx)
-            .secret_variables_for(folder.as_ref(), environment.as_ref(), cx);
+        let vars =
+            monitors
+                .read(cx)
+                .secret_variables_for(folder.as_ref(), plan_id.as_deref(), environment.as_ref(), cx);
         let mut form = Self {
             editing_id: existing.map(|m| m.id.clone()),
             name,
@@ -93,6 +108,7 @@ impl MonitorForm {
             delay_ms,
             retries,
             folder,
+            plan_id,
             environment,
             bail: existing.is_some_and(|m| m.bail),
             enabled: existing.is_none_or(|m| m.enabled),
@@ -146,7 +162,12 @@ impl MonitorForm {
         }
         Ok(MonitorInput {
             name,
-            folder: self.folder.clone(),
+            folder: if self.plan_id.is_some() {
+                None
+            } else {
+                self.folder.clone()
+            },
+            plan_id: self.plan_id.clone(),
             environment: self.environment.clone(),
             cron,
             delay_ms,
@@ -179,12 +200,18 @@ pub(super) fn render_monitor_form(
     channels: &[NotificationChannel],
     cx: &mut Context<super::MonitorsView>,
 ) -> AnyElement {
-    let (folders, envs, used_secrets, busy) = {
+    let (folders, plans, envs, used_secrets, busy) = {
         let state = monitors.read(cx);
         (
             state.folders(cx),
+            state.run_plans(cx),
             state.named_environments(cx),
-            state.secret_variables_for(form.folder.as_ref(), form.environment.as_ref(), cx),
+            state.secret_variables_for(
+                form.folder.as_ref(),
+                form.plan_id.as_deref(),
+                form.environment.as_ref(),
+                cx,
+            ),
             state.busy(),
         )
     };
@@ -194,7 +221,7 @@ pub(super) fn render_monitor_form(
     v_flex()
         .gap_3()
         .child(render_form_header(form.editing_id.is_some(), cx))
-        .child(render_target_fields(form, &folders, &envs, cx))
+        .child(render_target_fields(form, &folders, &plans, &envs, cx))
         .child(render_cron_section(form, min_interval_secs, muted, danger, cx))
         .child(render_run_options(form, muted, cx))
         .child(render_credentials_section(
@@ -237,21 +264,107 @@ fn render_form_header(editing: bool, cx: &mut Context<super::MonitorsView>) -> A
         .into_any_element()
 }
 
+fn target_picker_state(
+    form: &MonitorForm,
+    folders: &[(ItemId, String)],
+    plans: &[RunPlan],
+) -> (MonitorTarget, String, Vec<(MonitorTarget, String)>) {
+    let selected = if let Some(pid) = &form.plan_id {
+        MonitorTarget::Plan(pid.clone())
+    } else if let Some(fid) = &form.folder {
+        MonitorTarget::Folder(fid.clone())
+    } else {
+        MonitorTarget::EntireProject
+    };
+    let label = if let Some(pid) = &form.plan_id {
+        plans
+            .iter()
+            .find(|p| &p.id == pid)
+            .map(|p| t!("monitors.plan_target", name = p.name).to_string())
+            .unwrap_or_else(|| t!("monitors.missing_plan").to_string())
+    } else if let Some(fid) = &form.folder {
+        folders
+            .iter()
+            .find(|(id, _)| id == fid)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| t!("monitors.entire_project").to_string())
+    } else {
+        t!("monitors.entire_project").to_string()
+    };
+    let mut opts = vec![(MonitorTarget::EntireProject, t!("monitors.entire_project").to_string())];
+    opts.extend(plans.iter().map(|p| {
+        (
+            MonitorTarget::Plan(p.id.clone()),
+            t!("monitors.plan_target", name = p.name).to_string(),
+        )
+    }));
+    opts.extend(
+        folders
+            .iter()
+            .map(|(id, n)| (MonitorTarget::Folder(id.clone()), n.clone())),
+    );
+    (selected, label, opts)
+}
+
+fn update_form_target(
+    this: &mut super::MonitorsView,
+    chosen: MonitorTarget,
+    window: &mut Window,
+    cx: &mut Context<super::MonitorsView>,
+) {
+    let monitors = this.monitors.clone();
+    let Some(form) = &mut this.monitor_form else {
+        return;
+    };
+    match chosen {
+        MonitorTarget::EntireProject => {
+            form.folder = None;
+            form.plan_id = None;
+        }
+        MonitorTarget::Folder(fid) => {
+            form.folder = Some(fid);
+            form.plan_id = None;
+        }
+        MonitorTarget::Plan(pid) => {
+            form.folder = None;
+            form.plan_id = Some(pid);
+        }
+    }
+    let (folder, plan_id, env) = (form.folder.clone(), form.plan_id.clone(), form.environment.clone());
+    let vars = monitors
+        .read(cx)
+        .secret_variables_for(folder.as_ref(), plan_id.as_deref(), env.as_ref(), cx);
+    form.sync_secret_inputs(vars, window, cx);
+    cx.notify();
+}
+
+fn update_form_environment(
+    this: &mut super::MonitorsView,
+    chosen: Option<EnvironmentId>,
+    window: &mut Window,
+    cx: &mut Context<super::MonitorsView>,
+) {
+    let monitors = this.monitors.clone();
+    let Some(form) = &mut this.monitor_form else {
+        return;
+    };
+    form.environment = chosen;
+    let (folder, plan_id, env) = (form.folder.clone(), form.plan_id.clone(), form.environment.clone());
+    let vars = monitors
+        .read(cx)
+        .secret_variables_for(folder.as_ref(), plan_id.as_deref(), env.as_ref(), cx);
+    form.sync_secret_inputs(vars, window, cx);
+    cx.notify();
+}
+
 fn render_target_fields(
     form: &MonitorForm,
     folders: &[(ItemId, String)],
+    plans: &[RunPlan],
     envs: &[Environment],
     cx: &mut Context<super::MonitorsView>,
 ) -> AnyElement {
-    let view = cx.entity();
-    let folder_label = form
-        .folder
-        .as_ref()
-        .and_then(|id| folders.iter().find(|(fid, _)| fid == id).map(|(_, name)| name.clone()))
-        .unwrap_or_else(|| t!("monitors.entire_project").to_string());
-    let mut folder_opts = vec![(None, t!("monitors.entire_project").to_string())];
-    folder_opts.extend(folders.iter().map(|(id, name)| (Some(id.clone()), name.clone())));
-
+    let (selected_target, target_label, target_opts) = target_picker_state(form, folders, plans);
     let env_label = form
         .environment
         .as_ref()
@@ -260,8 +373,8 @@ fn render_target_fields(
     let mut env_opts = vec![(None, t!("environments.none").to_string())];
     env_opts.extend(envs.iter().map(|env| (Some(env.id.clone()), env.name.clone())));
 
-    let v_folder = view.clone();
-    let v_env = view;
+    let v_target = cx.entity();
+    let v_env = v_target.clone();
     v_flex()
         .gap_2()
         .child(
@@ -277,6 +390,7 @@ fn render_target_fields(
         )
         .child(
             h_flex()
+                .flex_wrap()
                 .gap_3()
                 .items_center()
                 .child(
@@ -286,29 +400,12 @@ fn render_target_fields(
                         .child(div().text_xs().child(t!("monitors.target_label").to_string()))
                         .child(pick(
                             "monitor-folder-pick",
-                            folder_label,
-                            folder_opts,
-                            Some(form.folder.clone()),
+                            target_label,
+                            target_opts,
+                            Some(selected_target),
                             false,
                             move |chosen, window, cx| {
-                                v_folder.update(cx, |this, cx| {
-                                    let monitors = this.monitors.clone();
-                                    let (folder, env) = match &mut this.monitor_form {
-                                        Some(form) => {
-                                            form.folder = chosen;
-                                            (form.folder.clone(), form.environment.clone())
-                                        }
-                                        None => return,
-                                    };
-                                    let vars =
-                                        monitors
-                                            .read(cx)
-                                            .secret_variables_for(folder.as_ref(), env.as_ref(), cx);
-                                    if let Some(form) = &mut this.monitor_form {
-                                        form.sync_secret_inputs(vars, window, cx);
-                                    }
-                                    cx.notify();
-                                });
+                                v_target.update(cx, |this, cx| update_form_target(this, chosen, window, cx));
                             },
                         )),
                 )
@@ -324,24 +421,7 @@ fn render_target_fields(
                             Some(form.environment.clone()),
                             false,
                             move |chosen, window, cx| {
-                                v_env.update(cx, |this, cx| {
-                                    let monitors = this.monitors.clone();
-                                    let (folder, env) = match &mut this.monitor_form {
-                                        Some(form) => {
-                                            form.environment = chosen;
-                                            (form.folder.clone(), form.environment.clone())
-                                        }
-                                        None => return,
-                                    };
-                                    let vars =
-                                        monitors
-                                            .read(cx)
-                                            .secret_variables_for(folder.as_ref(), env.as_ref(), cx);
-                                    if let Some(form) = &mut this.monitor_form {
-                                        form.sync_secret_inputs(vars, window, cx);
-                                    }
-                                    cx.notify();
-                                });
+                                v_env.update(cx, |this, cx| update_form_environment(this, chosen, window, cx));
                             },
                         )),
                 )

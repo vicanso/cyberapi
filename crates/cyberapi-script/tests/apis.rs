@@ -399,6 +399,8 @@ fn url_atob_btoa_and_sandbox_traps_parity() {
         "new XMLHttpRequest()",
         "new WebSocket('wss://evil.test')",
         "postman.setNextRequest('other')",
+        "pm.execution.setNextRequest('other')",
+        "bru.setNextRequest('other')",
     ] {
         let out = run_phase_in_process(base_input(ScriptPhase::PreRequest, expr));
         assert_eq!(
@@ -406,6 +408,10 @@ fn url_atob_btoa_and_sandbox_traps_parity() {
             Some(ScriptErrorKind::ForbiddenApi),
             "{expr}"
         );
+        if expr.contains("setNextRequest") {
+            let msg = out.error.as_ref().map(|e| e.message.as_str()).unwrap_or("");
+            assert!(msg.contains("RunPlan"), "{msg}");
+        }
     }
 }
 

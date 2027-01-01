@@ -56,10 +56,11 @@ A row can require the answer to match one example kept on the API: the status an
 
 ## Runs
 
-**Run…** on a folder or a project sends its APIs one after another, in the tree's order.
+**Run…** on a folder or a project sends its APIs one after another, in the tree's order — or run a saved **Run plan** with a custom sequence and skip conditions.
 
+- **Run plans.** Switch **Target** in the runner dialog to save reusable **Run plans** in project settings: pick any subset of APIs in custom order (including repeating an API), enable or disable steps, set per-step execution defaults (`delay`, `retries`, `bail`), and attach a declarative **Step condition** (`Always`, `Previous passed`, `Variable exists`, `Variable missing / empty`, `Variable equals`, `Variable not equals`) evaluated against pass data rows, session runtime variables, API/folder variables, and the selected named environment. For example, run `Login` only when `token` is missing so later passes reuse the extracted token. Viewers can inspect saved plans or customize steps locally for a single run without modifying project settings.
 - Set a delay between sends, how many times to retry a failure, and whether to stop at the first failure.
-- Each send shows its answer and how its assertions held. The dialog tallies what held and what failed. With no assertions, an error status is a failure.
+- Each send shows its answer and how its assertions held. Steps whose condition is not met (or whose API was removed) are marked **Skipped**: they do not send requests, wait for inter-step delays, write API history, or trigger **Stop on failure**. The dialog tallies passed, failed, and skipped steps; JUnit XML emits `<skipped message="…"/>` and HTML reports render skipped rows separately. With no assertions, an error status is a failure.
 - Export the result as JUnit XML or a self-contained HTML report. Pick a send afterwards to open that API there.
 - Give data — a CSV with a header row (a leading UTF-8 BOM is ignored), a JSON array of objects, or one JSON object — pasted, or picked on the desktop. The APIs run once for each row, and once for that one object. A column is `{{value(column)}}`.
 - Under the assertions, **Extract** (and `pm.*.set` / `bru.set*` in scripts) writes values into a per-project session runtime layer so subsequent manual sends or requests later in a run can read them as `{{value(name)}}`, `{{name}}`, or an address's `{{name}}`. Log in once (manually or in a run), then send the token.
@@ -71,7 +72,7 @@ A row can require the answer to match one example kept on the API: the status an
 
 Server projects have **Monitors…** (in the project menu and command palette on the web and in signed-in desktop builds) to run a folder or the whole project on a schedule on `cyberapi-bridge` (*0.7.1*).
 
-- **Schedule and run options.** Each monitor picks a target (a folder or the entire project), an optional named environment, a 5-field UTC cron expression (plus shortcuts such as `@hourly` / `@daily`), inter-request delay, retry count, and stop-on-failure. The shortest allowed cron gap is enforced by the server (`--monitor-min-interval`, 300 seconds / 5 minutes by default).
+- **Schedule and run options.** Each monitor picks a target (a folder, a saved **Run plan**, or the entire project), an optional named environment, a 5-field UTC cron expression (plus shortcuts such as `@hourly` / `@daily`), inter-request delay, retry count, and stop-on-failure. The shortest allowed cron gap is enforced by the server (`--monitor-min-interval`, 300 seconds / 5 minutes by default).
 - **Monitor credentials and OAuth.** Monitors never read any member's personal secret values or OAuth tokens. When the selected scope references secret variables, an editor or manager can fill in dedicated **Monitor credentials** right in the monitor form; once saved, existing values cannot be read back in clear text and are encrypted at rest on the server (`--monitor-key-file` — without it, credential inputs stay disabled, though monitors with no secrets still run). Client Credentials and Password Grant OAuth flows acquire tokens automatically using monitor credentials; APIs using browser-interactive OAuth (Authorization Code + PKCE or Implicit) are recorded as **Skipped** with the reason explained. Each scheduled run starts with an isolated session runtime variable layer for extractions and discards it when finished.
 - **Run records and state-change alerts.** Every run saves into **Run records…** (`--monitor-keep-runs`, 50 per monitor by default) without response bodies and with secrets masked. Notifications fire only when health changes (passing → failing, or failing → recovered) over configured project **Notification channels** (generic Webhook, Feishu, DingTalk, WeCom, Slack — also shared with server project sync change notifications), reporting failed APIs, failing assertions, and — when `--public-url` is configured — a deep link to that run record. Monitor sends and webhook requests follow the bridge's [where requests may go](./DEPLOY.md#where-requests-may-go) target rules and global `--max-sends` concurrency limit.
 - **Permissions and scope.** Viewers can inspect monitors and their run records; editors and managers can create, edit, enable/disable, delete, trigger manual runs, and manage notification channels. Monitors, monitor credentials, and notification channels live on the server only — they do not bump project revision and are excluded from working copies, YAML directory exports, Git mirrors, backups, and MCP.
@@ -82,11 +83,13 @@ Server projects have **Monitors…** (in the project menu and command palette on
 
 ```sh
 cyberapi-cli run project.json --env staging --data users.csv --junit results.xml
+cyberapi-cli run project.json --plan "Smoke Flow" --env staging --bail=false
 ```
 
 - The input can be CyberAPI's own JSON export, a CyberAPI YAML directory (or its `cyberapi.yaml` / `.cyberapi.zip`), or anything the app imports. When running a directory, relative `file://` paths resolve against that directory root.
-- Each send is printed as it ends. `--delay-ms`, `--retries` and `--bail` match the dialog. `--junit` writes JUnit XML. `--html` writes an HTML report. `--resolve HOST:PORT:IP` (repeatable, supporting IPv4, `[::1]` / `::1`, `*.domain`, and `*`) overrides DNS resolution directly on that run, taking precedence over the project's configured host mappings.
-- The exit code is non-zero when something did not hold.
+- `--folder` runs one folder in tree order; `--plan <NAME_OR_ID>` (mutually exclusive with `--folder`) runs a saved **Run plan** matched by ULID ID or case-insensitive name, honoring custom step order and skip conditions and falling back to the plan's `delay_ms`, `retries`, and `bail` unless overridden via `--delay-ms`, `--retries`, or `--bail=false`.
+- Each send is printed as it ends (`- … skipped: …` for skipped steps). `--delay-ms`, `--retries` and `--bail` match the dialog. `--junit` writes JUnit XML (including `<skipped/>` tags). `--html` writes an HTML report. `--resolve HOST:PORT:IP` (repeatable, supporting IPv4, `[::1]` / `::1`, `*.domain`, and `*`) overrides DNS resolution directly on that run, taking precedence over the project's configured host mappings.
+- Skipped steps do not fail the run; the exit code is non-zero when any executed step fails.
 
 ## Load test
 
