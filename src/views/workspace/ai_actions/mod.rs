@@ -17,7 +17,6 @@ use cyberapi_service::PreScriptFailure;
 use futures::StreamExt as _;
 use futures::channel::oneshot;
 use futures::future::Either;
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, TabSize};
 use gpui_kit::component::{StyledExt as _, WindowExt as _, v_flex};
 use gpui_kit::{
@@ -186,10 +185,7 @@ fn open_modal(title: String, view: Entity<AiActionDialog>, window: &mut Window, 
             .title(title.clone())
             .w(px(720.))
             .child(crate::views::dialog_body(view.clone()))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(t!("common.close").to_string()))),
-            )
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // Confirmation is action-specific inside the body; Enter does not confirm blindly.
             .on_ok(|_, _, _| false)
     });

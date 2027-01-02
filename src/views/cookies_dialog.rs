@@ -14,8 +14,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, Render, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -74,6 +74,8 @@ pub fn open_cookies_dialog(workspace: Option<Entity<WorkspaceState>>, window: &m
             .title(t!("cookies.title").to_string())
             .w(dialog_width)
             .child(crate::views::dialog_body(editor.clone()))
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
+            .on_ok(|_, _, _| false)
     });
 }
 
@@ -299,14 +301,20 @@ impl CookiesEditor {
             .into_any_element(),
         )
     }
-}
+    fn cookies_list_max_h(&self, window: &Window, cx: &App) -> Pixels {
+        let rem = cx.theme().font_size;
+        let mut reserve = px(195.) + rem * 11.5;
+        if self.workspace.is_some() {
+            reserve += px(12.) + rem * 1.6;
+        }
+        if self.confirming_clear {
+            reserve += px(24.) + rem * 6.5;
+        }
+        (window.bounds().size.height - reserve).clamp(px(72.), px(360.))
+    }
 
-impl Render for CookiesEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.state.read(cx);
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let header = h_flex()
+    fn render_header(&self, muted: Hsla) -> AnyElement {
+        h_flex()
             .gap_2()
             .text_xs()
             .text_color(muted)
@@ -315,18 +323,86 @@ impl Render for CookiesEditor {
             .child(div().w(DOMAIN_W).child(t!("cookies.domain").to_string()))
             .child(div().w(PATH_W).child(t!("cookies.path").to_string()))
             .child(div().w(EXPIRES_W).child(t!("cookies.expires").to_string()))
-            .child(actions());
-        let keyword = self.search.read(cx).value().trim().to_lowercase();
-        let shown = |cookie: &&Cookie| {
+            .child(actions())
+            .into_any_element()
+    }
+
+    fn render_cookie_row(&self, index: usize, cookie: &Cookie, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let key = cookie_key(cookie);
+        let row = self.rows.get(&key)?;
+        let never_key = key.clone();
+        Some(
+            h_flex()
+                .id(("cookie", index))
+                .gap_2()
+                .items_center()
+                .text_sm()
+                .child(
+                    div()
+                        .w(NAME_W)
+                        .overflow_hidden()
+                        .child(crate::views::ellipsis_text(cookie.name.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(design::compact_input(Input::new(&row.value))),
+                )
+                .child(
+                    div()
+                        .w(DOMAIN_W)
+                        .overflow_hidden()
+                        .text_color(muted)
+                        .child(crate::views::ellipsis_text(cookie.domain.clone())),
+                )
+                .child(
+                    div()
+                        .w(PATH_W)
+                        .overflow_hidden()
+                        .text_color(muted)
+                        .child(crate::views::ellipsis_text(cookie.path.clone())),
+                )
+                .child(
+                    div()
+                        .w(EXPIRES_W)
+                        .child(design::compact_input(Input::new(&row.expires))),
+                )
+                .child(
+                    actions()
+                        .child(never_button(("cookie-never", index)).on_click(
+                            cx.listener(move |this, _, window, cx| this.never_expires(&never_key, window, cx)),
+                        ))
+                        .child(
+                            design::compact_icon_button(Button::new(("cookie-delete", index)).ghost())
+                                .icon(IconName::Close)
+                                .tooltip(t!("common.delete").to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.state.update(cx, |state, cx| state.delete(&key, cx));
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_rows(&self, keyword: &str, cx: &mut Context<Self>) -> AnyElement {
+        let (load, cookies) = {
+            let state = self.state.read(cx);
+            (state.load().clone(), state.cookies().to_vec())
+        };
+        let muted = cx.theme().muted_foreground;
+        let matches = |cookie: &&Cookie| {
             keyword.is_empty()
                 || [&cookie.name, &cookie.domain, &cookie.value]
                     .iter()
-                    .any(|text| text.to_lowercase().contains(&keyword))
+                    .any(|text| text.to_lowercase().contains(keyword))
         };
-        let found = state.cookies().iter().filter(shown).count();
-        let body: gpui_kit::AnyElement = match state.load() {
+        let found = cookies.iter().filter(matches).count();
+        match load {
             Load::Loading => h_flex().child(Spinner::new().small()).into_any_element(),
-            _ if state.cookies().is_empty() => div()
+            _ if cookies.is_empty() => div()
                 .py_3()
                 .text_sm()
                 .text_color(muted)
@@ -341,82 +417,24 @@ impl Render for CookiesEditor {
             _ => v_flex()
                 .gap_1()
                 .children(
-                    state
-                        .cookies()
+                    cookies
                         .iter()
                         .enumerate()
-                        .filter(|(_, cookie)| shown(cookie))
-                        .filter_map(|(index, cookie)| {
-                            let key = cookie_key(cookie);
-                            let row = self.rows.get(&key)?;
-                            let never_key = key.clone();
-                            Some(
-                                h_flex()
-                                    .id(("cookie", index))
-                                    .gap_2()
-                                    .items_center()
-                                    .text_sm()
-                                    .child(
-                                        div()
-                                            .w(NAME_W)
-                                            .overflow_hidden()
-                                            .child(crate::views::ellipsis_text(cookie.name.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(design::compact_input(Input::new(&row.value))),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(DOMAIN_W)
-                                            .overflow_hidden()
-                                            .text_color(muted)
-                                            .child(crate::views::ellipsis_text(cookie.domain.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(PATH_W)
-                                            .overflow_hidden()
-                                            .text_color(muted)
-                                            .child(crate::views::ellipsis_text(cookie.path.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(EXPIRES_W)
-                                            .child(design::compact_input(Input::new(&row.expires))),
-                                    )
-                                    .child(
-                                        actions()
-                                            .child(never_button(("cookie-never", index)).on_click(cx.listener(
-                                                move |this, _, window, cx| this.never_expires(&never_key, window, cx),
-                                            )))
-                                            .child(
-                                                design::compact_icon_button(
-                                                    Button::new(("cookie-delete", index)).ghost(),
-                                                )
-                                                .icon(IconName::Close)
-                                                .tooltip(t!("common.delete").to_string())
-                                                .on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        this.state.update(cx, |state, cx| state.delete(&key, cx));
-                                                    },
-                                                )),
-                                            ),
-                                    ),
-                            )
-                        }),
+                        .filter(|(_, cookie)| matches(cookie))
+                        .filter_map(|(index, cookie)| self.render_cookie_row(index, cookie, cx)),
                 )
                 .into_any_element(),
-        };
+        }
+    }
+
+    fn render_add_form(&self, border: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let new = &self.new;
-        let add_form = h_flex()
+        h_flex()
             .gap_2()
             .items_center()
             .pt_2()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(border)
             .child(div().w(NAME_W).child(design::compact_input(Input::new(&new.name))))
             .child(
                 div()
@@ -446,7 +464,17 @@ impl Render for CookiesEditor {
                             .tooltip(t!("cookies.add").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     ),
-            );
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for CookiesEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let keyword = self.search.read(cx).value().trim().to_lowercase();
+        let body = self.render_rows(&keyword, cx);
         let isolated_bar = self.workspace.as_ref().map(|ws| {
             let isolated = ws.read(cx).isolated_cookies();
             let ws = ws.clone();
@@ -466,6 +494,7 @@ impl Render for CookiesEditor {
         } else {
             t!("cookies.hint").to_string()
         };
+        let list_max_h = self.cookies_list_max_h(window, cx);
         v_flex()
             .gap_2()
             .children(isolated_bar)
@@ -481,9 +510,9 @@ impl Render for CookiesEditor {
                             .prefix(Icon::new(IconName::Search).text_color(muted)),
                     ),
             )
-            .child(header)
-            .child(div().id("cookies").max_h(px(360.)).overflow_y_scrollbar().child(body))
-            .child(add_form)
+            .child(self.render_header(muted))
+            .child(div().id("cookies").max_h(list_max_h).overflow_y_scrollbar().child(body))
+            .child(self.render_add_form(border, cx))
             .child(
                 h_flex().justify_end().child(
                     Button::new("cookie-clear")
@@ -526,5 +555,134 @@ mod tests {
         assert!(read_expires("2030-05-06").expect("a date").is_some());
         assert!(read_expires(NEVER).expect("never").is_some());
         assert_eq!(read_expires("soon"), Err(()));
+    }
+
+    #[gpui_kit::test]
+    async fn cookies_dialog_footer_fits_at_900x600(cx: &mut gpui_kit::TestAppContext) {
+        use crate::states::WorkspaceState;
+        use cyberapi_http::{HttpEngine, PreparedRequest, SendError, SendFuture};
+        use cyberapi_store::{MemoryStore, NewCollection};
+        use gpui_kit::component::{Root, Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, size};
+        use std::sync::Arc;
+
+        struct NoEngine;
+        impl HttpEngine for NoEngine {
+            fn send(&self, _: PreparedRequest) -> SendFuture {
+                Box::pin(async {
+                    Err(SendError::Invalid {
+                        message: "unused".into(),
+                    })
+                })
+            }
+        }
+
+        struct BlankHost;
+        impl Render for BlankHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        for (dark, font_px) in [(false, 14.), (true, 18.)] {
+            let store = MemoryStore::new();
+            let storage = store.storage();
+            let collection = storage
+                .collections()
+                .create(NewCollection {
+                    name: "CookiesTest".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("create collection");
+            let cookies: Vec<Cookie> = (0..20)
+                .map(|i| Cookie {
+                    name: format!("c_{i}"),
+                    value: format!("v_{i}"),
+                    domain: "example.test".into(),
+                    path: "/".into(),
+                    ..Default::default()
+                })
+                .collect();
+            storage
+                .cookies()
+                .put(CookieScope::Shared, cookies)
+                .await
+                .expect("put cookies");
+
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                AppStore::for_test_with(storage, Arc::new(NoEngine), crate::Extras::default(), cx);
+                Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+                Theme::update(cx, |theme| {
+                    theme.font_size = px(font_px);
+                });
+            });
+            let workspace = cx.new(|cx| WorkspaceState::new(AppStore::global(cx).sender(cx), collection, cx));
+            cx.run_until_parked();
+
+            let handle: AnyWindowHandle = cx
+                .open_window(size(px(900.), px(600.)), |window, cx| {
+                    window.set_rem_size(px(font_px));
+                    Root::new(cx.new(|_| BlankHost), window, cx)
+                })
+                .into();
+            cx.update_window(handle, |_, window, cx| {
+                open_cookies_dialog(Some(workspace.clone()), window, cx);
+            })
+            .expect("open cookies dialog");
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let surface = window.find("surface");
+                let footer_close = window
+                    .within("gpui_component::dialog::footer::DialogFooter")
+                    .find("close");
+                let clear = window.find("cookie-clear");
+                let close_bounds = footer_close.bounds();
+                let clear_bounds = clear.bounds();
+                let rem = cx.theme().font_size;
+                assert!(footer_close.visible(), "dark={dark} font={font_px}");
+                assert!(clear.visible(), "dark={dark} font={font_px}");
+                assert!(close_bounds.size.width < px(160.), "got {close_bounds:?}");
+                assert_eq!(close_bounds.size.height, design::FORM_CONTROL_HEIGHT.to_pixels(rem));
+                assert!(
+                    clear_bounds.bottom() <= close_bounds.top() - px(14.),
+                    "cookie-clear clipped above footer (dark={dark} font={font_px}): clear={clear_bounds:?} close={close_bounds:?}"
+                );
+                assert!(close_bounds.bottom() <= surface.bounds().bottom());
+                assert!(close_bounds.bottom() <= px(600.));
+
+                window.click("cookie-clear", cx);
+            })
+            .expect("verify cookies dialog at 900x600");
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let surface = window.find("surface");
+                let footer_close = window
+                    .within("gpui_component::dialog::footer::DialogFooter")
+                    .find("close");
+                let ok = window.find("inline-ok");
+                let close_bounds = footer_close.bounds();
+                let ok_bounds = ok.bounds();
+                assert!(footer_close.visible(), "dark={dark} font={font_px}");
+                assert!(ok.visible(), "dark={dark} font={font_px}");
+                assert!(
+                    ok_bounds.bottom() <= close_bounds.top() - px(14.),
+                    "inline-ok clipped above footer (dark={dark} font={font_px}): ok={ok_bounds:?} close={close_bounds:?}"
+                );
+                assert!(close_bounds.bottom() <= surface.bounds().bottom());
+                assert!(close_bounds.bottom() <= px(600.));
+                window
+                    .within("gpui_component::dialog::footer::DialogFooter")
+                    .click("close", cx);
+                assert!(!window.has_active_dialog(cx));
+            })
+            .expect("verify cookies confirm + close at 900x600");
+        }
     }
 }

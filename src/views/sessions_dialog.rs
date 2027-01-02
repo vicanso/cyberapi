@@ -12,7 +12,6 @@ use cyberapi_core::directory::{SessionInfo, SessionKind, summarize_user_agent};
 use cyberapi_core::format::days_until;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -49,10 +48,7 @@ pub fn open_sessions_dialog(window: &mut Window, cx: &mut App) {
             .title(t!("sessions.title").to_string())
             .w(dialog_width)
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(t!("common.close").to_string()))),
-            )
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             .on_ok(|_, _, _| false)
     });
 }

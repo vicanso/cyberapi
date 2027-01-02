@@ -8,7 +8,6 @@ use crate::states::{AppStore, UpdatePhase};
 use crate::this_build;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, img, px,
@@ -169,10 +168,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
             .child(super::dialog_body(
                 v_flex().gap_3().child(header).child(card).child(links),
             ))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(t!("common.close").to_string()))),
-            )
+            .footer(super::design::dialog_close_footer(t!("common.close").to_string()))
             .on_ok(|_, _, _| false)
     });
 }

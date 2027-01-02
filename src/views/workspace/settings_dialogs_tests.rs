@@ -477,3 +477,53 @@ async fn project_settings_dialog_saves_host_mappings_and_preserves_other_fields(
         assert_eq!(ws.project_settings().host_mappings.len(), 1);
     });
 }
+
+#[gpui_kit::test]
+async fn settings_dialogs_footer_uses_compact_close_for_viewer_and_pair_for_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let window = open_blank_window(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.open_dialog(cx, |dialog, _, cx| {
+            crate::views::design::standard_dialog(dialog, cx)
+                .title("Viewer Settings")
+                .w(px(560.))
+                .child(div().child("Read-only"))
+                .footer(footer("viewer-save", false, |_, _, _| true))
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let footer_close = window
+            .within("gpui_component::dialog::footer::DialogFooter")
+            .find("close");
+        let rem = cx.theme().font_size;
+        assert!(footer_close.bounds().size.width < px(160.));
+        assert_eq!(
+            footer_close.bounds().size.height,
+            crate::views::design::FORM_CONTROL_HEIGHT.to_pixels(rem)
+        );
+        assert!(window.try_find("viewer-save").is_none());
+        window.close_dialog(cx);
+    })
+    .expect("viewer footer");
+
+    cx.update_window(window, |_, window, cx| {
+        window.open_dialog(cx, |dialog, _, cx| {
+            crate::views::design::standard_dialog(dialog, cx)
+                .title("Editor Settings")
+                .w(px(560.))
+                .child(div().child("Editable"))
+                .footer(footer("editor-save", true, |_, _, _| true))
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("editor-save").is_some());
+        let footer_close = window
+            .within("gpui_component::dialog::footer::DialogFooter")
+            .find("close");
+        assert!(footer_close.bounds().size.width > px(160.));
+    })
+    .expect("editor footer");
+}

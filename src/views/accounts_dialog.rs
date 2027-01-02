@@ -49,6 +49,7 @@ pub fn open_accounts_dialog(window: &mut Window, cx: &mut App) {
             .title(t!("accounts.title").to_string())
             .w(dialog_width)
             .child(crate::views::dialog_body(editor.clone()))
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // Enter is a field's own, not the dialog's to close on.
             .on_ok(|_, _, _| false)
     });
@@ -317,6 +318,7 @@ impl AccountsEditor {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .text_xs()
                     .text_color(muted)
                     .child(t!("accounts.invite_hint").to_string()),
@@ -337,7 +339,7 @@ impl AccountsEditor {
 impl Render for AccountsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let (muted, border, rem) = (theme.muted_foreground, theme.border, theme.font_size);
         let state = self.state.read(cx);
         let me = state.me().map(|me| me.account.id.clone());
         let accounts = state.accounts().to_vec();
@@ -349,9 +351,15 @@ impl Render for AccountsEditor {
                 self.render_row(index, account, yourself, cx)
             })
             .collect();
-        let list_max_h = (window.bounds().size.height - px(if self.confirming.is_some() { 365. } else { 255. }))
-            .clamp(px(140.), px(360.));
         let invites = invites_section(&self.state, None, cx);
+        let mut reserve = px(190.) + rem * 9.5;
+        if self.confirming.is_some() {
+            reserve += px(20.) + rem * 6.8;
+        }
+        if invites.is_some() {
+            reserve += px(16.) + rem * 4.5;
+        }
+        let list_max_h = (window.bounds().size.height - reserve).clamp(px(80.), px(360.));
         let table = v_flex()
             .min_w(TABLE_MIN_W)
             .w_full()
@@ -598,16 +606,23 @@ mod tests {
         use gpui_kit::{AnyWindowHandle, size};
         use std::sync::Arc;
 
-        let dir = Arc::new(MockAdminDir {
-            accounts: Mutex::new(vec![AccountInfo {
-                id: AccountId::new("a1"),
-                name: "alice".into(),
-                display_name: "Alice Admin".into(),
-                admin: true,
+        let accounts: Vec<AccountInfo> = (0..15)
+            .map(|i| AccountInfo {
+                id: AccountId::new(format!("a{}", i + 1)),
+                name: if i == 0 { "alice".into() } else { format!("user_{i}") },
+                display_name: if i == 0 {
+                    "Alice Admin".into()
+                } else {
+                    format!("User {i}")
+                },
+                admin: i == 0,
                 disabled: false,
                 demo: false,
                 active_sessions: 2,
-            }]),
+            })
+            .collect();
+        let dir = Arc::new(MockAdminDir {
+            accounts: Mutex::new(accounts),
             revoked_for: Mutex::new(Vec::new()),
         });
         let store = MemoryStore::new();
@@ -625,7 +640,7 @@ mod tests {
             });
         });
         let handle: AnyWindowHandle = cx
-            .open_window(size(px(900.), px(700.)), |window, cx| {
+            .open_window(size(px(900.), px(600.)), |window, cx| {
                 window.set_rem_size(px(18.));
                 Root::new(cx.new(|_| BlankHost), window, cx)
             })
@@ -635,12 +650,38 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            window.render_frame(cx);
             let surface = window.find("surface");
             let sign_out = window.find(("account-force-sign-out", 0usize));
+            let invite = window.find("account-invite");
+            let footer_close = window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .find("close");
+            let close_bounds = footer_close.bounds();
+            let invite_bounds = invite.bounds();
             assert!(sign_out.visible());
             assert!(sign_out.bounds().right() <= surface.bounds().right() - px(16.));
             assert!(sign_out.bounds().right() <= px(900.));
+            assert!(footer_close.visible());
+            assert!(
+                invite.visible(),
+                "account-invite not visible: invite={invite_bounds:?} close={close_bounds:?} surface={:?}",
+                surface.bounds()
+            );
+            assert!(close_bounds.size.width < px(160.));
+            assert_eq!(close_bounds.size.height, design::FORM_CONTROL_HEIGHT.to_pixels(px(18.)));
+            assert!(
+                invite_bounds.bottom() <= close_bounds.top() - px(14.),
+                "account-invite clipped vertically: invite={invite_bounds:?} close={close_bounds:?}"
+            );
+            assert!(
+                invite_bounds.right() <= surface.bounds().right() - px(16.),
+                "account-invite clipped horizontally: invite={invite_bounds:?} surface={:?}",
+                surface.bounds()
+            );
+            assert!(close_bounds.bottom() <= surface.bounds().bottom());
+            assert!(close_bounds.bottom() <= px(600.));
         })
-        .expect("verify accounts layout at 900px 18px");
+        .expect("verify accounts layout at 900x600 18px");
     }
 }

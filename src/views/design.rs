@@ -9,13 +9,13 @@ use cyberapi_core::prefs::MotionPreference;
 use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ReduceMotionPreference, Spring, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonGroup};
-use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogClose, DialogEntrance, DialogFooter};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem};
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Sizable as _, Theme};
 use gpui_kit::{
-    App, BoxShadow, Div, FontFeatures, Hsla, Pixels, Rems, ScrollHandle, SharedString, Styled as _, Window,
-    WindowBackgroundAppearance, div, hsla, linear_color_stop, linear_gradient, px, rems,
+    App, BoxShadow, Div, FontFeatures, Hsla, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Styled as _,
+    Window, WindowBackgroundAppearance, div, hsla, linear_color_stop, linear_gradient, px, rems,
 };
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -323,6 +323,17 @@ pub(crate) fn standard_alert(alert: AlertDialog, cx: &App) -> AlertDialog {
         .border_color(overlay_border(cx))
 }
 
+/// Single-button dismissal footer that keeps `DialogClose` compact and right-aligned
+/// (`DialogClose` renders `div().size_full()`, which otherwise stretches 100% across `DialogFooter`).
+pub(crate) fn dialog_close_footer(label: impl Into<SharedString>) -> DialogFooter {
+    let label = label.into();
+    DialogFooter::new().child(
+        div()
+            .flex_none()
+            .child(DialogClose::new().trigger(move |button| button.label(label))),
+    )
+}
+
 /// Computes horizontal `(before, after)` parting margin targets around a
 /// pending drag-insertion `drop_gap` (`0..=count`) in a reorderable strip.
 pub(crate) fn drag_part_targets(index: usize, count: usize, drop_gap: Option<usize>) -> (Pixels, Pixels) {
@@ -408,5 +419,66 @@ mod tests {
         assert_eq!(horizontal_edge_fade_flags(px(0.), px(120.), true), (false, true));
         assert_eq!(horizontal_edge_fade_flags(px(-60.), px(120.), true), (true, true));
         assert_eq!(horizontal_edge_fade_flags(px(-120.), px(120.), true), (true, false));
+    }
+
+    #[gpui_kit::test]
+    async fn dialog_close_footer_button_is_compact_and_matches_form_control_height(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, Context, IntoElement, Render, size};
+
+        struct BlankHost;
+        impl Render for BlankHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(640.), px(480.)), |window, cx| {
+                Root::new(cx.new(|_| BlankHost), window, cx)
+            })
+            .into();
+        cx.update_window(handle, |_, window, cx| {
+            window.open_dialog(cx, |dialog, _, cx| {
+                standard_dialog(dialog, cx)
+                    .title("Test Dialog")
+                    .w(px(520.))
+                    .child(div().child("Body"))
+                    .footer(dialog_close_footer("Close"))
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let surface = window.find("surface");
+            let footer_close = window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .find("close");
+            let bounds = footer_close.bounds();
+            let rem = cx.theme().font_size;
+            assert!(
+                bounds.size.width < px(160.),
+                "expected compact footer close button, got {bounds:?}"
+            );
+            assert!(
+                bounds.left() > surface.bounds().left() + surface.bounds().size.width / 2.,
+                "expected right-aligned close button inside {:?}, got {bounds:?}",
+                surface.bounds()
+            );
+            assert_eq!(
+                bounds.size.height,
+                FORM_CONTROL_HEIGHT.to_pixels(rem),
+                "expected height matching FORM_CONTROL_HEIGHT (2.0 * rem), got {bounds:?}"
+            );
+            window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .click("close", cx);
+            assert!(!window.has_active_dialog(cx));
+        })
+        .expect("verify dialog_close_footer geometry");
     }
 }

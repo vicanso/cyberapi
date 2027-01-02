@@ -41,6 +41,7 @@ pub fn open_teams_dialog(window: &mut Window, cx: &mut App) {
             .title(t!("teams.title").to_string())
             .w(rems(58.5).to_pixels(cx.theme().font_size))
             .child(crate::views::dialog_body(editor.clone()))
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // Enter is a field's own, not the dialog's to close on.
             .on_ok(|_, _, _| false)
     });
@@ -249,12 +250,13 @@ impl TeamsEditor {
         )
     }
 
-    fn render_teams(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_teams(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, active, radius) = (theme.muted_foreground, theme.accent, theme.radius);
+        let (muted, active, radius, rem) = (theme.muted_foreground, theme.accent, theme.radius, theme.font_size);
         let wash = crate::views::design::active_wash(cx);
         let teams: Vec<Team> = self.state.read(cx).me().map(|me| me.teams.clone()).unwrap_or_default();
         let selected = self.selected.clone();
+        let list_h = (window.bounds().size.height - px(190.) - rem * 6.5).clamp(px(140.), px(340.));
         v_flex()
             .w(rems(17.))
             .flex_none()
@@ -262,7 +264,7 @@ impl TeamsEditor {
             .child(
                 v_flex()
                     .id("teams")
-                    .h(px(340.))
+                    .h(list_h)
                     .overflow_y_scrollbar()
                     .gap_0p5()
                     .children(teams.into_iter().enumerate().map(|(index, team)| {
@@ -372,23 +374,86 @@ impl TeamsEditor {
             .into_any_element()
     }
 
-    fn render_team(&self, team: Team, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        let state = self.state.read(cx);
-        let members: Vec<Member> = state.members(&team.id).map(<[Member]>::to_vec).unwrap_or_default();
-        let candidates: Vec<(AccountId, String)> = state
-            .accounts()
-            .iter()
-            .filter(|account| !account.disabled && !members.iter().any(|member| member.account.id == account.id))
-            .map(|account| (account.id.clone(), format!("{} ({})", account.label(), account.name)))
-            .collect();
-        let chosen = self
-            .add_account
-            .as_ref()
-            .and_then(|id| candidates.iter().find(|(candidate, _)| candidate == id))
-            .map(|(_, label)| label.clone());
-        let adds = !team.personal && team.role >= TeamRole::Admin;
+    fn render_add_member_bar(
+        &self,
+        team: &Team,
+        candidates: Vec<(AccountId, String)>,
+        chosen: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let border = cx.theme().border;
+        let add_team = team.id.clone();
+        let invite_team = team.id.clone();
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .pt_2()
+            .border_t_1()
+            .border_color(border)
+            .items_center()
+            .child(pick(
+                "member-add-account",
+                chosen.unwrap_or_else(|| t!("teams.pick_account").to_string()),
+                candidates,
+                self.add_account.clone(),
+                false,
+                {
+                    let view = cx.entity().downgrade();
+                    move |account, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.add_account = Some(account);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(pick(
+                "member-add-role",
+                i18n::team_role(self.add_role),
+                roles_given_by(team.role),
+                Some(self.add_role),
+                false,
+                {
+                    let view = cx.entity().downgrade();
+                    move |role, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.add_role = role;
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                Button::new("member-invite")
+                    .outline()
+                    .label(t!("teams.invite").to_string())
+                    .tooltip(t!("teams.invite_hint").to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let place = TeamPlace {
+                            team: invite_team.clone(),
+                            role: this.add_role,
+                        };
+                        this.state.update(cx, |state, cx| state.create_invite(Some(place), cx));
+                    })),
+            )
+            .child(
+                Button::new("member-add")
+                    .primary()
+                    .label(t!("teams.add_member").to_string())
+                    .disabled(self.add_account.is_none())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(account) = this.add_account.take() {
+                            let (team, role) = (add_team.clone(), this.add_role);
+                            this.state
+                                .update(cx, |state, cx| state.set_member(team, account, Some(role), cx));
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_team_header(&self, team: &Team, me: AccountId, cx: &mut Context<Self>) -> AnyElement {
         let title: AnyElement = match &self.name {
             Some(input) => div()
                 .flex_1()
@@ -404,52 +469,92 @@ impl TeamsEditor {
         };
         let (leave_name, delete_name) = (team.name.clone(), team.name.clone());
         let (leave_team, delete_team) = (team.id.clone(), team.id.clone());
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(title)
+            .when(!team.personal, |this| {
+                this.child(
+                    design::compact_button(Button::new("team-leave").outline())
+                        .label(t!("teams.leave").to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let (team, me) = (leave_team.clone(), me.clone());
+                            this.confirm(
+                                team.clone(),
+                                t!("teams.leave_title", name = leave_name).to_string(),
+                                t!("teams.leave_description").to_string(),
+                                t!("teams.leave").to_string(),
+                                cx,
+                                move |state, cx| state.set_member(team.clone(), me.clone(), None, cx),
+                            );
+                        })),
+                )
+            })
+            .when(!team.personal && team.role == TeamRole::Owner, |this| {
+                this.child(
+                    design::compact_button(Button::new("team-delete").outline())
+                        .label(t!("teams.delete").to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let team = delete_team.clone();
+                            this.confirm(
+                                team.clone(),
+                                t!("teams.delete_title", name = delete_name).to_string(),
+                                t!("teams.delete_description").to_string(),
+                                t!("common.delete").to_string(),
+                                cx,
+                                move |state, cx| state.delete_team(team.clone(), cx),
+                            );
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_team(&self, team: Team, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, rem) = (theme.muted_foreground, theme.font_size);
+        let state = self.state.read(cx);
+        let members: Vec<Member> = state.members(&team.id).map(<[Member]>::to_vec).unwrap_or_default();
+        let candidates: Vec<(AccountId, String)> = state
+            .accounts()
+            .iter()
+            .filter(|account| !account.disabled && !members.iter().any(|member| member.account.id == account.id))
+            .map(|account| (account.id.clone(), format!("{} ({})", account.label(), account.name)))
+            .collect();
+        let chosen = self
+            .add_account
+            .as_ref()
+            .and_then(|id| candidates.iter().find(|(candidate, _)| candidate == id))
+            .map(|(_, label)| label.clone());
+        let adds = !team.personal && team.role >= TeamRole::Admin;
         let me = state.me().map(|me| me.account.id.clone()).unwrap_or_default();
+        let pending = self.render_pending(&team.id, cx);
+        let invites = invites_section(&self.state, Some(&team.id), cx);
+        let mut reserve = px(180.) + rem * 7.2;
+        if adds {
+            let wrap_extra = if window.bounds().size.width < px(1100.) {
+                4.4
+            } else {
+                2.2
+            };
+            reserve += px(16.) + rem * wrap_extra;
+        }
+        if team.personal {
+            reserve += px(12.) + rem * 2.6;
+        }
+        if pending.is_some() {
+            reserve += px(20.) + rem * 6.5;
+        }
+        if invites.is_some() {
+            reserve += px(16.) + rem * 4.5;
+        }
+        let members_h = (window.bounds().size.height - reserve).clamp(px(90.), px(250.));
         v_flex()
             .flex_1()
             .min_w_0()
             .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(title)
-                    .when(!team.personal, |this| {
-                        this.child(
-                            design::compact_button(Button::new("team-leave").outline())
-                                .label(t!("teams.leave").to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let (team, me) = (leave_team.clone(), me.clone());
-                                    this.confirm(
-                                        team.clone(),
-                                        t!("teams.leave_title", name = leave_name).to_string(),
-                                        t!("teams.leave_description").to_string(),
-                                        t!("teams.leave").to_string(),
-                                        cx,
-                                        move |state, cx| state.set_member(team.clone(), me.clone(), None, cx),
-                                    );
-                                })),
-                        )
-                    })
-                    .when(!team.personal && team.role == TeamRole::Owner, |this| {
-                        this.child(
-                            design::compact_button(Button::new("team-delete").outline())
-                                .label(t!("teams.delete").to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let team = delete_team.clone();
-                                    this.confirm(
-                                        team.clone(),
-                                        t!("teams.delete_title", name = delete_name).to_string(),
-                                        t!("teams.delete_description").to_string(),
-                                        t!("common.delete").to_string(),
-                                        cx,
-                                        move |state, cx| state.delete_team(team.clone(), cx),
-                                    );
-                                })),
-                        )
-                    }),
-            )
-            .children(self.render_pending(&team.id, cx))
+            .child(self.render_team_header(&team, me, cx))
+            .children(pending)
             .when(team.personal, |this| {
                 this.child(
                     div()
@@ -460,7 +565,7 @@ impl TeamsEditor {
             })
             .child(div().text_xs().text_color(muted).child(t!("teams.members").to_string()))
             .child(
-                v_flex().id("members").h(px(250.)).overflow_y_scrollbar().children(
+                v_flex().id("members").h(members_h).overflow_y_scrollbar().children(
                     members
                         .iter()
                         .enumerate()
@@ -468,88 +573,18 @@ impl TeamsEditor {
                 ),
             )
             .when(adds, |this| {
-                let add_team = team.id.clone();
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(border)
-                        .items_center()
-                        .child(pick(
-                            "member-add-account",
-                            chosen.unwrap_or_else(|| t!("teams.pick_account").to_string()),
-                            candidates,
-                            self.add_account.clone(),
-                            false,
-                            {
-                                let view = cx.entity().downgrade();
-                                move |account, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.add_account = Some(account);
-                                        cx.notify();
-                                    });
-                                }
-                            },
-                        ))
-                        .child(pick(
-                            "member-add-role",
-                            i18n::team_role(self.add_role),
-                            roles_given_by(team.role),
-                            Some(self.add_role),
-                            false,
-                            {
-                                let view = cx.entity().downgrade();
-                                move |role, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.add_role = role;
-                                        cx.notify();
-                                    });
-                                }
-                            },
-                        ))
-                        .child(div().flex_1())
-                        .child({
-                            let invite_team = team.id.clone();
-                            Button::new("member-invite")
-                                .outline()
-                                .label(t!("teams.invite").to_string())
-                                .tooltip(t!("teams.invite_hint").to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let place = TeamPlace {
-                                        team: invite_team.clone(),
-                                        role: this.add_role,
-                                    };
-                                    this.state.update(cx, |state, cx| state.create_invite(Some(place), cx));
-                                }))
-                        })
-                        .child(
-                            Button::new("member-add")
-                                .primary()
-                                .label(t!("teams.add_member").to_string())
-                                .disabled(self.add_account.is_none())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(account) = this.add_account.take() {
-                                        let (team, role) = (add_team.clone(), this.add_role);
-                                        this.state
-                                            .update(cx, |state, cx| state.set_member(team, account, Some(role), cx));
-                                    }
-                                })),
-                        ),
-                )
+                this.child(self.render_add_member_bar(&team, candidates, chosen, cx))
             })
-            .when_some(invites_section(&self.state, Some(&team.id), cx), |this, invites| {
-                this.child(invites)
-            })
+            .when_some(invites, |this, invites| this.child(invites))
             .into_any_element()
     }
 }
 
 impl Render for TeamsEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let team = self.team(cx);
         let right: AnyElement = match team {
-            Some(team) => self.render_team(team, cx),
+            Some(team) => self.render_team(team, window, cx),
             None => div()
                 .flex_1()
                 .text_sm()
@@ -565,7 +600,7 @@ impl Render for TeamsEditor {
                     .pr_4()
                     .border_r_1()
                     .border_color(crate::views::design::subtle_hairline(cx))
-                    .child(self.render_teams(cx)),
+                    .child(self.render_teams(window, cx)),
             )
             .child(right)
     }
@@ -583,5 +618,210 @@ mod tests {
         assert!(!may_change(TeamRole::Member, TeamRole::Member));
         assert_eq!(roles_given_by(TeamRole::Admin).len(), 2);
         assert_eq!(roles_given_by(TeamRole::Owner).len(), 3);
+    }
+
+    #[gpui_kit::test]
+    async fn teams_dialog_footer_fits_at_900x600_at_18px(cx: &mut gpui_kit::TestAppContext) {
+        use cyberapi_core::access::CollectionRole;
+        use cyberapi_core::directory::{
+            AccountInfo, Grant, IssuedMcpToken, McpToken, Me, NewInvite, NewMcpToken, SessionInfo,
+        };
+        use cyberapi_core::{CollectionId, InviteId, McpTokenId};
+        use cyberapi_http::{HttpEngine, PreparedRequest, SendError, SendFuture};
+        use cyberapi_store::{AccountEdit, DirectoryStore, MemoryStore, StoreFuture};
+        use gpui_kit::component::{Root, Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, size};
+        use std::sync::Arc;
+
+        struct NoEngine;
+        impl HttpEngine for NoEngine {
+            fn send(&self, _: PreparedRequest) -> SendFuture {
+                Box::pin(async {
+                    Err(SendError::Invalid {
+                        message: "unused".into(),
+                    })
+                })
+            }
+        }
+
+        struct MockTeamsDir;
+        impl DirectoryStore for MockTeamsDir {
+            fn me(&self) -> StoreFuture<Me> {
+                Box::pin(async {
+                    Ok(Me {
+                        account: AccountInfo {
+                            id: AccountId::new("a1"),
+                            name: "owner".into(),
+                            display_name: "Owner".into(),
+                            admin: true,
+                            disabled: false,
+                            demo: false,
+                            active_sessions: 1,
+                        },
+                        teams: (0..12)
+                            .map(|i| Team {
+                                id: TeamId::new(format!("t{i}")),
+                                name: format!("Team {i}"),
+                                personal: false,
+                                role: TeamRole::Owner,
+                            })
+                            .collect(),
+                    })
+                })
+            }
+            fn accounts(&self) -> StoreFuture<Vec<AccountInfo>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn create_team(&self, _: String) -> StoreFuture<Team> {
+                unreachable!()
+            }
+            fn rename_team(&self, _: TeamId, _: String) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn delete_team(&self, _: TeamId) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn members(&self, _: TeamId) -> StoreFuture<Vec<Member>> {
+                let list = (0..15)
+                    .map(|i| Member {
+                        account: AccountInfo {
+                            id: AccountId::new(format!("m{i}")),
+                            name: format!("user_{i}"),
+                            display_name: format!("User {i}"),
+                            admin: false,
+                            disabled: false,
+                            demo: false,
+                            active_sessions: 0,
+                        },
+                        role: if i == 0 { TeamRole::Owner } else { TeamRole::Member },
+                    })
+                    .collect();
+                Box::pin(async move { Ok(list) })
+            }
+            fn set_member(&self, _: TeamId, _: AccountId, _: Option<TeamRole>) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn grants(&self, _: CollectionId) -> StoreFuture<Vec<Grant>> {
+                unreachable!()
+            }
+            fn set_grant(
+                &self,
+                _: CollectionId,
+                _: cyberapi_core::access::Grantee,
+                _: Option<CollectionRole>,
+            ) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn transfer(&self, _: CollectionId, _: TeamId) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn invites(&self) -> StoreFuture<Vec<cyberapi_core::directory::Invite>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn create_invite(&self, _: Option<TeamPlace>) -> StoreFuture<NewInvite> {
+                unreachable!()
+            }
+            fn revoke_invite(&self, _: InviteId) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn update_account(&self, _: AccountId, _: AccountEdit) -> StoreFuture<AccountInfo> {
+                unreachable!()
+            }
+            fn reset_password(&self, _: AccountId, _: String) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn change_password(&self, _: String, _: String) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn mcp_tokens(&self) -> StoreFuture<Vec<McpToken>> {
+                unreachable!()
+            }
+            fn issue_mcp_token(&self, _: NewMcpToken) -> StoreFuture<IssuedMcpToken> {
+                unreachable!()
+            }
+            fn revoke_mcp_token(&self, _: McpTokenId) -> StoreFuture<()> {
+                unreachable!()
+            }
+            fn sessions(&self) -> StoreFuture<Vec<SessionInfo>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn revoke_session(&self, _: String) -> StoreFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn revoke_other_sessions(&self) -> StoreFuture<u32> {
+                Box::pin(async { Ok(0) })
+            }
+            fn revoke_account_sessions(&self, _: AccountId) -> StoreFuture<u32> {
+                Box::pin(async { Ok(0) })
+            }
+        }
+
+        struct BlankHost;
+        impl Render for BlankHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        let store = MemoryStore::new();
+        let extras = crate::Extras {
+            directory: Some(Arc::new(MockTeamsDir)),
+            sign_out: Some(Arc::new(|| Box::pin(async {}))),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            AppStore::for_test_with(store.storage(), Arc::new(NoEngine), extras, cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            Theme::update(cx, |theme| {
+                theme.font_size = px(18.);
+            });
+        });
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                window.set_rem_size(px(18.));
+                Root::new(cx.new(|_| BlankHost), window, cx)
+            })
+            .into();
+        cx.update_window(handle, |_, window, cx| open_teams_dialog(window, cx))
+            .expect("open teams dialog");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let surface = window.find("surface");
+            let footer_close = window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .find("close");
+            let add_member = window.find("member-add");
+            let close_bounds = footer_close.bounds();
+            let add_bounds = add_member.bounds();
+            assert!(footer_close.visible());
+            assert!(
+                add_member.visible(),
+                "member-add not visible: add={add_bounds:?} close={close_bounds:?} surface={:?}",
+                surface.bounds()
+            );
+            assert!(close_bounds.size.width < px(160.));
+            assert_eq!(close_bounds.size.height, design::FORM_CONTROL_HEIGHT.to_pixels(px(18.)));
+            assert!(
+                add_bounds.bottom() <= close_bounds.top() - px(14.),
+                "member-add clipped vertically: add={add_bounds:?} close={close_bounds:?}"
+            );
+            assert!(
+                add_bounds.right() <= surface.bounds().right() - px(16.),
+                "member-add clipped horizontally: add={add_bounds:?} surface={:?}",
+                surface.bounds()
+            );
+            assert!(close_bounds.bottom() <= surface.bounds().bottom());
+            assert!(close_bounds.bottom() <= px(600.));
+            window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .click("close", cx);
+            assert!(!window.has_active_dialog(cx));
+        })
+        .expect("verify teams dialog at 900x600 18px");
     }
 }

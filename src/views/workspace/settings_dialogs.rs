@@ -64,11 +64,12 @@ fn footer(
         t!("common.close")
     }
     .to_string();
-    let footer = DialogFooter::new().child(DialogClose::new().trigger(move |button| button.label(leave.clone())));
     if editable {
-        footer.child(ok_button(id, t!("common.save").to_string(), save))
+        DialogFooter::new()
+            .child(DialogClose::new().trigger(move |button| button.label(leave.clone())))
+            .child(ok_button(id, t!("common.save").to_string(), save))
     } else {
-        footer
+        design::dialog_close_footer(leave)
     }
 }
 

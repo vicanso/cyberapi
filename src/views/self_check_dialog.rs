@@ -6,7 +6,6 @@ use cyberapi_core::self_check::{CheckSection, SelfCheckItem, SelfCheckStatus};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
@@ -39,10 +38,9 @@ pub fn open_self_check_dialog(window: &mut Window, cx: &mut App) {
             .title(t!("self_check.title").to_string())
             .w(px(640.))
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(t!("common.close").to_string()))),
-            )
+            .footer(crate::views::design::dialog_close_footer(
+                t!("common.close").to_string(),
+            ))
             .on_ok(|_, _, _| false)
     });
 }

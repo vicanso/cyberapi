@@ -6,7 +6,6 @@ use crate::i18n;
 use cyberapi_core::import::{Lost, LostGroup, LostKind, ScriptPhase, group_lost};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
@@ -35,14 +34,9 @@ pub fn open_import_report_dialog(lost: Arc<Vec<Lost>>, window: &mut Window, cx: 
             .w(px(640.))
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
-            .footer(
-                DialogFooter::new().child(
-                    Button::new("import-report-close")
-                        .primary()
-                        .label(t!("common.close").to_string())
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
-            )
+            .footer(crate::views::design::dialog_close_footer(
+                t!("common.close").to_string(),
+            ))
     });
 }
 

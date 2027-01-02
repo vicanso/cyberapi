@@ -10,7 +10,7 @@ use crate::views::design;
 use crate::views::env_color::{color_picker, env_dot};
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::environments::EnvironmentColor;
-use cyberapi_core::model::VariableCategory;
+use cyberapi_core::model::{Variable, VariableCategory};
 use cyberapi_core::{EnvironmentId, VariableId};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -21,8 +21,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -67,6 +67,7 @@ pub fn open_variables_dialog(
             .title(title.clone())
             .w(px(780.))
             .child(crate::views::dialog_body(editor.clone()))
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // No button to confirm: Enter is a field's — a new environment's
             // name (#61) — not the dialog's to close.
             .on_ok(|_, _, _| false)
@@ -774,75 +775,90 @@ impl VariablesEditor {
             .child(v_flex().min_w_full().child(header).children(rows))
             .into_any_element()
     }
-}
+    fn variables_list_max_h(
+        &self,
+        window: &Window,
+        matrix: bool,
+        any_secret: bool,
+        stood_in_for_len: usize,
+        runtime_len: usize,
+        cx: &App,
+    ) -> Pixels {
+        let state = self.state.read(cx);
+        let rem = cx.theme().font_size;
+        let mut reserve = px(185.) + rem * 11.2;
+        if !state.environments().is_empty() {
+            reserve += rem * 1.5;
+        }
+        if self.naming.is_some() {
+            reserve += px(8.) + rem * 2.4;
+        } else if self.deleting.is_some() && !matrix && state.layer().is_some() {
+            reserve += px(20.) + rem * 6.5;
+        } else if !matrix && state.layer().is_some() && self.editable {
+            reserve += px(16.) + rem * 2.5;
+        }
+        if any_secret {
+            reserve += px(12.) + rem * 1.3;
+        }
+        if stood_in_for_len > 0 {
+            reserve += px(16.) + rem * (1.5 + 1.45 * stood_in_for_len.min(4) as f32);
+        }
+        if runtime_len > 0 {
+            reserve += px(20.) + rem * (2.2 + 1.5 * runtime_len.min(4) as f32);
+        }
+        (window.bounds().size.height - reserve).clamp(px(72.), px(420.))
+    }
 
-impl Render for VariablesEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layers = self.render_layers(cx);
-        let matrix = self.matrix && !self.state.read(cx).environments().is_empty();
-        let (hint, layer_hint, stood_in_for, any_secret) = {
-            let state = self.state.read(cx);
-            let (_, hint) = describe(state.category());
-            // #61: what the layer shown is for.
-            let layer_hint = if matrix {
-                t!("variables.matrix_hint").to_string()
-            } else {
-                state
-                    .layer()
-                    .and_then(|id| state.environments().iter().find(|environment| &environment.id == id))
-                    .map(|environment| t!("variables.environment_hint", name = environment.name).to_string())
-                    .unwrap_or_else(|| t!("variables.shared_hint").to_string())
-            };
-            let stood_in_for: Vec<(String, String)> = if matrix {
-                Vec::new()
-            } else {
-                state
-                    .stood_in_for()
-                    .into_iter()
-                    .map(|variable| {
-                        let value = match state.is_secret(&variable.id, cx) {
-                            true => cyberapi_core::secrets::MASK.to_string(),
-                            false => variable.value.clone(),
-                        };
-                        (variable.name.clone(), value)
-                    })
-                    .collect()
-            };
-            let any_secret = if matrix {
-                state
-                    .variables()
-                    .iter()
-                    .any(|variable| state.is_secret(&variable.id, cx))
-            } else {
-                state.shown().any(|variable| state.is_secret(&variable.id, cx))
-            };
-            (hint, layer_hint, stood_in_for, any_secret)
-        };
+    fn render_variable_row(&self, index: usize, variable: &Variable, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = self.rows.get(&variable.id)?;
+        let border = cx.theme().border;
         let editable = self.editable;
-        let muted = cx.theme().muted_foreground;
-        let body: gpui_kit::AnyElement =
-            match self.state.read(cx).load() {
-                Load::Loading => h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(Spinner::new().small())
-                    .into_any_element(),
-                _ if matrix => self.render_matrix(cx),
-                _ if self.state.read(cx).shown().next().is_none() => div()
-                    .py_4()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(t!("variables.empty").to_string())
-                    .into_any_element(),
-                _ => {
-                    let state = self.state.read(cx);
-                    let theme = cx.theme();
-                    let border = theme.border;
-                    // The request's key / value table (`KvEditor`): fields in
-                    // its cells without frames, the lines drawing the grid.
-                    let cell = move || div().h_full().flex().items_center().border_l_1().border_color(border);
-                    let actions = move || {
+        let (toggle_id, delete_id, secret_id) = (variable.id.clone(), variable.id.clone(), variable.id.clone());
+        let secret = row.secret;
+        let cell = move || div().h_full().flex().items_center().border_l_1().border_color(border);
+        Some(
+            h_flex()
+                .id(("variable", index))
+                .min_h(px(30.))
+                .h(rems(2.14))
+                .items_center()
+                .border_t_1()
+                .border_color(border)
+                .child(
+                    div().w_8().flex_none().flex().justify_center().child(
+                        Checkbox::new(("variable-enabled", index))
+                            .checked(variable.enabled)
+                            .disabled(!editable)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.update(cx, |state, cx| state.toggle(&toggle_id, cx));
+                            })),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when(!variable.enabled, |this| this.opacity(0.45))
+                        .child(
+                            cell()
+                                .w(rems(14.25))
+                                .flex_none()
+                                .child(Input::new(&row.name).small().appearance(false).disabled(!editable)),
+                        )
+                        // D3: a viewer types their own secret value too.
+                        .child(
+                            cell().flex_1().min_w_0().child(
+                                Input::new(&row.value)
+                                    .small()
+                                    .appearance(false)
+                                    .disabled(!editable && !secret)
+                                    .when(secret, |input| input.mask_toggle()),
+                            ),
+                        ),
+                )
+                .when(editable, |this| {
+                    this.child(
                         h_flex()
                             .w(rems(3.5))
                             .flex_none()
@@ -850,163 +866,244 @@ impl Render for VariablesEditor {
                             .items_center()
                             .gap_0p5()
                             .pr_0p5()
-                    };
-                    let header = h_flex()
-                        .min_h(px(28.))
-                        .h(rems(2.0))
-                        .bg(theme.muted)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(div().w_8().flex_none())
-                        .child(
-                            cell()
-                                .w(rems(14.25))
-                                .flex_none()
-                                .px_2()
-                                .child(t!("variables.name").to_string()),
-                        )
-                        .child(
-                            cell()
-                                .flex_1()
-                                .min_w_0()
-                                .px_2()
-                                .child(t!("variables.value").to_string()),
-                        )
-                        .when(editable, |this| this.child(actions()));
-                    let rows =
-                        state.shown().enumerate().filter_map(|(index, variable)| {
-                            let row = self.rows.get(&variable.id)?;
-                            let (toggle_id, delete_id) = (variable.id.clone(), variable.id.clone());
-                            let (secret, secret_id) = (row.secret, variable.id.clone());
-                            Some(
-                                h_flex()
-                                    .id(("variable", index))
-                                    .min_h(px(30.))
-                                    .h(rems(2.14))
-                                    .items_center()
-                                    .border_t_1()
-                                    .border_color(border)
-                                    .child(
-                                        div().w_8().flex_none().flex().justify_center().child(
-                                            Checkbox::new(("variable-enabled", index))
-                                                .checked(variable.enabled)
-                                                .disabled(!editable)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.state.update(cx, |state, cx| state.toggle(&toggle_id, cx));
-                                                })),
-                                        ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .h_full()
-                                            .when(!variable.enabled, |this| this.opacity(0.45))
-                                            .child(cell().w(rems(14.25)).flex_none().child(
-                                                Input::new(&row.name).small().appearance(false).disabled(!editable),
-                                            ))
-                                            // D3: a viewer types their own secret value too.
-                                            .child(
-                                                cell().flex_1().min_w_0().child(
-                                                    Input::new(&row.value)
-                                                        .small()
-                                                        .appearance(false)
-                                                        .disabled(!editable && !secret)
-                                                        .when(secret, |input| input.mask_toggle()),
-                                                ),
-                                            ),
-                                    )
-                                    .when(editable, |this| {
-                                        this.child(
-                                            actions()
-                                                .child(
-                                                    Button::new(("variable-secret", index))
-                                                        .small()
-                                                        .ghost()
-                                                        .icon(match secret {
-                                                            true => gpui_kit::assets::IconName::Lock,
-                                                            false => gpui_kit::assets::IconName::LockOpen,
-                                                        })
-                                                        .tooltip(match secret {
-                                                            true => t!("variables.unmake_secret").to_string(),
-                                                            false => t!("variables.make_secret").to_string(),
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.state.update(cx, |state, cx| {
-                                                                state.set_secret(&secret_id, !secret, cx)
-                                                            });
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new(("variable-delete", index))
-                                                        .small()
-                                                        .ghost()
-                                                        .icon(IconName::Close)
-                                                        .tooltip(t!("common.delete").to_string())
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.remove(delete_id.clone(), cx);
-                                                        })),
-                                                ),
-                                        )
-                                    }),
+                            .child(
+                                Button::new(("variable-secret", index))
+                                    .small()
+                                    .ghost()
+                                    .icon(match secret {
+                                        true => gpui_kit::assets::IconName::Lock,
+                                        false => gpui_kit::assets::IconName::LockOpen,
+                                    })
+                                    .tooltip(match secret {
+                                        true => t!("variables.unmake_secret").to_string(),
+                                        false => t!("variables.make_secret").to_string(),
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state
+                                            .update(cx, |state, cx| state.set_secret(&secret_id, !secret, cx));
+                                    })),
                             )
-                        });
-                    v_flex()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(border)
-                        .overflow_hidden()
-                        .child(header)
-                        .children(rows.collect::<Vec<_>>())
-                        .into_any_element()
-                }
-            };
-        // The shared ones this environment stands in for, to compare.
-        let compared = (!stood_in_for.is_empty()).then(|| {
+                            .child(
+                                Button::new(("variable-delete", index))
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .tooltip(t!("common.delete").to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove(delete_id.clone(), cx);
+                                    })),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shown: Vec<Variable> = self.state.read(cx).shown().cloned().collect();
+        let theme = cx.theme();
+        let (border, muted, table_bg, radius) = (theme.border, theme.muted_foreground, theme.muted, theme.radius);
+        let editable = self.editable;
+        let cell = move || div().h_full().flex().items_center().border_l_1().border_color(border);
+        let header = h_flex()
+            .min_h(px(28.))
+            .h(rems(2.0))
+            .bg(table_bg)
+            .text_xs()
+            .text_color(muted)
+            .child(div().w_8().flex_none())
+            .child(
+                cell()
+                    .w(rems(14.25))
+                    .flex_none()
+                    .px_2()
+                    .child(t!("variables.name").to_string()),
+            )
+            .child(
+                cell()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .child(t!("variables.value").to_string()),
+            )
+            .when(editable, |this| this.child(div().w(rems(3.5)).flex_none()));
+        let rows: Vec<AnyElement> = shown
+            .iter()
+            .enumerate()
+            .filter_map(|(index, variable)| self.render_variable_row(index, variable, cx))
+            .collect();
+        v_flex()
+            .rounded(radius)
+            .border_1()
+            .border_color(border)
+            .overflow_hidden()
+            .child(header)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_compared(stood_in_for: Vec<(String, String)>, rem: Pixels, muted: Hsla) -> Option<AnyElement> {
+        if stood_in_for.is_empty() {
+            return None;
+        }
+        let rows = v_flex()
+            .id("variables-compared")
+            .max_h(rem * 5.8)
+            .overflow_y_scrollbar()
+            .children(stood_in_for.into_iter().map(|(name, value)| {
+                h_flex()
+                    .pl_8()
+                    .opacity(0.7)
+                    .child(
+                        div()
+                            .w(rems(14.25))
+                            .flex_none()
+                            .px_2()
+                            .overflow_hidden()
+                            .child(crate::views::ellipsis_text(name)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .overflow_hidden()
+                            .child(crate::views::ellipsis_text(value)),
+                    )
+            }));
+        Some(
             v_flex()
                 .gap_1()
                 .text_xs()
                 .text_color(muted)
                 .child(t!("variables.stood_in_for").to_string())
-                .children(stood_in_for.into_iter().map(|(name, value)| {
-                    // In the table's columns, past its checkbox.
-                    h_flex()
-                        .pl_8()
-                        .opacity(0.7)
-                        .child(
-                            div()
-                                .w(rems(14.25))
-                                .flex_none()
-                                .px_2()
-                                .overflow_hidden()
-                                .child(crate::views::ellipsis_text(name)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px_2()
-                                .overflow_hidden()
-                                .child(crate::views::ellipsis_text(value)),
-                        )
-                }))
-        });
-        let session_runtime = if matches!(
+                .child(rows)
+                .into_any_element(),
+        )
+    }
+
+    fn render_footer_action(&self, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        if self.editable {
+            h_flex()
+                .child(
+                    design::compact_button(Button::new("variable-add").outline())
+                        .icon(IconName::Plus)
+                        .label(t!("variables.add").to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.matrix {
+                                this.matrix = false;
+                                this.state.update(cx, |state, cx| {
+                                    state.set_layer(None, cx);
+                                    state.add(cx);
+                                });
+                            } else {
+                                this.state.update(cx, |state, cx| state.add(cx));
+                            }
+                        })),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(t!("variables.read_only").to_string())
+                .into_any_element()
+        }
+    }
+    fn layer_context_info(&self, matrix: bool, cx: &App) -> (String, String, Vec<(String, String)>, bool) {
+        let state = self.state.read(cx);
+        let (_, hint) = describe(state.category());
+        // #61: what the layer shown is for.
+        let layer_hint = if matrix {
+            t!("variables.matrix_hint").to_string()
+        } else {
+            state
+                .layer()
+                .and_then(|id| state.environments().iter().find(|environment| &environment.id == id))
+                .map(|environment| t!("variables.environment_hint", name = environment.name).to_string())
+                .unwrap_or_else(|| t!("variables.shared_hint").to_string())
+        };
+        let stood_in_for: Vec<(String, String)> = if matrix {
+            Vec::new()
+        } else {
+            state
+                .stood_in_for()
+                .into_iter()
+                .map(|variable| {
+                    let value = match state.is_secret(&variable.id, cx) {
+                        true => cyberapi_core::secrets::MASK.to_string(),
+                        false => variable.value.clone(),
+                    };
+                    (variable.name.clone(), value)
+                })
+                .collect()
+        };
+        let any_secret = if matrix {
+            state
+                .variables()
+                .iter()
+                .any(|variable| state.is_secret(&variable.id, cx))
+        } else {
+            state.shown().any(|variable| state.is_secret(&variable.id, cx))
+        };
+        (hint, layer_hint, stood_in_for, any_secret)
+    }
+}
+
+impl Render for VariablesEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layers = self.render_layers(cx);
+        let matrix = self.matrix && !self.state.read(cx).environments().is_empty();
+        let (hint, layer_hint, stood_in_for, any_secret) = self.layer_context_info(matrix, cx);
+        let muted = cx.theme().muted_foreground;
+        let rem = cx.theme().font_size;
+        let body: AnyElement = match self.state.read(cx).load() {
+            Load::Loading => h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(muted)
+                .child(Spinner::new().small())
+                .into_any_element(),
+            _ if matrix => self.render_matrix(cx),
+            _ if self.state.read(cx).shown().next().is_none() => div()
+                .py_4()
+                .text_sm()
+                .text_color(muted)
+                .child(t!("variables.empty").to_string())
+                .into_any_element(),
+            _ => self.render_table(cx),
+        };
+        let show_runtime = matches!(
             self.state.read(cx).category(),
             VariableCategory::Custom | VariableCategory::Environment
-        ) {
-            super::runtime_vars_section::render_runtime_vars_section(
-                &self.workspace,
-                self.reveal_runtime,
-                |this: &mut Self, cx| {
-                    this.reveal_runtime = !this.reveal_runtime;
-                    cx.notify();
-                },
-                cx,
-            )
+        );
+        let runtime_len = if show_runtime {
+            self.workspace.read(cx).runtime_rows().len()
         } else {
-            None
+            0
         };
+        let list_max_h = self.variables_list_max_h(window, matrix, any_secret, stood_in_for.len(), runtime_len, cx);
+        let compared = Self::render_compared(stood_in_for, rem, muted);
+        let session_runtime = show_runtime
+            .then(|| {
+                super::runtime_vars_section::render_runtime_vars_section(
+                    &self.workspace,
+                    self.reveal_runtime,
+                    |this: &mut Self, cx| {
+                        this.reveal_runtime = !this.reveal_runtime;
+                        cx.notify();
+                    },
+                    cx,
+                )
+            })
+            .flatten()
+            .map(|section| {
+                div()
+                    .id("variables-runtime")
+                    .max_h(rem * 7.5)
+                    .overflow_y_scrollbar()
+                    .child(section)
+            });
         v_flex()
             .gap_3()
             .child(layers)
@@ -1018,7 +1115,13 @@ impl Render for VariablesEditor {
                     .child(hint)
                     .child(div().text_xs().child(layer_hint)),
             )
-            .child(div().id("variables").max_h(px(420.)).overflow_y_scrollbar().child(body))
+            .child(
+                div()
+                    .id("variables")
+                    .max_h(list_max_h)
+                    .overflow_y_scrollbar()
+                    .child(body),
+            )
             // D3: where a secret's value is kept.
             .when(any_secret, |this| {
                 this.child(
@@ -1030,31 +1133,151 @@ impl Render for VariablesEditor {
             })
             .children(compared)
             .children(session_runtime)
-            .child(if editable {
-                h_flex()
-                    .child(
-                        design::compact_button(Button::new("variable-add").outline())
-                            .icon(IconName::Plus)
-                            .label(t!("variables.add").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.matrix {
-                                    this.matrix = false;
-                                    this.state.update(cx, |state, cx| {
-                                        state.set_layer(None, cx);
-                                        state.add(cx);
-                                    });
-                                } else {
-                                    this.state.update(cx, |state, cx| state.add(cx));
-                                }
-                            })),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(t!("variables.read_only").to_string())
-                    .into_any_element()
+            .child(self.render_footer_action(muted, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Extras;
+    use crate::states::AppStore;
+    use cyberapi_core::prefs::AppPrefs;
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendError, SendFuture};
+    use cyberapi_store::{MemoryStore, NewCollection, NewVariable};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use std::sync::Arc;
+
+    struct NoEngine;
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(async {
+                Err(SendError::Invalid {
+                    message: "unused".into(),
+                })
             })
+        }
+    }
+
+    struct BlankHost;
+    impl Render for BlankHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn variables_dialog_footer_fits_at_900x600(cx: &mut TestAppContext) {
+        use gpui_kit::component::{Theme, ThemeMode};
+
+        for (win_w, win_h, dark, font_px) in [
+            (900., 600., false, 14.),
+            (900., 600., true, 18.),
+            (1280., 800., true, 18.),
+        ] {
+            let store = MemoryStore::new();
+            let storage = store.storage();
+            let col = storage
+                .collections()
+                .create(NewCollection {
+                    name: "Vars".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("create collection");
+            let env = storage
+                .variables()
+                .create_environment(col.id.clone(), "Production".into())
+                .await
+                .expect("create environment");
+            for i in 0..3 {
+                storage
+                    .variables()
+                    .create(NewVariable {
+                        collection: col.id.clone(),
+                        category: VariableCategory::Environment,
+                        name: format!("SHARED_{i}"),
+                        value: format!("shared_{i}"),
+                        enabled: true,
+                        environment: None,
+                    })
+                    .await
+                    .expect("create shared variable");
+            }
+            for i in 0..20 {
+                let name = if i < 2 {
+                    format!("SHARED_{i}")
+                } else {
+                    format!("VAR_{i}")
+                };
+                storage
+                    .variables()
+                    .create(NewVariable {
+                        collection: col.id.clone(),
+                        category: VariableCategory::Environment,
+                        name,
+                        value: format!("val_{i}"),
+                        enabled: true,
+                        environment: Some(env.id.clone()),
+                    })
+                    .await
+                    .expect("create env variable");
+            }
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                AppStore::init(storage, Arc::new(NoEngine), AppPrefs::default(), Extras::default(), cx);
+                Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+                Theme::update(cx, |theme| {
+                    theme.font_size = px(font_px);
+                });
+            });
+            let workspace = cx.new(|cx| WorkspaceState::new(AppStore::global(cx).sender(cx), col, cx));
+            cx.run_until_parked();
+            workspace.update(cx, |ws, cx| ws.set_environment(Some(env.id.clone()), cx));
+            cx.run_until_parked();
+
+            let handle: AnyWindowHandle = cx
+                .open_window(size(px(win_w), px(win_h)), |window, cx| {
+                    window.set_rem_size(px(font_px));
+                    Root::new(cx.new(|_| BlankHost), window, cx)
+                })
+                .into();
+            cx.update_window(handle, |_, window, cx| {
+                open_variables_dialog(&workspace, VariableCategory::Environment, window, cx);
+            })
+            .expect("open variables dialog");
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let surface = window.find("surface");
+                let footer_close = window
+                    .within("gpui_component::dialog::footer::DialogFooter")
+                    .find("close");
+                let add = window.find("variable-add");
+                let close_bounds = footer_close.bounds();
+                let add_bounds = add.bounds();
+                let rem = cx.theme().font_size;
+                assert!(footer_close.visible(), "win={win_w}x{win_h} dark={dark} font={font_px}");
+                assert!(add.visible(), "win={win_w}x{win_h} dark={dark} font={font_px}");
+                assert!(close_bounds.size.width < px(160.), "got {close_bounds:?}");
+                assert_eq!(close_bounds.size.height, design::FORM_CONTROL_HEIGHT.to_pixels(rem));
+                assert!(
+                    add_bounds.bottom() <= close_bounds.top() - px(14.),
+                    "variable-add clipped above footer ({win_w}x{win_h} dark={dark} font={font_px}): add={add_bounds:?} close={close_bounds:?}"
+                );
+                assert!(close_bounds.bottom() <= surface.bounds().bottom());
+                assert!(close_bounds.bottom() <= px(win_h));
+
+                window
+                    .within("gpui_component::dialog::footer::DialogFooter")
+                    .click("close", cx);
+                assert!(!window.has_active_dialog(cx));
+            })
+            .expect("verify variables dialog");
+        }
     }
 }

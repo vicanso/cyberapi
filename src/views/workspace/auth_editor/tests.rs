@@ -276,12 +276,9 @@ async fn device_authorize_dialog_renders_user_code_and_verification_url_in_light
                             rem,
                             view_for_dialog.clone(),
                         )))
-                        .footer(
-                            gpui_kit::component::dialog::DialogFooter::new().child(
-                                gpui_kit::component::dialog::DialogClose::new()
-                                    .trigger(|b| b.label(t!("editor.auth_authorize_cancel").to_string())),
-                            ),
-                        )
+                        .footer(crate::views::design::dialog_close_footer(
+                            t!("editor.auth_authorize_cancel").to_string(),
+                        ))
                 });
                 (view, rx)
             })

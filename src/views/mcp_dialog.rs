@@ -15,7 +15,6 @@ use cyberapi_core::Timestamp;
 use cyberapi_core::directory::{MCP_TOKEN_DAYS, McpToken, NewMcpToken, valid_token_name};
 use cyberapi_core::format::days_until;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
@@ -47,10 +46,7 @@ pub fn open_mcp_dialog(window: &mut Window, cx: &mut App) {
             .title(t!("mcp.title").to_string())
             .w(px(620.))
             .child(crate::views::dialog_body(view.clone()))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(t!("common.close").to_string()))),
-            )
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // No button confirms: Enter closes nothing.
             .on_ok(|_, _, _| false)
     });

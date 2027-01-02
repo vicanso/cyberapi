@@ -6,7 +6,6 @@ use cyberapi_service::{DeviceGrant, DevicePollStep, Sender, poll_device_once};
 use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -48,8 +47,8 @@ pub(super) fn open_device_dialog(
             .title(t!("editor.auth_device_dialog_title").to_string())
             .w(rems(33.).to_pixels(rem))
             .child(crate::views::dialog_body(fixed_rem(rem, view.clone())))
-            .footer(DialogFooter::new().child(
-                DialogClose::new().trigger(|button| button.label(t!("editor.auth_authorize_cancel").to_string())),
+            .footer(crate::views::design::dialog_close_footer(
+                t!("editor.auth_authorize_cancel").to_string(),
             ))
             .on_ok(|_, _, _| false)
     });

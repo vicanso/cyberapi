@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, WindowEx
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div, px, rems,
+    Pixels, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::rc::Rc;
@@ -50,6 +50,7 @@ pub fn open_access_dialog(
             .title(title.clone())
             .w(px(640.))
             .child(crate::views::dialog_body(editor.clone()))
+            .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // Enter is a field's own, not the dialog's to close on.
             .on_ok(|_, _, _| false)
     });
@@ -184,33 +185,14 @@ impl AccessEditor {
                     }),
             )
     }
-}
-
-impl Render for AccessEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+    fn grant_candidates(&self, owner: Option<&TeamId>, grants: &[Grant], cx: &App) -> Vec<(Grantee, String)> {
         let state = self.state.read(cx);
-        let teams = state.me().map(|me| me.teams.clone()).unwrap_or_default();
-        let me = state.me().map(|me| me.account.id.clone());
-        let grants: Vec<Grant> = state
-            .grants(&self.collection.id)
-            .map(<[Grant]>::to_vec)
-            .unwrap_or_default();
-        let owner = self.collection.owner.clone();
-        let owner_name = teams
-            .iter()
-            .find(|team| Some(&team.id) == owner.as_ref())
-            .map(|team| team.name.clone())
-            .unwrap_or_else(|| t!("access.other_team").to_string());
-        let team_options: Vec<(TeamId, String)> =
-            teams.iter().map(|team| (team.id.clone(), team.name.clone())).collect();
-        // Whom it can still be shared with: not its own team, not the
-        // reader, not who has it already.
+        let teams = state.me().map(|me| me.teams.as_slice()).unwrap_or(&[]);
+        let me = state.me().map(|me| &me.account.id);
         let shared = |grantee: &Grantee| grants.iter().any(|grant| &grant.grantee == grantee);
         let mut candidates: Vec<(Grantee, String)> = teams
             .iter()
-            .filter(|team| Some(&team.id) != owner.as_ref() && !team.personal)
+            .filter(|team| Some(&team.id) != owner && !team.personal)
             .map(|team| {
                 (
                     Grantee::Team(team.id.clone()),
@@ -223,7 +205,7 @@ impl Render for AccessEditor {
             state
                 .accounts()
                 .iter()
-                .filter(|account| !account.disabled && Some(&account.id) != me.as_ref())
+                .filter(|account| !account.disabled && Some(&account.id) != me)
                 .map(|account| {
                     (
                         Grantee::Account(account.id.clone()),
@@ -232,14 +214,95 @@ impl Render for AccessEditor {
                 })
                 .filter(|(grantee, _)| !shared(grantee)),
         );
+        candidates
+    }
+
+    fn grants_list_max_h(&self, window: &Window, cx: &App) -> Pixels {
+        let rem = cx.theme().font_size;
+        let reserve = px(185.) + rem * if self.moving.is_some() { 18.5 } else { 11.2 };
+        (window.bounds().size.height - reserve).clamp(px(72.), px(240.))
+    }
+
+    fn render_add_grant_bar(&self, candidates: Vec<(Grantee, String)>, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self
             .add
             .as_ref()
             .and_then(|add| candidates.iter().find(|(grantee, _)| grantee == add))
             .map(|(_, label)| label.clone());
         let view = cx.entity().downgrade();
-        let names: Vec<(TeamId, String)> = team_options.clone();
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(pick(
+                "grant-add-who",
+                chosen.unwrap_or_else(|| t!("access.pick").to_string()),
+                candidates,
+                self.add.clone(),
+                false,
+                {
+                    let view = view.clone();
+                    move |grantee, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.add = Some(grantee);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(pick(
+                "grant-add-role",
+                i18n::collection_role(self.add_role),
+                roles(),
+                Some(self.add_role),
+                false,
+                move |role, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.add_role = role;
+                        cx.notify();
+                    });
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                Button::new("grant-add")
+                    .primary()
+                    .label(t!("access.share").to_string())
+                    .disabled(self.add.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(grantee) = this.add.take() {
+                            let (collection, role) = (this.id(), this.add_role);
+                            this.state
+                                .update(cx, |state, cx| state.set_grant(collection, grantee, Some(role), cx));
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for AccessEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let state = self.state.read(cx);
+        let teams = state.me().map(|me| me.teams.clone()).unwrap_or_default();
+        let grants: Vec<Grant> = state
+            .grants(&self.collection.id)
+            .map(<[Grant]>::to_vec)
+            .unwrap_or_default();
+        let owner = self.collection.owner.clone();
+        let owner_name = teams
+            .iter()
+            .find(|team| Some(&team.id) == owner.as_ref())
+            .map(|team| team.name.clone())
+            .unwrap_or_else(|| t!("access.other_team").to_string());
+        let team_options: Vec<(TeamId, String)> =
+            teams.iter().map(|team| (team.id.clone(), team.name.clone())).collect();
+        let candidates = self.grant_candidates(owner.as_ref(), &grants, cx);
+        let view = cx.entity().downgrade();
+        let names = team_options.clone();
         let current_owner = owner.clone();
+        let grants_max_h = self.grants_list_max_h(window, cx);
         v_flex()
             .gap_3()
             .child(
@@ -247,8 +310,7 @@ impl Render for AccessEditor {
                     .gap_2()
                     .items_center()
                     .child(div().text_sm().w(rems(7.85)).child(t!("access.belongs_to").to_string()))
-                    .child(pick("access-owner", owner_name, team_options, owner.clone(), false, {
-                        let view = view.clone();
+                    .child(pick("access-owner", owner_name, team_options, owner, false, {
                         move |team: TeamId, _, cx| {
                             if Some(&team) == current_owner.as_ref() {
                                 return;
@@ -284,7 +346,7 @@ impl Render for AccessEditor {
             .child(
                 v_flex()
                     .id("grants")
-                    .max_h(px(240.))
+                    .max_h(grants_max_h)
                     .overflow_y_scrollbar()
                     .when(grants.is_empty(), |this| {
                         this.child(
@@ -302,53 +364,202 @@ impl Render for AccessEditor {
                             .map(|(index, grant)| self.render_grant(index, grant, cx).into_any_element()),
                     ),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(pick(
-                        "grant-add-who",
-                        chosen.unwrap_or_else(|| t!("access.pick").to_string()),
-                        candidates,
-                        self.add.clone(),
-                        false,
-                        {
-                            let view = view.clone();
-                            move |grantee, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.add = Some(grantee);
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    ))
-                    .child(pick(
-                        "grant-add-role",
-                        i18n::collection_role(self.add_role),
-                        roles(),
-                        Some(self.add_role),
-                        false,
-                        move |role, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.add_role = role;
-                                cx.notify();
-                            });
-                        },
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("grant-add")
-                            .primary()
-                            .label(t!("access.share").to_string())
-                            .disabled(self.add.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(grantee) = this.add.take() {
-                                    let (collection, role) = (this.id(), this.add_role);
-                                    this.state
-                                        .update(cx, |state, cx| state.set_grant(collection, grantee, Some(role), cx));
-                                }
-                            })),
-                    ),
-            )
+            .child(self.render_add_grant_bar(candidates, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyberapi_core::AccountId;
+    use cyberapi_core::access::TeamRole;
+    use cyberapi_core::directory::{
+        AccountInfo, IssuedMcpToken, McpToken, Me, Member, NewInvite, NewMcpToken, SessionInfo, Team, TeamPlace,
+    };
+    use cyberapi_core::{InviteId, McpTokenId};
+    use cyberapi_http::{HttpEngine, PreparedRequest, SendError, SendFuture};
+    use cyberapi_store::{AccountEdit, DirectoryStore, MemoryStore, StoreFuture};
+    use gpui_kit::component::{Root, Theme, ThemeMode};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use std::sync::Arc;
+
+    struct NoEngine;
+    impl HttpEngine for NoEngine {
+        fn send(&self, _: PreparedRequest) -> SendFuture {
+            Box::pin(async {
+                Err(SendError::Invalid {
+                    message: "unused".into(),
+                })
+            })
+        }
+    }
+
+    struct MockAccessDir;
+    impl DirectoryStore for MockAccessDir {
+        fn me(&self) -> StoreFuture<Me> {
+            Box::pin(async {
+                Ok(Me {
+                    account: AccountInfo {
+                        id: AccountId::new("a1"),
+                        name: "mgr".into(),
+                        display_name: "Manager".into(),
+                        admin: false,
+                        disabled: false,
+                        demo: false,
+                        active_sessions: 1,
+                    },
+                    teams: vec![Team {
+                        id: TeamId::new("t1"),
+                        name: "Core".into(),
+                        personal: false,
+                        role: TeamRole::Owner,
+                    }],
+                })
+            })
+        }
+        fn accounts(&self) -> StoreFuture<Vec<AccountInfo>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn create_team(&self, _: String) -> StoreFuture<Team> {
+            unreachable!()
+        }
+        fn rename_team(&self, _: TeamId, _: String) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn delete_team(&self, _: TeamId) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn members(&self, _: TeamId) -> StoreFuture<Vec<Member>> {
+            unreachable!()
+        }
+        fn set_member(&self, _: TeamId, _: AccountId, _: Option<TeamRole>) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn grants(&self, _: CollectionId) -> StoreFuture<Vec<Grant>> {
+            let list = (0..12)
+                .map(|i| Grant {
+                    grantee: Grantee::Account(AccountId::new(format!("g{i}"))),
+                    name: format!("User {i}"),
+                    role: CollectionRole::Editor,
+                })
+                .collect();
+            Box::pin(async move { Ok(list) })
+        }
+        fn set_grant(&self, _: CollectionId, _: Grantee, _: Option<CollectionRole>) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn transfer(&self, _: CollectionId, _: TeamId) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn invites(&self) -> StoreFuture<Vec<cyberapi_core::directory::Invite>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn create_invite(&self, _: Option<TeamPlace>) -> StoreFuture<NewInvite> {
+            unreachable!()
+        }
+        fn revoke_invite(&self, _: InviteId) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn update_account(&self, _: AccountId, _: AccountEdit) -> StoreFuture<AccountInfo> {
+            unreachable!()
+        }
+        fn reset_password(&self, _: AccountId, _: String) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn change_password(&self, _: String, _: String) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn mcp_tokens(&self) -> StoreFuture<Vec<McpToken>> {
+            unreachable!()
+        }
+        fn issue_mcp_token(&self, _: NewMcpToken) -> StoreFuture<IssuedMcpToken> {
+            unreachable!()
+        }
+        fn revoke_mcp_token(&self, _: McpTokenId) -> StoreFuture<()> {
+            unreachable!()
+        }
+        fn sessions(&self) -> StoreFuture<Vec<SessionInfo>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn revoke_session(&self, _: String) -> StoreFuture<()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn revoke_other_sessions(&self) -> StoreFuture<u32> {
+            Box::pin(async { Ok(0) })
+        }
+        fn revoke_account_sessions(&self, _: AccountId) -> StoreFuture<u32> {
+            Box::pin(async { Ok(0) })
+        }
+    }
+
+    struct BlankHost;
+    impl Render for BlankHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn access_dialog_footer_fits_at_900x600_at_18px(cx: &mut TestAppContext) {
+        let store = MemoryStore::new();
+        let extras = crate::Extras {
+            directory: Some(Arc::new(MockAccessDir)),
+            sign_out: Some(Arc::new(|| Box::pin(async {}))),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            AppStore::for_test_with(store.storage(), Arc::new(NoEngine), extras, cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            Theme::update(cx, |theme| {
+                theme.font_size = px(18.);
+            });
+        });
+        let collection = Collection {
+            id: CollectionId::new("c1"),
+            name: "Payments".into(),
+            owner: Some(TeamId::new("t1")),
+            role: CollectionRole::Manager,
+            ..Default::default()
+        };
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                window.set_rem_size(px(18.));
+                Root::new(cx.new(|_| BlankHost), window, cx)
+            })
+            .into();
+        cx.update_window(handle, |_, window, cx| {
+            open_access_dialog(collection, |_| {}, window, cx)
+        })
+        .expect("open access dialog");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let surface = window.find("surface");
+            let footer_close = window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .find("close");
+            let grant_add = window.find("grant-add");
+            let close_bounds = footer_close.bounds();
+            let add_bounds = grant_add.bounds();
+            assert!(footer_close.visible());
+            assert!(grant_add.visible());
+            assert!(close_bounds.size.width < px(160.));
+            assert_eq!(close_bounds.size.height, design::FORM_CONTROL_HEIGHT.to_pixels(px(18.)));
+            assert!(
+                add_bounds.bottom() <= close_bounds.top() - px(14.),
+                "grant-add clipped: add={add_bounds:?} close={close_bounds:?}"
+            );
+            assert!(close_bounds.bottom() <= surface.bounds().bottom());
+            assert!(close_bounds.bottom() <= px(600.));
+            window
+                .within("gpui_component::dialog::footer::DialogFooter")
+                .click("close", cx);
+            assert!(!window.has_active_dialog(cx));
+        })
+        .expect("verify access dialog at 900x600 18px");
     }
 }
