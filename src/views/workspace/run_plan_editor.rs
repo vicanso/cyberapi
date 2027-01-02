@@ -21,7 +21,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rems,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -349,6 +349,7 @@ impl RunPlanEditor {
     fn render_api_picker(&self, apis: &[TreeApiEntry], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.accent);
+        let wash = design::active_wash(cx);
         let needle = self.search.read(cx).value().trim().to_ascii_lowercase();
         let filtered: Vec<&TreeApiEntry> = apis
             .iter()
@@ -360,15 +361,19 @@ impl RunPlanEditor {
             })
             .collect();
         let no_match = filtered.is_empty();
-        let rows = filtered.into_iter().map(|entry| {
+        let rows = filtered.into_iter().enumerate().map(|(idx, entry)| {
             let api_id = entry.id.clone();
             h_flex()
+                .id(("plan-picker-row", idx))
+                .min_w_0()
+                .overflow_hidden()
                 .gap_2()
                 .px_1p5()
                 .py_1()
                 .items_center()
                 .rounded_sm()
                 .hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(wash))
                 .child(method_badge(entry.method, None, cx))
                 .child(ellipsis_cell(entry.shown.clone(), None, true))
                 .child(

@@ -63,6 +63,9 @@ pub(super) fn review_list_row(
     cx: &App,
 ) -> AnyElement {
     let accent = cx.theme().accent;
+    let hover = accent;
+    let selected_press = design::active_selected_bg(cx);
+    let wash = design::active_wash(cx);
     let border = subtle_hairline(cx);
     let muted = cx.theme().muted_foreground;
     let id = ElementId::Name(format!("review-row-{}", summary.id).into());
@@ -74,13 +77,14 @@ pub(super) fn review_list_row(
     div()
         .id(id)
         .w_full()
-        .cursor_pointer()
         .px_2p5()
         .py_2()
         .rounded(px(6.))
         .border_1()
         .border_color(if selected { cx.theme().primary } else { border })
         .when(selected, |row| row.bg(accent))
+        .hover(move |row| if selected { row } else { row.bg(hover) })
+        .active(move |row| row.bg(if selected { selected_press } else { wash }))
         .on_click(move |_, window, cx| on_select(window, cx))
         .test_support()
         .child(
@@ -95,6 +99,7 @@ pub(super) fn review_list_row(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
                                 .text_sm()
                                 .font_medium()
                                 .child(ellipsis_text(summary.title.clone())),
@@ -112,6 +117,7 @@ pub(super) fn review_list_row(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
                                 .child(ellipsis_text(summary.author_name.clone())),
                         )
                         .child(

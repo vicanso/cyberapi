@@ -251,6 +251,13 @@ async fn response_panel_renders_compact_summary_at_240px_and_18px_font(cx: &mut 
     assert!(!wide.ultra_tight);
     assert_eq!(wide.action_size(), Size::Small);
 
+    // At 12px UI font size, a 330px split column (~27.5 rem) still collapses
+    // into tight_bar/compact_assertions because the right action icons keep a 26px floor.
+    let small_font_narrow = SummaryLayout::for_panel(330.0, 12.0);
+    assert!(small_font_narrow.compact_assertions);
+    assert!(small_font_narrow.tight_bar);
+    assert!(!small_font_narrow.ultra_tight);
+
     cx.update(|cx| {
         let ok_200 = HttpResponse {
             status: Some(200),
@@ -463,4 +470,233 @@ async fn info_tab_shows_sent_host_override(cx: &mut TestAppContext) {
         assert!(window.try_find(("response-sent-host-override", 0usize)).is_some());
     })
     .expect("rendered sent host_override row");
+}
+
+struct SplitPanelHost {
+    columns: Entity<ResizableState>,
+    panel: Entity<ResponsePanel>,
+}
+
+impl gpui_kit::Render for SplitPanelHost {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+        use gpui_kit::{ParentElement as _, div};
+        h_resizable("summary-split")
+            .with_state(&self.columns)
+            .child(resizable_panel().child(div()))
+            .child(resizable_panel().child(self.panel.clone()))
+    }
+}
+
+#[gpui_kit::test]
+async fn response_summary_ellipsis_pills_fit_inside_status_slot_across_cjk_and_tight_widths(cx: &mut TestAppContext) {
+    use gpui_kit::component::Theme;
+
+    let store = MemoryStore::new();
+    let storage = store.storage();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::update(cx, |theme| theme.font_size = px(18.));
+        AppStore::init(
+            storage.clone(),
+            Arc::new(NoEngine),
+            AppPrefs::default(),
+            Extras::default(),
+            cx,
+        );
+    });
+    let collection = pollster::block_on(storage.collections().create(NewCollection {
+        name: "summary".into(),
+        ..Default::default()
+    }))
+    .expect("create collection");
+    let inserted =
+        pollster::block_on(storage.tree().create_api(collection.id.clone(), None, "orders".into())).expect("api");
+    let api_id = inserted.item.id;
+    let compressed_resp = pollster::block_on(storage.history().add(
+        HttpResponse {
+            collection: collection.id.clone(),
+            api: api_id.clone(),
+            status: Some(200),
+            latency: std::time::Duration::from_millis(142),
+            headers: vec![("content-encoding".into(), "gzip".into())],
+            body_size: 128,
+            body: br#"{"ok":true,"message":"compressed payload with long text"}"#.repeat(20),
+            ..Default::default()
+        },
+        10,
+    ))
+    .expect("add compressed response");
+    let failed_resp = pollster::block_on(storage.history().add(
+        HttpResponse {
+            collection: collection.id.clone(),
+            api: api_id.clone(),
+            status: None,
+            latency: std::time::Duration::from_millis(320),
+            error: Some("connection refused".into()),
+            ..Default::default()
+        },
+        10,
+    ))
+    .expect("add failed response");
+    pollster::block_on(storage.tree().save_request(
+        collection.id.clone(),
+        api_id.clone(),
+        HttpRequest {
+            uri: "https://api.test/orders".into(),
+            assertions: vec![Assertion {
+                enabled: true,
+                subject: Subject::Status,
+                op: Op::Equals,
+                expected: "200".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ))
+    .expect("save request");
+
+    let sender = Sender {
+        storage,
+        engine: Arc::new(NoEngine),
+        files: Arc::new(NoFiles("no files")),
+        env: Arc::new(cyberapi_core::template::NoEnv("no env")),
+        op: Arc::new(cyberapi_core::template::NoOp("no op")),
+        user_agent: "CyberAPI/test".into(),
+        timeouts: Timeouts::default(),
+        sending: SendPrefs::default(),
+        inherited: Default::default(),
+        environment: None,
+        tokens: Default::default(),
+        secrets: Default::default(),
+        runtime: Vec::new(),
+        cookie_scope: Default::default(),
+        scripts: Default::default(),
+    };
+    let workspace = cx.new(|cx| WorkspaceState::new(sender, collection, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.select(&api_id, cx));
+    cx.run_until_parked();
+    let api = workspace.read_with(cx, |ws, _| ws.api().expect("api").clone());
+    api.update(cx, |api, cx| api.choose_response(&compressed_resp.id, cx));
+    cx.run_until_parked();
+
+    let mut panel_slot: Option<Entity<ResponsePanel>> = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(860.), px(600.)), |window, cx| {
+            window.set_rem_size(px(18.));
+            let columns = cx.new(|_| ResizableState::default());
+            let panel = cx.new(|cx| {
+                let mut panel = ResponsePanel::new(workspace.clone(), api.clone(), window, cx);
+                panel.set_column_slot(super::super::column_slot::ColumnSlot::workspace(columns.clone(), 1), cx);
+                panel
+            });
+            panel_slot = Some(panel.clone());
+            Root::new(cx.new(|_| SplitPanelHost { columns, panel }), window, cx)
+        })
+        .into();
+    let _panel = panel_slot.expect("panel");
+    cx.run_until_parked();
+
+    // 1. Medium-narrow split (~430px = 23.9rem at 18px): compressed CJK size + assertions stay within slot.
+    cx.update_window(window, |_, window, cx| {
+        window.set_rem_size(px(18.));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let slot = window.find("response-summary-status").bounds();
+        let status = window.find("response-status").bounds();
+        let latency = window.find("response-latency").bounds();
+        let size_el = window.find("response-size").bounds();
+        let assertions = window.find("response-assertions").bounds();
+        assert!(status.size.width > px(0.) && status.right() <= slot.right() + px(0.5));
+        assert!(latency.size.width > px(0.) && latency.right() <= slot.right() + px(0.5));
+        assert!(size_el.size.width > px(0.) && size_el.right() <= slot.right() + px(0.5));
+        assert!(assertions.size.width > px(0.) && assertions.right() <= slot.right() + px(0.5));
+    })
+    .expect("medium-narrow summary check");
+
+    // 2. Tight bar (680px window -> ~340px = 18.9rem at 18px): status + latency + assertions fit cleanly.
+    cx.update_window(window, |_, window, cx| {
+        window.resize(size(px(680.), px(600.)));
+        window.set_rem_size(px(18.));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let slot = window.find("response-summary-status").bounds();
+        let status = window.find("response-status").bounds();
+        let latency = window.find("response-latency").bounds();
+        let assertions = window.find("response-assertions").bounds();
+        assert!(status.size.width > px(0.) && status.right() <= slot.right() + px(0.5));
+        assert!(latency.size.width > px(0.) && latency.right() <= slot.right() + px(0.5));
+        assert!(assertions.size.width > px(0.) && assertions.right() <= slot.right() + px(0.5));
+    })
+    .expect("tight-bar summary check");
+
+    // 3. Ultra-tight bar (480px window -> ~240px = 13.3rem at 18px).
+    api.update(cx, |api, cx| api.choose_response(&failed_resp.id, cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.resize(size(px(480.), px(600.)));
+        window.set_rem_size(px(18.));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let slot = window.find("response-summary-status").bounds();
+        let status = window.find("response-status").bounds();
+        assert!(status.size.width > px(0.) && status.right() <= slot.right() + px(0.5));
+    })
+    .expect("ultra-tight failed status check");
+
+    // 4. Direct CJK pill check without mutating process-global rust_i18n locale.
+    struct CjkPillsHost;
+    impl gpui_kit::Render for CjkPillsHost {
+        fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::component::ActiveTheme as _;
+            use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _, div};
+            let color = cx.theme().danger;
+            div()
+                .id("cjk-pill-box")
+                .w(px(96.))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .test_support()
+                .child(super::summary::status_pill(
+                    "cjk-status-pill",
+                    "请求失败 · 连接超时".into(),
+                    None,
+                    color,
+                ))
+                .child(
+                    div()
+                        .id("cjk-assert-wrap")
+                        .min_w_0()
+                        .max_w_full()
+                        .overflow_hidden()
+                        .test_support()
+                        .child(super::summary::assertion_pill(
+                            2,
+                            3,
+                            "断言检查结果 2/3".into(),
+                            false,
+                            color,
+                        )),
+                )
+        }
+    }
+    let cjk_win: AnyWindowHandle = cx
+        .open_window(size(px(200.), px(120.)), |window, cx| {
+            window.set_rem_size(px(18.));
+            Root::new(cx.new(|_| CjkPillsHost), window, cx)
+        })
+        .into();
+    cx.run_until_parked();
+    cx.update_window(cjk_win, |_, window, cx| {
+        window.render_frame(cx);
+        let box_b = window.find("cjk-pill-box").bounds();
+        let st_b = window.find("cjk-status-pill").bounds();
+        let as_b = window.find("cjk-assert-wrap").bounds();
+        assert!(st_b.size.width > px(0.) && st_b.right() <= box_b.right() + px(0.5));
+        assert!(as_b.size.width > px(0.) && as_b.right() <= box_b.right() + px(0.5));
+    })
+    .expect("cjk pills constrained cleanly");
 }

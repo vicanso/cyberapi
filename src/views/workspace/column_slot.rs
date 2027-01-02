@@ -41,23 +41,23 @@ impl ColumnSlot {
         self.columns.as_ref()
     }
 
-    /// Current column width in `rem`, falling back to the initial split geometry
-    /// on the first frame before `ResizableState` records measured pixel sizes.
-    pub(super) fn width_rems(&self, window: &Window, cx: &App) -> f32 {
-        let Some(columns) = &self.columns else {
-            return 36.0;
-        };
+    /// Current column width in pixels, falling back to the initial split
+    /// geometry on the first frame before `ResizableState` records measured sizes.
+    pub(super) fn width_px(&self, window: &Window, cx: &App) -> f32 {
         let rem = f32::from(window.rem_size()).max(12.0);
+        let Some(columns) = &self.columns else {
+            return 36.0 * rem;
+        };
         if let Some(size) = columns.read(cx).sizes().get(self.index) {
             let px_w = f32::from(*size);
             if px_w > 0.0 {
-                return px_w / rem;
+                return px_w;
             }
         }
         let prefs = AppStore::global(cx).state().read(cx).prefs().columns;
         let ratio = prefs.editor_ratio.clamp(0.2, 0.8);
         let viewport = f32::from(window.viewport_size().width);
-        let px_w = if self.apart {
+        if self.apart {
             let ed = (viewport * ratio).max(280.0);
             let resp = (viewport - ed).max(240.0);
             if self.index == 0 { ed } else { resp }
@@ -65,7 +65,13 @@ impl ColumnSlot {
             let rest = (viewport - prefs.tree).max(400.0);
             let ed = rest * ratio;
             if self.index == 0 { ed } else { rest - ed }
-        };
-        px_w / rem
+        }
+    }
+
+    /// Current column width in `rem`, falling back to the initial split geometry
+    /// on the first frame before `ResizableState` records measured pixel sizes.
+    pub(super) fn width_rems(&self, window: &Window, cx: &App) -> f32 {
+        let rem = f32::from(window.rem_size()).max(12.0);
+        self.width_px(window, cx) / rem
     }
 }

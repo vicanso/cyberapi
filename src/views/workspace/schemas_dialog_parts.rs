@@ -153,32 +153,43 @@ fn render_sidebar_item(
 ) -> AnyElement {
     let theme = cx.theme();
     let (muted, hover, accent) = (theme.muted_foreground, theme.accent, theme.primary);
-    let wash = crate::views::design::active_wash(cx);
+    let selected_press = design::active_selected_bg(cx);
+    let wash = design::active_wash(cx);
     let pick_name = name.clone();
     div()
         .id(("schema-row", idx))
         .px_2()
         .py_1p5()
         .rounded_md()
-        .cursor_pointer()
         .border_l_2()
         .border_color(if is_active {
             accent
         } else {
             gpui_kit::transparent_black()
         })
-        .when(is_active, |row| row.bg(wash))
-        .hover(move |s| s.bg(hover))
+        .when(is_active, |row| row.bg(hover))
+        .hover(move |s| if is_active { s } else { s.bg(hover) })
+        .active(move |s| s.bg(if is_active { selected_press } else { wash }))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.select_schema(Some(pick_name.clone()), window, cx);
         }))
         .child(
             v_flex()
+                .min_w_0()
                 .gap_0p5()
-                .child(div().text_sm().font_medium().child(crate::views::ellipsis_text(name)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_sm()
+                        .font_medium()
+                        .child(crate::views::ellipsis_text(name)),
+                )
                 .when(!desc.trim().is_empty(), |col| {
                     col.child(
                         div()
+                            .min_w_0()
+                            .overflow_hidden()
                             .text_xs()
                             .text_color(muted)
                             .child(crate::views::ellipsis_text(desc)),
@@ -508,6 +519,7 @@ fn render_preview_drawer(view: &SchemasDialogView, cx: &mut Context<SchemasDialo
 fn render_usages_section(view: &SchemasDialogView, cx: &mut Context<SchemasDialogView>) -> AnyElement {
     let theme = cx.theme();
     let (muted, hover) = (theme.muted_foreground, theme.accent);
+    let wash = design::active_wash(cx);
     let count = view.usages_cache.len();
     let usages = view.usages_cache.clone();
 
@@ -547,13 +559,15 @@ fn render_usages_section(view: &SchemasDialogView, cx: &mut Context<SchemasDialo
                             };
                             h_flex()
                                 .id(("schema-usage", idx))
+                                .min_w_0()
+                                .overflow_hidden()
                                 .gap_2()
                                 .items_center()
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded_sm()
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
+                                .active(move |s| s.bg(wash))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(id) = &target_api {
                                         this.workspace.update(cx, |ws, cx| ws.select(id, cx));
@@ -561,8 +575,15 @@ fn render_usages_section(view: &SchemasDialogView, cx: &mut Context<SchemasDialo
                                         this.select_schema(Some(schema_name.clone()), window, cx);
                                     }
                                 }))
-                                .child(div().text_xs().font_medium().child(usage.label))
-                                .child(div().text_xs().text_color(muted).child(kind_text))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_xs()
+                                        .font_medium()
+                                        .child(crate::views::ellipsis_text(usage.label)),
+                                )
+                                .child(div().flex_none().text_xs().text_color(muted).child(kind_text))
                         })),
                 )
                 .into_any_element()

@@ -281,6 +281,8 @@ impl AiActionDialog {
                                 .child(t!("ai.assert_untested").to_string()),
                         };
                         h_flex()
+                            .min_w_0()
+                            .overflow_hidden()
                             .px_2p5()
                             .py_1p5()
                             .gap_2()
@@ -301,11 +303,11 @@ impl AiActionDialog {
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .overflow_hidden()
                                     .text_xs()
-                                    .truncate()
-                                    .child(describe_assertion(&item.assertion)),
+                                    .child(crate::views::ellipsis_text(describe_assertion(&item.assertion))),
                             )
-                            .child(badge)
+                            .child(div().flex_none().child(badge))
                     })),
             )
             .child(

@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, ClipboardItem, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -34,12 +34,21 @@ pub(super) struct SummaryLayout {
 }
 
 impl SummaryLayout {
+    #[cfg(test)]
     pub(super) fn for_rems(col_rems: f32) -> Self {
+        Self::for_panel(col_rems * 18.0, 18.0)
+    }
+
+    /// Computes responsive collapse thresholds using both `rem`-relative and
+    /// physical pixel widths (since right-side icon buttons keep a `26px` floor
+    /// even at `12px` UI font size).
+    pub(super) fn for_panel(col_px: f32, rem_px: f32) -> Self {
+        let col_rems = col_px / rem_px.max(12.0);
         Self {
-            compact_assertions: col_rems < 26.0,
-            tight_bar: col_rems < 21.5,
-            ultra_tight: col_rems < 16.0,
-            compact_restore: col_rems < 28.0,
+            compact_assertions: col_rems < 26.0 || col_px < 440.0,
+            tight_bar: col_rems < 21.5 || col_px < 360.0,
+            ultra_tight: col_rems < 16.0 || col_px < 260.0,
+            compact_restore: col_rems < 28.0 || col_px < 460.0,
         }
     }
 
@@ -55,7 +64,10 @@ impl super::ResponsePanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let layout = SummaryLayout::for_rems(self.column_slot.width_rems(window, cx));
+        let layout = SummaryLayout::for_panel(
+            self.column_slot.width_px(window, cx),
+            f32::from(window.rem_size()).max(12.0),
+        );
         let status = self.render_summary_status(response, layout, cx);
         let actions = self.render_summary_actions(response, layout, cx);
 
@@ -70,10 +82,12 @@ impl super::ResponsePanel {
             .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 div()
+                    .id("response-summary-status")
                     .flex_1()
                     .flex_basis(px(0.))
                     .min_w_0()
                     .overflow_hidden()
+                    .test_support()
                     .child(status),
             )
             .child(actions)
@@ -132,8 +146,16 @@ impl super::ResponsePanel {
                     status_color(status, cx),
                 ))
             })
-            .child(Spinner::new().small())
-            .child(div().min_w_0().truncate().text_sm().text_color(muted).child(text))
+            .child(div().flex_none().child(Spinner::new().small()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(crate::views::ellipsis_text(text)),
+            )
             .into_any_element()
     }
 
@@ -192,15 +214,16 @@ impl super::ResponsePanel {
                     div()
                         .id("response-latency")
                         .min_w_0()
-                        .when(!layout.tight_bar, |el| el.flex_none().whitespace_nowrap())
-                        .when(layout.tight_bar, |el| el.truncate())
+                        .overflow_hidden()
+                        .when(!layout.tight_bar, |el| el.flex_none())
                         .text_color(muted)
                         .when_some(latency_tip, |el, tip| {
                             el.tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                             })
                         })
-                        .child(latency_text),
+                        .test_support()
+                        .child(crate::views::ellipsis_text(latency_text)),
                 )
             })
             .children(show_inline_size.then_some(size).flatten().map(|size| {
@@ -208,24 +231,19 @@ impl super::ResponsePanel {
                 div()
                     .id("response-size")
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
                     .text_color(muted)
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
-                    .child(size)
+                    .test_support()
+                    .child(crate::views::ellipsis_text(size))
             }))
             .children(checked)
             .into_any_element()
     }
 
-    fn render_assertion_badge(
-        &self,
-        passed: usize,
-        total: usize,
-        compact: bool,
-        cx: &App,
-    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    fn render_assertion_badge(&self, passed: usize, total: usize, compact: bool, cx: &App) -> AnyElement {
         let color = if passed == total {
             cx.theme().green
         } else {
@@ -237,6 +255,7 @@ impl super::ResponsePanel {
         div()
             .id("response-assertions")
             .min_w_0()
+            .max_w_full()
             .overflow_hidden()
             .rounded_full()
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -249,7 +268,9 @@ impl super::ResponsePanel {
                     workspace.set_tab(&api, cyberapi_core::prefs::RequestTab::Assertions, cx)
                 });
             })
+            .test_support()
             .child(assertion_pill(passed, total, label, compact, color))
+            .into_any_element()
     }
 
     fn render_summary_actions(
@@ -541,7 +562,7 @@ fn action_button(id: &'static str, layout: SummaryLayout) -> Button {
 
 /// A status badge in its colour; truncates cleanly rather than slicing mid-glyph
 /// when ultra-narrow.
-fn status_pill(id: &'static str, text: String, tooltip: Option<String>, color: Hsla) -> AnyElement {
+pub(super) fn status_pill(id: &'static str, text: String, tooltip: Option<String>, color: Hsla) -> AnyElement {
     h_flex()
         .id(id)
         .flex_none()
@@ -558,13 +579,19 @@ fn status_pill(id: &'static str, text: String, tooltip: Option<String>, color: H
         .when_some(tooltip, |el, tip| {
             el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         })
-        .child(div().min_w_0().truncate().child(text))
+        .test_support()
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .child(crate::views::ellipsis_text(text)),
+        )
         .into_any_element()
 }
 
 /// Assertion summary pill: keeps the full `"Assertions N/M"` label on wide
 /// panes and switches to a vector icon + `"N/M"` count when the column is narrow.
-fn assertion_pill(passed: usize, total: usize, label: String, compact: bool, color: Hsla) -> AnyElement {
+pub(super) fn assertion_pill(passed: usize, total: usize, label: String, compact: bool, color: Hsla) -> AnyElement {
     let icon = if passed == total {
         IconName::Check
     } else {
@@ -580,9 +607,21 @@ fn assertion_pill(passed: usize, total: usize, label: String, compact: bool, col
             el.px_1p5()
                 .gap_1()
                 .child(Icon::new(icon).xsmall().flex_none().text_color(color))
-                .child(div().min_w_0().truncate().child(format!("{passed}/{total}")))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(crate::views::ellipsis_text(format!("{passed}/{total}"))),
+                )
         })
-        .when(!compact, |el| el.px_2().child(div().min_w_0().truncate().child(label)))
+        .when(!compact, |el| {
+            el.px_2().child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(crate::views::ellipsis_text(label)),
+            )
+        })
         .items_center()
         .rounded_full()
         .bg(color.opacity(0.16))
