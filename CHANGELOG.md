@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.11.0](https://github.com/vicanso/cyberapi/compare/v0.10.0..v0.11.0) - 2027-01-02
+
+### ⛰️  Features
+
+- *(api)* Add API lifecycle status, custom tags, filtering, and OpenAPI sync - ([6fa0bb4](https://github.com/vicanso/cyberapi/commit/6fa0bb4e00e73c95e6149459dae1617cb369fd81))
+- *(auth)* Add login session management and admin session revocation - ([9c6873e](https://github.com/vicanso/cyberapi/commit/9c6873e1e8f06f98397d4319baa3195de50a4a30))
+- *(cli)* Support running server projects directly via MCP tokens - ([2f398ae](https://github.com/vicanso/cyberapi/commit/2f398ae7fd5f2dcfadc771b95e3b39594492e291))
+- *(collab)* Add lightweight change reviews for server projects - ([369ada1](https://github.com/vicanso/cyberapi/commit/369ada15150dbf28ab03c91d5bc0891894102413))
+- *(docs)* Expand g()/get() response refs into readable placeholders and descriptions - ([4d2b48a](https://github.com/vicanso/cyberapi/commit/4d2b48a0735d4a8617f8b383a6f50a9962defc6b))
+- *(load)* Add ramp-up, run-plan scenarios, sampled assertions, CSV export, and 200 concurrency - ([0f6a9e6](https://github.com/vicanso/cyberapi/commit/0f6a9e6633f9262516f669e12a62be491a4b0288))
+- *(net)* Add custom host mappings (--resolve) for desktop and CLI - ([c69c21f](https://github.com/vicanso/cyberapi/commit/c69c21f9a45cbdb08f8d18ebe22ec79a7ef8a2ff))
+- *(runner)* Add saved run plans with custom step ordering and skip conditions - ([e31a9ca](https://github.com/vicanso/cyberapi/commit/e31a9ca8dab9829f02f4c9df2175aa052efb08c0))
+- *(schema)* Add project shared JSON Schema components with $ref resolution and OpenAPI sync - ([e49a6b7](https://github.com/vicanso/cyberapi/commit/e49a6b706ba4bf73a7419830486361d5e48a28a3))
+- *(ui)* Apply Apple design polish, fluid springs, scroll bounce, and Round 13 inspection log - ([52066a8](https://github.com/vicanso/cyberapi/commit/52066a877e3467d88b0001686c5a7755e2dc41d0))
+- *(ui)* Complete list press feedback, CJK ellipsis coverage, and Round 12 inspection log - ([aad1af9](https://github.com/vicanso/cyberapi/commit/aad1af9841dac7e24eb7bd587233394c7cf26443))
+- *(ui)* Unify secondary sub-toolbars and list actions on compact control tier - ([5e9e82a](https://github.com/vicanso/cyberapi/commit/5e9e82a98ebcc20e8d604ade4bccf3833a654ecb))
+- *(ui)* Unify control heights across forms, dialogs, and compact toolbars - ([55bcfbe](https://github.com/vicanso/cyberapi/commit/55bcfbe4cd506e2b46a2fcb823f5eb40a51e6986))
+- *(ui)* Scale dialogs in rems, wrap secondary toolbars, balance modal footers, and polish password focus - ([0576e8a](https://github.com/vicanso/cyberapi/commit/0576e8aa3989268218af59e452a52523e6f8401e))
+- *(ui)* Refine docs fields table, align JSON tree keys, wrap gRPC toolbar, and polish auth/password controls - ([52db709](https://github.com/vicanso/cyberapi/commit/52db70966f81c245d825eb42d97bc38957bc22b2))
+- *(ui)* Align event stream columns, scale completion popups and admin tables, and finish CJK ellipsis - ([d16a511](https://github.com/vicanso/cyberapi/commit/d16a5118f2fa895add07a72eb30c8f35b42b24f5))
+- *(ui)* Scale secondary table columns in rems, wrap dialog bodies, and complete CJK ellipsis coverage - ([839d3e7](https://github.com/vicanso/cyberapi/commit/839d3e77f7a81b68f8a1c04fe65dc34453276933))
+- *(ui)* Polish secondary controls, unify CJK ellipsis truncation, and stack narrow assertions - ([47398e2](https://github.com/vicanso/cyberapi/commit/47398e232c7b42ad91040beb0dbf70617b8cf039))
+- *(ui)* Enlarge click targets, refine visual hierarchy, and calibrate dark surfaces - ([b563061](https://github.com/vicanso/cyberapi/commit/b56306113943479f0cb1e0b12d482537b5ae5064))
+
+### 🐛 Bug Fixes
+
+- *(ui)* Align same-row toolbar heights and wrapping across body, docs, and run plan views - ([ef3a752](https://github.com/vicanso/cyberapi/commit/ef3a7523c5c0b33bb5abe59360f54e67aad1bcab))
+- *(ui)* Scale remaining modal widths and labels in rems with narrow-viewport clamping - ([bcc3f85](https://github.com/vicanso/cyberapi/commit/bcc3f8538a30c3a2390b0ab54f36a0cf1f7c2d98))
+- *(ui)* Unify modal footer close button sizing and hierarchy across dialogs - ([5fa2aff](https://github.com/vicanso/cyberapi/commit/5fa2aff1ce25df11338621dc87f109ceda211fe4))
+- Fix workflow - ([554a428](https://github.com/vicanso/cyberapi/commit/554a42819966d3dd4996611a7bbd2c90b41ae8f1))
+
+### 🚜 Refactor
+
+- Split oversized modules ahead of roadmap features - ([722a408](https://github.com/vicanso/cyberapi/commit/722a4083ac2017b0ff702d12d2c001c552efd79c))
+
+### ⚡ Performance
+
+- *(web)* Fingerprint icon directory for immutable caching - ([67aa712](https://github.com/vicanso/cyberapi/commit/67aa71294bde7ba580a2b90d2660958c4c596227))
+- *(web)* Precompress assets with brotli, fingerprint bundle filenames, and drop embedded about icon - ([d3ac0a5](https://github.com/vicanso/cyberapi/commit/d3ac0a5ce0e7e855785ec10fcd2e4ec7c43444d1))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(dist)* Add Windows ARM64 desktop packaging and distribution manifests - ([e5a0368](https://github.com/vicanso/cyberapi/commit/e5a036895c5f2a50c24d34d6bd93fae5880ab2c8))
+
 ## [0.10.0](https://github.com/vicanso/cyberapi/compare/v0.9.1..v0.10.0) - 2026-12-26
 
 ### ⛰️  Features

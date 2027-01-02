@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-bridge"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2085,7 +2085,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-cli"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "axum",
  "clap",
@@ -2103,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "hmac",
@@ -2133,7 +2133,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-gui"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-lock",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-http"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-script"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "cyberapi-core",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-service"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cyberapi-core",
  "cyberapi-http",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-store"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cyberapi-core",
  "cyberapi-store",
@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-store-bridge"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cyberapi-core",
  "cyberapi-http",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-store-sql"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.23.1",
@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-store-turso"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-lock",
  "cyberapi-core",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "cyberapi-web"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cyberapi-core",
  "cyberapi-gui",
