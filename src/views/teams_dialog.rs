@@ -6,6 +6,7 @@
 
 use crate::i18n;
 use crate::states::{AppStore, DirectoryDone, DirectoryEvent, DirectoryState};
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::invites::{copy_link, invites_section};
 use crate::views::pick::pick;
@@ -17,7 +18,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -297,11 +298,10 @@ impl TeamsEditor {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(&self.new_team).small()))
+                    .child(div().flex_1().child(design::form_input(Input::new(&self.new_team))))
                     .child(
                         Button::new("team-create")
                             .primary()
-                            .small()
                             .icon(IconName::Plus)
                             .tooltip(t!("teams.create").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
@@ -345,21 +345,22 @@ impl TeamsEditor {
                         this.child(div().text_xs().text_color(muted).child(t!("teams.you").to_string()))
                     }),
             )
-            .child(pick(
-                ("member-role", index),
-                i18n::team_role(member.role),
-                roles_given_by(team.role),
-                Some(member.role),
-                !changeable,
-                move |role, _, cx| {
-                    let (team, account) = (team_id.clone(), account.clone());
-                    state.update(cx, |state, cx| state.set_member(team, account, Some(role), cx));
-                },
-            ))
             .child(
-                Button::new(("member-remove", index))
-                    .ghost()
-                    .small()
+                pick(
+                    ("member-role", index),
+                    i18n::team_role(member.role),
+                    roles_given_by(team.role),
+                    Some(member.role),
+                    !changeable,
+                    move |role, _, cx| {
+                        let (team, account) = (team_id.clone(), account.clone());
+                        state.update(cx, |state, cx| state.set_member(team, account, Some(role), cx));
+                    },
+                )
+                .compact(),
+            )
+            .child(
+                design::compact_icon_button(Button::new(("member-remove", index)).ghost())
                     .icon(IconName::Close)
                     .tooltip(t!("teams.remove").to_string())
                     .disabled(!changeable)
@@ -389,7 +390,10 @@ impl TeamsEditor {
             .map(|(_, label)| label.clone());
         let adds = !team.personal && team.role >= TeamRole::Admin;
         let title: AnyElement = match &self.name {
-            Some(input) => div().flex_1().child(Input::new(input).small()).into_any_element(),
+            Some(input) => div()
+                .flex_1()
+                .child(design::compact_input(Input::new(input)))
+                .into_any_element(),
             None => div()
                 .flex_1()
                 .min_w_0()
@@ -412,9 +416,7 @@ impl TeamsEditor {
                     .child(title)
                     .when(!team.personal, |this| {
                         this.child(
-                            Button::new("team-leave")
-                                .outline()
-                                .small()
+                            design::compact_button(Button::new("team-leave").outline())
                                 .label(t!("teams.leave").to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let (team, me) = (leave_team.clone(), me.clone());
@@ -431,9 +433,7 @@ impl TeamsEditor {
                     })
                     .when(!team.personal && team.role == TeamRole::Owner, |this| {
                         this.child(
-                            Button::new("team-delete")
-                                .outline()
-                                .small()
+                            design::compact_button(Button::new("team-delete").outline())
                                 .label(t!("teams.delete").to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let team = delete_team.clone();
@@ -513,7 +513,6 @@ impl TeamsEditor {
                             let invite_team = team.id.clone();
                             Button::new("member-invite")
                                 .outline()
-                                .small()
                                 .label(t!("teams.invite").to_string())
                                 .tooltip(t!("teams.invite_hint").to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -527,7 +526,6 @@ impl TeamsEditor {
                         .child(
                             Button::new("member-add")
                                 .primary()
-                                .small()
                                 .label(t!("teams.add_member").to_string())
                                 .disabled(self.add_account.is_none())
                                 .on_click(cx.listener(move |this, _, _, cx| {

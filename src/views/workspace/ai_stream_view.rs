@@ -70,10 +70,10 @@ pub(super) fn render_toolbar(
         .into_iter()
         .enumerate()
         .fold(
-            ButtonGroup::new("event-stream-mode").compact().small().outline(),
+            crate::views::design::compact_button_group(ButtonGroup::new("event-stream-mode")),
             |group, (index, label)| {
                 group.child(
-                    Button::new(("event-stream-mode", index))
+                    crate::views::design::compact_button(Button::new(("event-stream-mode", index)))
                         .label(label.to_string())
                         .selected((index == 1) == prefer_events),
                 )
@@ -113,9 +113,7 @@ pub(super) fn render_toolbar(
                 }),
         )
         .child(
-            Button::new("ai-stream-copy")
-                .ghost()
-                .small()
+            crate::views::design::compact_icon_button(Button::new("ai-stream-copy").ghost())
                 .icon(IconName::Copy)
                 .tooltip(t!("response.ai_copy").to_string())
                 .disabled(copy_empty)

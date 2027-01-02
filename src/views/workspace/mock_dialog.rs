@@ -4,12 +4,12 @@
 //! running; it stops with the project.
 
 use crate::states::{MockState, WorkspaceState};
-use crate::views::design::tabular_nums;
+use crate::views::design::{self, tabular_nums};
 use cyberapi_core::mock::Heard;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
@@ -97,13 +97,8 @@ impl MockView {
             .gap_1p5()
             .items_center()
             .flex_none()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("mock.delay").to_string()),
-            )
-            .child(div().w(rems(5.7)).child(Input::new(&self.delay).small()));
+            .child(div().text_sm().child(t!("mock.delay").to_string()))
+            .child(div().w(rems(5.7)).child(design::form_input(Input::new(&self.delay))));
 
         match address {
             Some(address) => {
@@ -122,7 +117,6 @@ impl MockView {
                     .child(
                         Button::new("mock-copy")
                             .ghost()
-                            .small()
                             .icon(IconName::Copy)
                             .tooltip(t!("mock.copy").to_string())
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
@@ -132,7 +126,6 @@ impl MockView {
                     .child(
                         Button::new("mock-stop")
                             .danger()
-                            .small()
                             .label(t!("mock.stop").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.mock.update(cx, |mock, cx| mock.stop(cx)))),
                     )
@@ -142,13 +135,12 @@ impl MockView {
                 .gap_2()
                 .items_center()
                 .child(div().text_sm().child(t!("mock.port").to_string()))
-                .child(div().w(rems(6.0)).child(Input::new(&self.port).small()))
+                .child(div().w(rems(6.0)).child(design::form_input(Input::new(&self.port))))
                 .child(delay_field)
                 .child(div().flex_1())
                 .child(
                     Button::new("mock-start")
                         .primary()
-                        .small()
                         .label(t!("mock.start").to_string())
                         .loading(starting)
                         .on_click(cx.listener(|this, _, _, cx| this.mock.update(cx, |mock, cx| mock.start(cx)))),
@@ -188,9 +180,7 @@ fn render_server_url_card(url: String, cx: &App) -> AnyElement {
                         .child(crate::views::ellipsis_text(url)),
                 )
                 .child(
-                    Button::new("mock-copy-server")
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new("mock-copy-server").ghost())
                         .icon(IconName::Copy)
                         .tooltip(t!("mock.copy").to_string())
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),

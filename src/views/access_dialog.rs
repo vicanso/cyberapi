@@ -4,6 +4,7 @@
 
 use crate::i18n;
 use crate::states::{AppStore, DirectoryDone, DirectoryEvent, DirectoryState};
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::pick::pick;
 use cyberapi_core::access::{CollectionRole, Grantee};
@@ -13,7 +14,7 @@ use cyberapi_core::{CollectionId, TeamId};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -159,21 +160,22 @@ impl AccessEditor {
                     .child(crate::views::ellipsis_text(grant.name.clone())),
             )
             .child(div().w(rems(4.3)).text_xs().text_color(muted).child(kind.to_string()))
-            .child(pick(
-                ("grant-role", index),
-                i18n::collection_role(grant.role),
-                roles(),
-                Some(grant.role),
-                false,
-                move |role, _, cx| {
-                    let (collection, grantee) = (collection.clone(), grantee.clone());
-                    state.update(cx, |state, cx| state.set_grant(collection, grantee, Some(role), cx));
-                },
-            ))
             .child(
-                Button::new(("grant-remove", index))
-                    .ghost()
-                    .small()
+                pick(
+                    ("grant-role", index),
+                    i18n::collection_role(grant.role),
+                    roles(),
+                    Some(grant.role),
+                    false,
+                    move |role, _, cx| {
+                        let (collection, grantee) = (collection.clone(), grantee.clone());
+                        state.update(cx, |state, cx| state.set_grant(collection, grantee, Some(role), cx));
+                    },
+                )
+                .compact(),
+            )
+            .child(
+                design::compact_icon_button(Button::new(("grant-remove", index)).ghost())
                     .icon(IconName::Close)
                     .tooltip(t!("common.delete").to_string())
                     .on_click(move |_, _, cx| {
@@ -337,7 +339,6 @@ impl Render for AccessEditor {
                     .child(
                         Button::new("grant-add")
                             .primary()
-                            .small()
                             .label(t!("access.share").to_string())
                             .disabled(self.add.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {

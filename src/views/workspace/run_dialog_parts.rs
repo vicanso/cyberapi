@@ -1,11 +1,12 @@
 //! Shared layout/formatting helpers for the runner dialog and plan editor.
 
 use super::response_panel::HistoryRow;
+use crate::views::design;
 use cyberapi_core::run::DataError;
 use cyberapi_service::StepResult;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, Entity, IntoElement as _, ParentElement as _, Styled as _, Window, div, px, rems};
 use rust_i18n::t;
 
@@ -24,11 +25,11 @@ pub(super) fn render_options_row(
         .items_center()
         .text_sm()
         .child(t!("run.delay_ms").to_string())
-        .child(div().w(rems(5.2)).child(Input::new(delay_ms).small()))
-        .child(div().text_color(muted).child("ms"))
+        .child(div().w(rems(5.5)).child(design::form_input(Input::new(delay_ms))))
+        .child(div().text_xs().text_color(muted).child("ms"))
         .child(div().w(px(12.)))
         .child(t!("run.retries").to_string())
-        .child(div().w(rems(4.0)).child(Input::new(retries).small()))
+        .child(div().w(rems(4.4)).child(design::form_input(Input::new(retries))))
         .child(div().w(px(12.)))
         .child(
             Checkbox::new(bail_id)

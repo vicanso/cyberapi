@@ -3,6 +3,7 @@
 use super::super::workspace::ProjectImportSource;
 use crate::i18n;
 use crate::states::{AppStore, DashboardState, ProjectSourceEdit, ServerStatus};
+use crate::views::design;
 use crate::views::pick::pick;
 use cyberapi_core::Timestamp;
 use cyberapi_core::directory::Team;
@@ -13,7 +14,7 @@ use cyberapi_store::{CollectionEdit, NewCollection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
@@ -74,17 +75,20 @@ fn team_field(team: &Rc<RefCell<Option<TeamId>>>, cx: &App) -> Option<AnyElement
         v_flex()
             .gap_1p5()
             .child(div().text_sm().font_medium().child(t!("dashboard.team").to_string()))
-            .child(h_flex().child(pick(
-                "collection-team",
-                label,
-                options,
-                Some(chosen),
-                false,
-                move |id, window, _| {
-                    *team.borrow_mut() = id;
-                    window.refresh();
-                },
-            )))
+            .child(
+                pick(
+                    "collection-team",
+                    label,
+                    options,
+                    Some(chosen),
+                    false,
+                    move |id, window, _| {
+                        *team.borrow_mut() = id;
+                        window.refresh();
+                    },
+                )
+                .full_width(),
+            )
             .into_any_element(),
     )
 }
@@ -446,7 +450,6 @@ impl ProjectEditorView {
                             let chosen = sync_interval == mins;
                             let label = t!("source.interval_minutes", minutes = mins).to_string();
                             Button::new(("project-source-interval", mins as usize))
-                                .small()
                                 .when(chosen, |b| b.primary())
                                 .when(!chosen, |b| b.outline())
                                 .label(label)
@@ -484,7 +487,7 @@ impl ProjectEditorView {
             .gap_2()
             .child(field(
                 t!("folder_settings.source_title").to_string(),
-                Input::new(&self.source).disabled(source_pending),
+                design::form_input(Input::new(&self.source)).disabled(source_pending),
                 self.source_error.clone(),
                 cx,
             ))
@@ -532,13 +535,13 @@ impl Render for ProjectEditorView {
             .gap_4()
             .child(field(
                 t!("common.name").to_string(),
-                Input::new(&self.name),
+                design::form_input(Input::new(&self.name)),
                 self.name_missing.then(|| t!("errors.name_required").to_string()),
                 cx,
             ))
             .child(field(
                 t!("common.description").to_string(),
-                Input::new(&self.description),
+                design::form_input(Input::new(&self.description)),
                 None,
                 cx,
             ))

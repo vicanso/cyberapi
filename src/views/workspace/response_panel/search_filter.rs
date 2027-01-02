@@ -164,8 +164,7 @@ impl super::ResponsePanel {
             .border_b_1()
             .border_color(crate::views::design::subtle_hairline(cx))
             .child(
-                Input::new(&self.filter)
-                    .small()
+                crate::views::design::compact_input(Input::new(&self.filter))
                     .cleanable(true)
                     .prefix(Icon::new(gpui_kit::assets::IconName::Funnel).small().text_color(muted)),
             )
@@ -320,8 +319,7 @@ impl super::ResponsePanel {
             .border_color(crate::views::design::subtle_hairline(cx))
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.search)
-                        .small()
+                    crate::views::design::compact_input(Input::new(&self.search))
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small().text_color(muted))
                         .suffix(
@@ -350,9 +348,7 @@ impl super::ResponsePanel {
                 )
             })
             .child(
-                Button::new("response-search-prev")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-search-prev").ghost())
                     .icon(IconName::ChevronUp)
                     .tooltip(t!("response.search_prev").to_string())
                     .disabled(!has_matches)
@@ -362,9 +358,7 @@ impl super::ResponsePanel {
                     })),
             )
             .child(
-                Button::new("response-search-next")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-search-next").ghost())
                     .icon(IconName::ChevronDown)
                     .tooltip(t!("response.search_next").to_string())
                     .disabled(!has_matches)
@@ -374,9 +368,7 @@ impl super::ResponsePanel {
                     })),
             )
             .child(
-                Button::new("response-search-close")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-search-close").ghost())
                     .icon(IconName::Close)
                     .tooltip(t!("common.close").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),

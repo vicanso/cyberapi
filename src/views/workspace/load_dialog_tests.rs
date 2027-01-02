@@ -262,7 +262,95 @@ async fn load_plan_dialog_and_run_dialog_button_work_together(cx: &mut TestAppCo
         assert!(window.has_active_dialog(cx));
         assert!(window.find("load-target-pick").bounds().size.width > px(0.));
         assert!(window.find("load-assertion-sample").bounds().size.width > px(0.));
+        let start_h = f32::from(window.find("load-start").bounds().size.height);
+        let close_h = f32::from(window.find("load-close").bounds().size.height);
+        assert!((start_h - close_h).abs() <= 0.5, "start={start_h}, close={close_h}");
         window.close_dialog(cx);
     })
     .expect("open load plan dialog");
+}
+
+#[gpui_kit::test]
+async fn load_view_controls_share_exact_form_height_at_14px_and_18px(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let storage = MemoryStore::new().storage();
+    cx.update(|cx| {
+        AppStore::init(
+            storage.clone(),
+            Arc::new(SlowOkEngine),
+            AppPrefs::default(),
+            Extras::default(),
+            cx,
+        );
+    });
+    let collection = storage
+        .collections()
+        .create(NewCollection {
+            name: "SizingLoad".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("create");
+    let workspace = cx.new(|cx| {
+        let sender = AppStore::global(cx).sender(cx);
+        WorkspaceState::new(sender, collection, cx)
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |ws, cx| ws.create_api(None, "Check".into(), cx));
+    cx.run_until_parked();
+    let api_id = workspace.read_with(cx, |ws, _| ws.tabs()[0].id.clone());
+
+    let mut view_holder = None;
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(900.), px(680.)), |window, cx| {
+            let lv = cx.new(|cx| {
+                LoadView::new(
+                    workspace.clone(),
+                    Some(api_id.clone()),
+                    LoadTargetKind::Api(api_id.clone()),
+                    "Check".into(),
+                    window,
+                    cx,
+                )
+            });
+            view_holder = Some(lv.clone());
+            Root::new(lv, window, cx)
+        })
+        .into();
+    let view = view_holder.expect("load view");
+    cx.run_until_parked();
+
+    for ui_px in [14.0_f32, 18.0] {
+        cx.update_window(window, |_, window, cx| {
+            gpui_kit::component::Theme::global_mut(cx).font_size = px(ui_px);
+            window.set_rem_size(px(ui_px));
+            window.render_frame(cx);
+
+            let senders_id = view.read(cx).senders.entity_id();
+            let target_h = f32::from(window.find("load-target-pick").bounds().size.height);
+            let sample_h = f32::from(window.find("load-assertion-sample").bounds().size.height);
+            let limit_h = f32::from(window.find(("load-limit", 0usize)).bounds().size.height);
+            let senders_h = f32::from(window.find(("input", senders_id)).bounds().size.height);
+            let start_h = f32::from(window.find("load-start").bounds().size.height);
+            let expected = 2.0 * ui_px;
+
+            for (name, h) in [
+                ("load-target-pick", target_h),
+                ("load-assertion-sample", sample_h),
+                ("load-limit-0", limit_h),
+                ("senders-input", senders_h),
+                ("load-start", start_h),
+            ] {
+                assert!(
+                    (h - expected).abs() <= 1.0,
+                    "ui={ui_px}: {name} height={h}, expected ~{expected}"
+                );
+                assert!(
+                    (h - target_h).abs() <= 0.5,
+                    "ui={ui_px}: {name} ({h}) must equal load-target-pick ({target_h})"
+                );
+            }
+        })
+        .expect("verify LoadView uniform control height");
+    }
 }

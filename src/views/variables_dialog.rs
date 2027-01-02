@@ -6,6 +6,7 @@
 
 use crate::i18n;
 use crate::states::{Load, VariablesEvent, VariablesState, WorkspaceState};
+use crate::views::design;
 use crate::views::env_color::{color_picker, env_dot};
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::environments::EnvironmentColor;
@@ -203,8 +204,7 @@ impl VariablesEditor {
         let button =
             |id: gpui_kit::ElementId, label: String, chosen: Option<EnvironmentId>, color: Option<EnvironmentColor>| {
                 let selected = !matrix && layer == chosen;
-                Button::new(id)
-                    .small()
+                design::compact_button(Button::new(id))
                     .when(selected, |button| button.primary())
                     .when(!selected, |button| button.ghost())
                     .when_some(color, |button, color| {
@@ -274,8 +274,7 @@ impl VariablesEditor {
             .children(buttons)
             .when(has_environments, |bar| {
                 bar.child(
-                    Button::new("variables-matrix")
-                        .small()
+                    design::compact_button(Button::new("variables-matrix"))
                         .when(matrix, |button| button.primary())
                         .when(!matrix, |button| button.ghost())
                         .icon(gpui_kit::assets::IconName::Table)
@@ -290,9 +289,7 @@ impl VariablesEditor {
             })
             .when(editable && self.naming.is_none(), |bar| {
                 bar.child(
-                    Button::new("environment-new")
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new("environment-new").ghost())
                         .icon(IconName::Plus)
                         .label(t!("variables.new_environment").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.start_naming(None, window, cx))),
@@ -300,9 +297,7 @@ impl VariablesEditor {
             })
             .when(editable && duplicates > 0, |bar| {
                 bar.child(
-                    Button::new("variables-deduplicate")
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new("variables-deduplicate").ghost())
                         .icon(gpui_kit::assets::IconName::WandSparkles)
                         .label(t!("variables.deduplicate", count = duplicates).to_string())
                         .tooltip(t!("variables.deduplicate_about").to_string())
@@ -322,11 +317,13 @@ impl VariablesEditor {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(rems(17.)).child(Input::new(&naming.input).small()))
                     .child(
-                        Button::new("environment-name-ok")
-                            .primary()
-                            .small()
+                        div()
+                            .w(rems(17.))
+                            .child(design::compact_input(Input::new(&naming.input))),
+                    )
+                    .child(
+                        design::compact_button(Button::new("environment-name-ok").primary())
                             .label(if naming.renaming.is_some() {
                                 t!("variables.rename_environment").to_string()
                             } else {
@@ -335,9 +332,7 @@ impl VariablesEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.finish_naming(window, cx))),
                     )
                     .child(
-                        Button::new("environment-name-cancel")
-                            .ghost()
-                            .small()
+                        design::compact_button(Button::new("environment-name-cancel").ghost())
                             .label(t!("common.cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.naming = None;
@@ -412,9 +407,7 @@ impl VariablesEditor {
                         cx,
                     ))
                     .child(
-                        Button::new("environment-rename")
-                            .ghost()
-                            .small()
+                        design::compact_button(Button::new("environment-rename").ghost())
                             .icon(gpui_kit::assets::IconName::Pencil)
                             .label(t!("variables.rename_environment").to_string())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -422,9 +415,7 @@ impl VariablesEditor {
                             })),
                     )
                     .child(
-                        Button::new("environment-delete")
-                            .ghost()
-                            .small()
+                        design::compact_button(Button::new("environment-delete").ghost())
                             .icon(gpui_kit::assets::IconName::Trash)
                             .label(t!("variables.delete_environment").to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1042,9 +1033,7 @@ impl Render for VariablesEditor {
             .child(if editable {
                 h_flex()
                     .child(
-                        Button::new("variable-add")
-                            .outline()
-                            .small()
+                        design::compact_button(Button::new("variable-add").outline())
                             .icon(IconName::Plus)
                             .label(t!("variables.add").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {

@@ -5,6 +5,7 @@
 use super::{method_color, method_label};
 use crate::i18n::counted;
 use crate::states::WorkspaceState;
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::ItemId;
 use cyberapi_core::find_replace::{self, FindScope, ReplaceHit, ReplacePlan};
@@ -268,11 +269,10 @@ impl Render for FindReplaceView {
                                 div()
                                     .w(rems(5.2))
                                     .flex_none()
-                                    .text_xs()
-                                    .text_color(muted)
+                                    .text_sm()
                                     .child(t!("find_replace.find").to_string()),
                             )
-                            .child(div().flex_1().child(Input::new(&self.find).small())),
+                            .child(div().flex_1().child(design::form_input(Input::new(&self.find)))),
                     )
                     .child(
                         h_flex()
@@ -282,11 +282,10 @@ impl Render for FindReplaceView {
                                 div()
                                     .w(rems(5.2))
                                     .flex_none()
-                                    .text_xs()
-                                    .text_color(muted)
+                                    .text_sm()
                                     .child(t!("find_replace.replace").to_string()),
                             )
-                            .child(div().flex_1().child(Input::new(&self.replace).small())),
+                            .child(div().flex_1().child(design::form_input(Input::new(&self.replace)))),
                     ),
             )
             .child(

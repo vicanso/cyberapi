@@ -4,7 +4,7 @@
 
 use gpui_kit::base::motion::{MotionReveal, ReducedMotion, Transition, spring, transition};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
     ParentElement as _, Pixels, Styled as _, Window, div,
@@ -133,13 +133,11 @@ impl Element for InlineConfirm {
                     .child(
                         Button::new("inline-cancel")
                             .outline()
-                            .small()
                             .label(t!("common.cancel").to_string())
                             .on_click(move |_, window, cx| on_cancel(window, cx)),
                     )
                     .child(
                         Button::new("inline-ok")
-                            .small()
                             .with_variant(ButtonVariant::Danger)
                             .label(self.ok.clone())
                             .on_click(move |_, window, cx| on_ok(window, cx)),

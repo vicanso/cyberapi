@@ -1,6 +1,7 @@
 //! A dialog that asks for one name: a new API or folder (F3.4); and the
 //! confirming button every form dialog uses.
 
+use crate::views::design;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
@@ -100,7 +101,7 @@ pub fn open_name_dialog_with(
                 v_flex()
                     .gap_1p5()
                     .child(div().text_sm().font_medium().child(t!("common.name").to_string()))
-                    .child(Input::new(&input))
+                    .child(design::form_input(Input::new(&input)))
                     .when(missing.get(), |this| {
                         this.child(
                             div()

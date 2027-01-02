@@ -1,5 +1,6 @@
 //! G7 / R16a: notification channels tab (list + create/edit webhook preset form).
 
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::pick::pick;
 use cyberapi_core::monitor::{ChannelInput, ChannelKind, NotificationChannel, valid_channel_url};
@@ -8,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
@@ -116,7 +117,6 @@ pub(super) fn render_channels_tab(
                     row.child(
                         Button::new("channel-new")
                             .primary()
-                            .small()
                             .icon(IconName::Plus)
                             .label(t!("monitors.new_channel").to_string())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -189,9 +189,7 @@ fn render_channel_row(
                     let edit_id = SharedString::from(format!("channel-edit-{}", ch.id));
                     let del_id = SharedString::from(format!("channel-delete-{}", ch.id));
                     row.child(
-                        Button::new(edit_id)
-                            .outline()
-                            .small()
+                        design::compact_icon_button(Button::new(edit_id).outline())
                             .icon(Icons::Pencil)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.deleting_channel = None;
@@ -200,9 +198,7 @@ fn render_channel_row(
                             })),
                     )
                     .child(
-                        Button::new(del_id)
-                            .outline()
-                            .small()
+                        design::compact_icon_button(Button::new(del_id).outline())
                             .icon(Icons::Trash)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.deleting_channel = Some(ch_del_req.clone());
@@ -273,7 +269,6 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
                 .child(
                     Button::new("channel-form-back")
                         .outline()
-                        .small()
                         .label(t!("common.cancel").to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.channel_form = None;
@@ -286,11 +281,11 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_medium()
                         .child(t!("monitors.name_label").to_string()),
                 )
-                .child(Input::new(&form.name).small()),
+                .child(design::form_input(Input::new(&form.name))),
         )
         .child(
             h_flex()
@@ -300,7 +295,7 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(div().text_xs().child(t!("monitors.channel_kind").to_string()))
+                        .child(div().text_sm().child(t!("monitors.channel_kind").to_string()))
                         .child(pick(
                             "channel-kind-pick",
                             channel_kind_label(form.kind),
@@ -321,7 +316,7 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(div().text_xs().child(t!("monitors.enabled").to_string()))
+                        .child(div().text_sm().child(t!("monitors.enabled").to_string()))
                         .child(
                             Switch::new("channel-enabled")
                                 .checked(form.enabled)
@@ -339,11 +334,11 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_medium()
                         .child(t!("monitors.channel_url").to_string()),
                 )
-                .child(Input::new(&form.url).small()),
+                .child(design::form_input(Input::new(&form.url))),
         )
         .child(
             h_flex()
@@ -378,7 +373,6 @@ fn render_channel_form(form: &ChannelForm, busy: bool, cx: &mut Context<super::M
             h_flex().justify_end().child(
                 Button::new("channel-form-save")
                     .primary()
-                    .small()
                     .disabled(busy)
                     .label(t!("common.save").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {

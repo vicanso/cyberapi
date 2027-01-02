@@ -206,9 +206,7 @@ fn render_row(idx: usize, item: &SelfCheckItem, with_divider: bool, zh: bool, cx
         )
         .child(
             div().flex_none().child(
-                Button::new(("self-check-doc", idx))
-                    .ghost()
-                    .small()
+                crate::views::design::compact_button(Button::new(("self-check-doc", idx)).ghost())
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(t!("self_check.open_docs").to_string())
                     .on_click(move |_, _, cx| cx.open_url(&doc_url)),

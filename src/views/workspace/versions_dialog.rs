@@ -12,11 +12,12 @@
 use super::project_diff::ProjectDiffView;
 use crate::i18n;
 use crate::states::{MonitorsTab, WorkspaceState};
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::{close_side_drawer, open_side_drawer};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -174,9 +175,7 @@ impl VersionsView {
             .gap_2()
             .items_center()
             .child(
-                Button::new("versions-back")
-                    .ghost()
-                    .small()
+                design::compact_button(Button::new("versions-back").ghost())
                     .icon(gpui_kit::assets::IconName::ChevronLeft)
                     .label(t!("versions.back").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -196,10 +195,10 @@ impl VersionsView {
                     .enumerate()
                     .filter(|(index, _)| *index == 0 || has_next)
                     .fold(
-                        ButtonGroup::new("versions-against").compact().small().outline(),
+                        design::compact_button_group(ButtonGroup::new("versions-against")),
                         |group, (index, label)| {
                             group.child(
-                                Button::new(("versions-against", index))
+                                design::compact_button(Button::new(("versions-against", index)))
                                     .label(label.to_string())
                                     .selected((index == 1) == with_next),
                             )
@@ -339,9 +338,7 @@ impl Render for VersionsView {
                                 .child(div().text_xs().text_color(muted).child(held))
                                 // G8: anyone compares.
                                 .child(
-                                    Button::new(("version-compare", at))
-                                        .ghost()
-                                        .small()
+                                    design::compact_button(Button::new(("version-compare", at)).ghost())
                                         .label(t!("versions.compare").to_string())
                                         .on_click({
                                             let id = id.clone();
@@ -351,9 +348,7 @@ impl Render for VersionsView {
                                 .when(can_restore, |row| {
                                     let id = id.clone();
                                     row.child(
-                                        Button::new(("version-restore", at))
-                                            .ghost()
-                                            .small()
+                                        design::compact_button(Button::new(("version-restore", at)).ghost())
                                             .label(t!("versions.restore").to_string())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.confirming = Some(id.clone());
@@ -418,9 +413,7 @@ impl Render for VersionsView {
                     .when(keeps_channels, |row| {
                         let ws = ws_channels.clone();
                         row.child(
-                            Button::new("versions-open-channels")
-                                .outline()
-                                .small()
+                            design::compact_button(Button::new("versions-open-channels").outline())
                                 .icon(Icons::Send)
                                 .label(t!("versions.channels_button").to_string())
                                 .on_click(move |_, window, cx| {

@@ -12,6 +12,7 @@ use super::{
 };
 use crate::states::{AppStore, Load, WorkspaceState};
 use crate::this_build;
+use crate::views::design;
 use cyberapi_core::ItemId;
 use cyberapi_core::code::CodeTarget;
 use cyberapi_core::export::ExportFormat;
@@ -550,9 +551,7 @@ impl TreePanel {
                         }
                     }))
                     .child(
-                        Input::new(&self.search)
-                            .small()
-                            .min_h(crate::views::design::COMPACT_ACTION_MIN)
+                        design::compact_input(Input::new(&self.search))
                             .w_full()
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).text_color(muted)),
@@ -562,11 +561,7 @@ impl TreePanel {
                 bar.child(btn)
             })
             .child(
-                Button::new("tree-new")
-                    .ghost()
-                    .small()
-                    .min_w(crate::views::design::COMPACT_ACTION_MIN)
-                    .min_h(crate::views::design::COMPACT_ACTION_MIN)
+                design::compact_icon_button(Button::new("tree-new").ghost())
                     .icon(IconName::Plus)
                     .tooltip(t!("workspace.new").to_string())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -574,11 +569,7 @@ impl TreePanel {
                     }),
             )
             .child(
-                Button::new("tree-more")
-                    .ghost()
-                    .small()
-                    .min_w(crate::views::design::COMPACT_ACTION_MIN)
-                    .min_h(crate::views::design::COMPACT_ACTION_MIN)
+                design::compact_icon_button(Button::new("tree-more").ghost())
                     .icon(IconName::Ellipsis)
                     .tooltip(t!("workspace.more").to_string())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
@@ -586,11 +577,7 @@ impl TreePanel {
                     }),
             )
             .child(
-                Button::new("tree-collapse")
-                    .ghost()
-                    .small()
-                    .min_w(crate::views::design::COMPACT_ACTION_MIN)
-                    .min_h(crate::views::design::COMPACT_ACTION_MIN)
+                design::compact_icon_button(Button::new("tree-collapse").ghost())
                     .disabled(!has_open_folder)
                     // Drawing in, as collapsing does; up-and-down reads as
                     // a picker.

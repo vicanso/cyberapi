@@ -4,6 +4,7 @@
 
 use crate::i18n;
 use crate::states::{AppStore, DirectoryDone, DirectoryEvent, DirectoryState};
+use crate::views::design;
 use crate::views::fixed_rem::fixed_rem;
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::Timestamp;
@@ -112,7 +113,6 @@ impl SessionsView {
                     .child(
                         Button::new("sessions-refresh")
                             .outline()
-                            .small()
                             .icon(IconName::RefreshCw)
                             .loading(loading)
                             .disabled(loading)
@@ -123,7 +123,6 @@ impl SessionsView {
                     .child(
                         Button::new("sessions-revoke-others")
                             .outline()
-                            .small()
                             .danger()
                             .disabled(loading || other_count == 0)
                             .label(t!("sessions.revoke_others").to_string())
@@ -238,9 +237,7 @@ impl SessionsView {
                     )
                     .child(
                         div().flex_none().child(
-                            Button::new(("session-revoke", index))
-                                .ghost()
-                                .small()
+                            design::compact_button(Button::new(("session-revoke", index)).ghost())
                                 .disabled(session.current)
                                 .label(t!("sessions.revoke").to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -271,9 +268,9 @@ impl Render for SessionsView {
         let viewport_h = window.bounds().size.height;
         let view_max_h = (viewport_h - px(160.) - rem * 3.).clamp(px(210.), px(560.));
         let reserved = if self.confirming_others {
-            px(100.) + rem * 6.
+            px(120.) + rem * 6.5
         } else {
-            px(32.) + rem * 2.5
+            px(42.) + rem * 2.5
         };
         let list_max_h = (view_max_h - reserved).clamp(px(72.), px(360.));
 

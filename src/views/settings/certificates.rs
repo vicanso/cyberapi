@@ -6,6 +6,7 @@
 
 use super::{Choice, SettingsView, setting_row};
 use crate::states::AppStore;
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::certificates::{CertificateFormat, CertificatePrefs, ClientCertificate};
 use gpui_kit::assets::IconName;
@@ -13,7 +14,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
@@ -53,9 +54,7 @@ fn entry(label: String, description: String, control: impl IntoElement, cx: &App
 }
 
 fn remove_button(id: (&'static str, usize), remove: impl Fn(&mut App) + 'static) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
+    design::compact_icon_button(Button::new(id).ghost())
         .icon(IconName::Trash)
         .tooltip(SharedString::from(t!("settings.certificate_remove").to_string()))
         .on_click(move |_, _, cx| remove(cx))
@@ -65,7 +64,6 @@ fn remove_button(id: (&'static str, usize), remove: impl Fn(&mut App) + 'static)
 pub(super) fn rows(prefs: &CertificatePrefs, cx: &mut Context<SettingsView>) -> Vec<AnyElement> {
     let add = |id: &'static str| {
         Button::new(id)
-            .small()
             .icon(IconName::Plus)
             .label(t!("settings.certificate_add").to_string())
     };
@@ -79,10 +77,9 @@ pub(super) fn rows(prefs: &CertificatePrefs, cx: &mut Context<SettingsView>) -> 
         let what = format!("{} · {}", format_label(client.format), file_name(&client.certificate));
         let control = h_flex()
             .gap_1()
+            .items_center()
             .child(
-                Button::new(("certificate-edit", index))
-                    .ghost()
-                    .small()
+                design::compact_icon_button(Button::new(("certificate-edit", index)).ghost())
                     .icon(IconName::Pencil)
                     .tooltip(SharedString::from(t!("settings.certificate_edit").to_string()))
                     .on_click(move |_, window, cx| open_client_dialog(Some(index), window, cx)),
@@ -310,6 +307,7 @@ impl ClientForm {
             .child(div().text_sm().font_medium().child(label))
             .child(
                 h_flex()
+                    .min_h(design::FORM_CONTROL_HEIGHT)
                     .gap_2()
                     .items_center()
                     .child(
@@ -327,7 +325,7 @@ impl ClientForm {
                         } else {
                             "certificate-pick"
                         })
-                        .small()
+                        .outline()
                         .label(t!("settings.certificate_choose").to_string())
                         .on_click(cx.listener(move |this, _, window, cx| this.pick(key, window, cx))),
                     ),
@@ -358,11 +356,11 @@ impl Render for ClientForm {
             .gap_3()
             .child(field(
                 t!("settings.certificate_host").to_string(),
-                Input::new(&self.host).into_any_element(),
+                design::form_input(Input::new(&self.host)).into_any_element(),
             ))
             .child(field(
                 t!("settings.certificate_format").to_string(),
-                Select::new(&self.format).small().into_any_element(),
+                design::form_select(Select::new(&self.format)).into_any_element(),
             ))
             .child(self.file_row(certificate_label, &certificate, false, cx))
             .when(format == CertificateFormat::Pem, |this| {
@@ -371,7 +369,7 @@ impl Render for ClientForm {
             .when(format == CertificateFormat::Pkcs12, |this| {
                 this.child(field(
                     t!("settings.certificate_password").to_string(),
-                    Input::new(&self.password).mask_toggle().into_any_element(),
+                    design::form_input(Input::new(&self.password).mask_toggle()).into_any_element(),
                 ))
             })
             .when(self.missing && !self.client(cx).is_complete(), |this| {

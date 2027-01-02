@@ -9,6 +9,7 @@
 use super::move_dialog::destinations;
 use crate::i18n;
 use crate::states::{AppStore, WorkspaceState};
+use crate::views::design;
 use crate::views::marked::marked;
 use cyberapi_core::access::CollectionRole;
 use cyberapi_core::model::Collection;
@@ -363,7 +364,7 @@ impl Render for TransferView {
                     .to_string(),
                 ),
             )
-            .child(Input::new(&self.search).prefix(Icon::new(IconName::Search).text_color(muted)))
+            .child(design::form_input(Input::new(&self.search)).prefix(Icon::new(IconName::Search).text_color(muted)))
             .child(
                 v_flex()
                     .id("transfer-list")

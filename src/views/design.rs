@@ -8,10 +8,13 @@ use crate::this_build;
 use cyberapi_core::prefs::MotionPreference;
 use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ReduceMotionPreference, Spring, set_reduce_motion_preference};
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
-use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::select::{Select, SelectDelegate, SelectItem};
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, Sizable as _, Theme};
 use gpui_kit::{
-    App, BoxShadow, Div, FontFeatures, Hsla, Pixels, ScrollHandle, SharedString, Styled as _, Window,
+    App, BoxShadow, Div, FontFeatures, Hsla, Pixels, Rems, ScrollHandle, SharedString, Styled as _, Window,
     WindowBackgroundAppearance, div, hsla, linear_color_stop, linear_gradient, px, rems,
 };
 use std::sync::LazyLock;
@@ -20,8 +23,64 @@ use std::time::Duration;
 /// Comfortable hit-target height for interactive controls inside the 34px window title bar.
 pub(crate) const TITLEBAR_CONTROL_HEIGHT: Pixels = px(26.);
 
+/// Standard `rem`-scaled height for modal dialog forms, settings rows, and workspace forms (`28px` at `14px` UI font).
+pub(crate) const FORM_CONTROL_HEIGHT: Rems = rems(2.0);
+
+/// Compact `rem`-scaled height for dense rule rows, sub-toolbars, and list-row actions (`24.5px` at `14px` UI font).
+pub(crate) const COMPACT_CONTROL_HEIGHT: Rems = rems(1.75);
+
 /// Minimum hit-target square for compact icon buttons in 36px/44px workspace headers.
 pub(crate) const COMPACT_ACTION_MIN: Pixels = px(26.);
+
+/// Standard form `Input` (`2.0rem` height) with restrained vertical padding so
+/// single-line text never clips at smaller UI font sizes (`12px`–`14px`).
+pub(crate) fn form_input(input: Input) -> Input {
+    input.py(px(2.))
+}
+
+/// Standard form `Select` (`2.0rem` height) with restrained vertical padding so
+/// the selected label never clips at smaller UI font sizes (`12px`–`14px`).
+pub(crate) fn form_select<D>(select: Select<D>) -> Select<D>
+where
+    D: SelectDelegate + 'static,
+    <D::Item as SelectItem>::Value: PartialEq + Clone,
+{
+    select.py(px(2.))
+}
+
+/// Compact `Input` (`1.75rem` height) for dense toolbars, filters, and list/rule rows.
+pub(crate) fn compact_input(input: Input) -> Input {
+    input.small().h(COMPACT_CONTROL_HEIGHT).min_h(COMPACT_CONTROL_HEIGHT)
+}
+
+/// Compact `Select` (`1.75rem` height) for dense multi-column rule rows.
+pub(crate) fn compact_select<D>(select: Select<D>) -> Select<D>
+where
+    D: SelectDelegate + 'static,
+    <D::Item as SelectItem>::Value: PartialEq + Clone,
+{
+    select.small().h(COMPACT_CONTROL_HEIGHT).min_h(COMPACT_CONTROL_HEIGHT)
+}
+
+/// Compact `Button` (`1.75rem` height) for dense toolbars and inline row actions.
+pub(crate) fn compact_button(button: Button) -> Button {
+    button.small().h(COMPACT_CONTROL_HEIGHT).min_h(COMPACT_CONTROL_HEIGHT)
+}
+
+/// Square compact icon `Button` (`1.75rem × 1.75rem`) for dense toolbars and row icon actions.
+pub(crate) fn compact_icon_button(button: Button) -> Button {
+    button
+        .small()
+        .w(COMPACT_CONTROL_HEIGHT)
+        .h(COMPACT_CONTROL_HEIGHT)
+        .min_w(COMPACT_CONTROL_HEIGHT)
+        .min_h(COMPACT_CONTROL_HEIGHT)
+}
+
+/// Compact outlined `ButtonGroup` whose child buttons should use `compact_button`.
+pub(crate) fn compact_button_group(group: ButtonGroup) -> ButtonGroup {
+    group.compact().small().outline()
+}
 
 /// Applies restrained, developer-tool-grade critically damped motion tokens
 /// across the component library.

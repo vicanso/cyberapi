@@ -10,6 +10,7 @@ use super::scripts_editor::ScriptFields;
 use super::shared_script_editor::SharedScriptEditor;
 use crate::states::WorkspaceState;
 use crate::this_build;
+use crate::views::design;
 use crate::views::kv_editor::{KvEditor, KvOptions};
 use crate::views::name_dialog::ok_button;
 use crate::views::settings::host_mappings::HostMappingsEditor;
@@ -26,7 +27,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
@@ -122,7 +123,7 @@ impl FolderSettingsView {
             t!("folder_settings.source_hint").to_string(),
             v_flex()
                 .gap_2()
-                .child(Input::new(&self.source).small().disabled(!self.editable))
+                .child(design::form_input(Input::new(&self.source)).disabled(!self.editable))
                 .when_some(self.source_error.clone(), |this, why| {
                     this.child(div().text_xs().text_color(danger).child(why))
                 })
@@ -166,7 +167,6 @@ impl FolderSettingsView {
                                             let chosen = sync_interval == mins;
                                             let label = t!("source.interval_minutes", minutes = mins).to_string();
                                             Button::new(("folder-source-interval", mins as usize))
-                                                .small()
                                                 .when(chosen, |b| b.primary())
                                                 .when(!chosen, |b| b.outline())
                                                 .label(label)

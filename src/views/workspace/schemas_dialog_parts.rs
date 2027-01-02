@@ -2,7 +2,7 @@
 
 use super::schemas_dialog::{SchemasDialogView, open_schemas_dialog};
 use crate::states::WorkspaceState;
-use crate::views::design::COMPACT_ACTION_MIN;
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::format;
 use cyberapi_core::schemas::{SchemaUsageKind, validate_schema_source};
@@ -14,7 +14,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -29,9 +29,7 @@ pub(super) fn reference_shared_schema_button(
     editor: Entity<EditorState>,
     workspace: WeakEntity<WorkspaceState>,
 ) -> AnyElement {
-    Button::new(id)
-        .ghost()
-        .small()
+    design::compact_button(Button::new(id).ghost())
         .label(t!("schemas.reference_button").to_string())
         .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -102,14 +100,11 @@ pub(super) fn render_sidebar(view: &SchemasDialogView, cx: &mut Context<SchemasD
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&view.search).small().cleanable(true)),
+                        .child(design::compact_input(Input::new(&view.search)).cleanable(true)),
                 )
                 .when(view.editable, |row| {
                     row.child(
-                        Button::new("schemas-new-btn")
-                            .outline()
-                            .small()
-                            .min_h(COMPACT_ACTION_MIN)
+                        design::compact_button(Button::new("schemas-new-btn").outline())
                             .label(t!("schemas.new").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
                     )
@@ -302,31 +297,23 @@ fn render_name_desc_rows(
     can_rename: bool,
     cx: &mut Context<SchemasDialogView>,
 ) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
     v_flex()
         .gap_2()
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(
-                    div()
-                        .w(px(80.))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(t!("schemas.name").to_string()),
-                )
+                .child(div().w(px(80.)).text_sm().child(t!("schemas.name").to_string()))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&view.name_input).small().disabled(!view.editable)),
+                        .child(design::form_input(Input::new(&view.name_input)).disabled(!view.editable)),
                 )
                 .when(view.editable && !view.creating_new && view.selected.is_some(), |row| {
                     row.child(
                         Button::new("schemas-rename-btn")
                             .outline()
-                            .small()
                             .disabled(!can_rename)
                             .tooltip(t!("schemas.rename_tooltip").to_string())
                             .label(t!("schemas.rename").to_string())
@@ -338,18 +325,12 @@ fn render_name_desc_rows(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(
-                    div()
-                        .w(px(80.))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(t!("schemas.description").to_string()),
-                )
+                .child(div().w(px(80.)).text_sm().child(t!("schemas.description").to_string()))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&view.desc_input).small().disabled(!view.editable)),
+                        .child(design::form_input(Input::new(&view.desc_input)).disabled(!view.editable)),
                 ),
         )
         .into_any_element()
@@ -408,9 +389,7 @@ fn render_schema_toolbar(
                 .gap_1()
                 .flex_none()
                 .child(
-                    Button::new("schemas-preview-toggle")
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new("schemas-preview-toggle").ghost())
                         .label(if view.preview_open {
                             t!("schemas.hide_preview").to_string()
                         } else {
@@ -426,9 +405,7 @@ fn render_schema_toolbar(
                 )
                 .when(view.editable, |row| {
                     row.child(
-                        Button::new("schemas-format-btn")
-                            .ghost()
-                            .small()
+                        design::compact_button(Button::new("schemas-format-btn").ghost())
                             .label(t!("editor.format").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.format_schema(window, cx))),
                     )
@@ -458,9 +435,7 @@ fn render_preview_drawer(view: &SchemasDialogView, cx: &mut Context<SchemasDialo
                     h_flex()
                         .gap_1()
                         .child(
-                            Button::new("schemas-preview-regen")
-                                .ghost()
-                                .xsmall()
+                            design::compact_button(Button::new("schemas-preview-regen").ghost())
                                 .label(t!("schemas.regenerate").to_string())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.preview_seed = this.preview_seed.wrapping_add(1);
@@ -470,9 +445,7 @@ fn render_preview_drawer(view: &SchemasDialogView, cx: &mut Context<SchemasDialo
                         )
                         .when_some(for_copy, |row, text| {
                             row.child(
-                                Button::new("schemas-preview-copy")
-                                    .ghost()
-                                    .xsmall()
+                                design::compact_button(Button::new("schemas-preview-copy").ghost())
                                     .label(t!("schemas.copy_sample").to_string())
                                     .on_click(move |_, window, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));

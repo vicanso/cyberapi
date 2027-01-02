@@ -5,12 +5,13 @@ use super::{Choices, SettingsView, setting_row};
 use crate::json_view_local::JsonView;
 use crate::states::AppStore;
 use crate::this_build;
+use crate::views::design;
 use crate::views::json_tree::json_view_label;
 use cyberapi_core::prefs::{AppPrefs, MotionPreference, TextPrefs, ThemeMode};
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{IndexPath, Sizable as _};
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, SharedString, Subscription, Window};
 use rust_i18n::t;
 use std::ops::RangeInclusive;
@@ -374,16 +375,14 @@ pub(super) fn render_appearance(
             TextPrefs::DEFAULT_UI,
             "settings.ui_size_desc",
         )),
-        NumberInput::new(&view.ui_size).small(),
+        NumberInput::new(&view.ui_size),
         cx,
     )];
     if let Some(ui_font) = &view.ui_font {
         rows.push(setting_row(
             t!("settings.ui_font").to_string(),
             Some(t!("settings.ui_font_desc").to_string()),
-            Select::new(ui_font)
-                .small()
-                .search_placeholder(t!("settings.font_search").to_string()),
+            design::form_select(Select::new(ui_font).search_placeholder(t!("settings.font_search").to_string())),
             cx,
         ));
     }
@@ -391,19 +390,19 @@ pub(super) fn render_appearance(
         setting_row(
             t!("settings.theme").to_string(),
             Some(t!("settings.theme_desc").to_string()),
-            Select::new(&view.theme).small(),
+            design::form_select(Select::new(&view.theme)),
             cx,
         ),
         setting_row(
             t!("settings.motion").to_string(),
             Some(t!("settings.motion_desc").to_string()),
-            Select::new(&view.motion).small(),
+            design::form_select(Select::new(&view.motion)),
             cx,
         ),
         setting_row(
             t!("settings.language").to_string(),
             Some(t!("settings.language_desc").to_string()),
-            Select::new(&view.language).small(),
+            design::form_select(Select::new(&view.language)),
             cx,
         ),
     ]);
@@ -441,16 +440,14 @@ pub(super) fn render_editor(view: &SettingsView, prefs: &AppPrefs, cx: &mut Cont
             TextPrefs::DEFAULT_EDITOR,
             "settings.editor_size_desc",
         )),
-        NumberInput::new(&view.editor_size).small(),
+        NumberInput::new(&view.editor_size),
         cx,
     )];
     if let Some(editor_font) = &view.editor_font {
         rows.push(setting_row(
             t!("settings.editor_font").to_string(),
             Some(t!("settings.editor_font_desc", default = TextPrefs::DEFAULT_EDITOR_FONT).to_string()),
-            Select::new(editor_font)
-                .small()
-                .search_placeholder(t!("settings.font_search").to_string()),
+            design::form_select(Select::new(editor_font).search_placeholder(t!("settings.font_search").to_string())),
             cx,
         ));
     }
@@ -503,7 +500,7 @@ pub(super) fn render_editor(view: &SettingsView, prefs: &AppPrefs, cx: &mut Cont
         setting_row(
             t!("settings.json_view").to_string(),
             Some(t!("settings.json_view_desc").to_string()),
-            Select::new(&view.json_view).small(),
+            design::form_select(Select::new(&view.json_view)),
             cx,
         ),
     ]);

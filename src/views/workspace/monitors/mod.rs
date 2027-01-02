@@ -8,6 +8,7 @@ use monitor_form::{MonitorForm, render_monitor_form};
 
 use crate::i18n;
 use crate::states::{MonitorsEvent, MonitorsState, MonitorsTab, WorkspaceState};
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::workspace::run_records_dialog::open_run_records_dialog;
 use cyberapi_core::Timestamp;
@@ -18,7 +19,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -141,7 +142,6 @@ impl MonitorsView {
                         row.child(
                             Button::new("monitor-new")
                                 .primary()
-                                .small()
                                 .icon(IconName::Plus)
                                 .label(t!("monitors.new_monitor").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -268,9 +268,7 @@ impl MonitorsView {
                             .child(crate::views::ellipsis_text(mon.name.clone())),
                     )
                     .child(
-                        Button::new(runs_btn_id)
-                            .outline()
-                            .small()
+                        design::compact_button(Button::new(runs_btn_id).outline())
                             .icon(Icons::ListTree)
                             .label(t!("monitors.view_runs").to_string())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -280,9 +278,7 @@ impl MonitorsView {
                     )
                     .when(editable, |row| {
                         row.child(
-                            Button::new(trig_btn_id)
-                                .outline()
-                                .small()
+                            design::compact_button(Button::new(trig_btn_id).outline())
                                 .disabled(running_now)
                                 .icon(Icons::Play)
                                 .label(if running_now {
@@ -301,9 +297,7 @@ impl MonitorsView {
                             },
                         )))
                         .child(
-                            Button::new(edit_btn_id)
-                                .outline()
-                                .small()
+                            design::compact_icon_button(Button::new(edit_btn_id).outline())
                                 .icon(Icons::Pencil)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.deleting_monitor = None;
@@ -313,9 +307,7 @@ impl MonitorsView {
                                 })),
                         )
                         .child(
-                            Button::new(del_btn_id)
-                                .outline()
-                                .small()
+                            design::compact_icon_button(Button::new(del_btn_id).outline())
                                 .icon(Icons::Trash)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.deleting_monitor = Some(id_del_req.clone());
@@ -407,7 +399,6 @@ impl Render for MonitorsView {
             .border_color(border)
             .child(
                 Button::new("tab-monitors")
-                    .small()
                     .when(tab == MonitorsTab::Monitors, |b| b.primary())
                     .when(tab != MonitorsTab::Monitors, |b| b.outline())
                     .label(t!("monitors.tab_monitors").to_string())
@@ -418,7 +409,6 @@ impl Render for MonitorsView {
             )
             .child(
                 Button::new("tab-channels")
-                    .small()
                     .when(tab == MonitorsTab::Channels, |b| b.primary())
                     .when(tab != MonitorsTab::Channels, |b| b.outline())
                     .label(t!("monitors.tab_channels").to_string())

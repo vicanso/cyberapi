@@ -6,7 +6,7 @@ use super::reviews_dialog_parts::{
     PendingDecision, ReviewActionsArgs, render_review_actions, render_review_summary_header, review_list_row,
 };
 use crate::states::{AppStore, ReviewDetail, ReviewsState, WorkspaceState};
-use crate::views::design::subtle_hairline;
+use crate::views::design::{self, subtle_hairline};
 use crate::views::fixed_rem::fixed_rem;
 use cyberapi_core::AccountId;
 use cyberapi_core::reviews::ChangeReviewSummary;
@@ -15,9 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -204,7 +202,6 @@ impl ReviewsDialogView {
                 col.child(
                     Button::new("reviews-open-submit")
                         .primary()
-                        .small()
                         .w_full()
                         .icon(Icons::GitPullRequestCreate)
                         .label(t!("reviews.submit_button").to_string())
@@ -330,22 +327,22 @@ impl ReviewsDialogView {
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_medium()
                             .child(t!("reviews.form_title").to_string()),
                     )
-                    .child(Input::new(&self.title_input)),
+                    .child(design::form_input(Input::new(&self.title_input))),
             )
             .child(
                 v_flex()
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_medium()
                             .child(t!("reviews.form_description").to_string()),
                     )
-                    .child(Input::new(&self.desc_input)),
+                    .child(design::form_input(Input::new(&self.desc_input))),
             )
             .child(
                 h_flex()
@@ -356,7 +353,6 @@ impl ReviewsDialogView {
                         row.child(
                             Button::new("review-submit-cancel")
                                 .outline()
-                                .small()
                                 .disabled(busy)
                                 .label(t!("common.cancel").to_string())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -367,7 +363,6 @@ impl ReviewsDialogView {
                     .child(
                         Button::new("review-submit-confirm")
                             .primary()
-                            .small()
                             .disabled(!ready || busy)
                             .loading(busy)
                             .label(t!("reviews.submit_confirm").to_string())
@@ -410,7 +405,6 @@ impl ReviewsDialogView {
                 col.child(
                     Button::new("review-empty-submit")
                         .primary()
-                        .small()
                         .icon(Icons::GitPullRequestCreate)
                         .label(t!("reviews.submit_button").to_string())
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -553,9 +547,7 @@ impl Render for ReviewsDialogView {
                         .text_color(cx.theme().danger)
                         .child(div().flex_1().min_w_0().child(message))
                         .child(
-                            Button::new("review-error-dismiss")
-                                .ghost()
-                                .small()
+                            design::compact_icon_button(Button::new("review-error-dismiss").ghost())
                                 .label("×")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.reviews.update(cx, |reviews, cx| reviews.clear_error(cx));

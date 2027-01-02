@@ -5,13 +5,14 @@
 //! changed.
 
 use crate::states::ApiState;
+use crate::views::design;
 use cyberapi_core::diff::{self, Change, Compared, Row};
 use cyberapi_core::response::HttpResponse;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, SharedString,
@@ -288,9 +289,17 @@ impl Render for CompareView {
                     .items_center()
                     .text_sm()
                     .child(t!("compare.older").to_string())
-                    .child(div().w(rems(14.25)).child(Select::new(&self.older).small()))
+                    .child(
+                        div()
+                            .w(rems(14.25))
+                            .child(design::form_select(Select::new(&self.older))),
+                    )
                     .child(t!("compare.newer").to_string())
-                    .child(div().w(rems(14.25)).child(Select::new(&self.newer).small()))
+                    .child(
+                        div()
+                            .w(rems(14.25))
+                            .child(design::form_select(Select::new(&self.newer))),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()

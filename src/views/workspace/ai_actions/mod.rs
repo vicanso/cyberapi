@@ -7,6 +7,7 @@ mod render;
 
 use self::prompt::{ActionKind, CandidateAssertion, build_prepared_prompt, instruction_placeholder};
 use crate::states::{AiRoute, AiStreamProgress, ApiState, AppStore, WorkspaceState, run_ai_chat};
+use crate::views::design;
 use cyberapi_core::ai_actions::{
     AiChatRequest, AiScriptTarget, PreparedAiPrompt, extract_code_block, extract_json_body, parse_generated_assertions,
 };
@@ -18,7 +19,7 @@ use futures::channel::oneshot;
 use futures::future::Either;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, TabSize};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{StyledExt as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
     Window, div, px,
@@ -424,11 +425,11 @@ impl Render for AiActionDialog {
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_sm()
+                            .font_medium()
                             .child(t!("ai.instruction_label").to_string()),
                     )
-                    .child(Input::new(&self.instruction).small()),
+                    .child(design::form_input(Input::new(&self.instruction))),
             )
             .child(self.render_preview(cx))
             .child(self.render_controls(cx))

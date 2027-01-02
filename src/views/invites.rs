@@ -5,13 +5,14 @@
 
 use crate::i18n;
 use crate::states::DirectoryState;
+use crate::views::design;
 use cyberapi_core::TeamId;
 use cyberapi_core::Timestamp;
 use cyberapi_core::directory::Invite;
 use cyberapi_core::format::days_until;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, ClipboardItem, Entity, IntoElement, ParentElement as _, Styled as _, div};
 use rust_i18n::t;
 
@@ -57,9 +58,7 @@ pub fn invites_section(state: &Entity<DirectoryState>, team: Option<&TeamId>, cx
             )
             .child(div().text_xs().text_color(muted).child(lasts))
             .child(
-                Button::new(("invite-revoke", index))
-                    .ghost()
-                    .small()
+                design::compact_button(Button::new(("invite-revoke", index)).ghost())
                     .label(t!("invites.revoke").to_string())
                     .on_click(move |_, _, cx| {
                         let id = id.clone();
@@ -89,9 +88,7 @@ pub fn invites_section(state: &Entity<DirectoryState>, team: Option<&TeamId>, cx
                             .child(crate::views::ellipsis_text(link)),
                     )
                     .child(
-                        Button::new("invite-copy")
-                            .outline()
-                            .small()
+                        design::compact_button(Button::new("invite-copy").outline())
                             .icon(IconName::Copy)
                             .label(t!("common.copy").to_string())
                             .on_click(move |_, window, cx| copy_link(&copied, window, cx)),

@@ -11,6 +11,7 @@
 use super::import_dialog::address;
 use crate::i18n;
 use crate::states::{AppStore, WorkspaceState};
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::import::merge::{self, Preview};
 use cyberapi_core::import::{self, ImportBundle};
@@ -22,7 +23,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
@@ -492,11 +493,10 @@ impl Render for SourceView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&self.url).small()))
+                    .child(div().flex_1().child(design::form_input(Input::new(&self.url))))
                     .child(
                         Button::new("source-fetch")
                             .outline()
-                            .small()
                             .loading(self.fetching.is_some())
                             .label(t!("import.fetch").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))),
@@ -582,7 +582,6 @@ impl Render for SourceView {
                                             let chosen = sync_interval == mins;
                                             let label = t!("source.interval_minutes", minutes = mins).to_string();
                                             Button::new(("source-interval", mins as usize))
-                                                .small()
                                                 .when(chosen, |b| b.primary())
                                                 .when(!chosen, |b| b.outline())
                                                 .label(label)
@@ -710,7 +709,6 @@ impl Render for SourceView {
                             this.child(
                                 Button::new("source-save-only")
                                     .ghost()
-                                    .small()
                                     .label(t!("source.save_only").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.save_only(window, cx))),
                             )
@@ -719,7 +717,6 @@ impl Render for SourceView {
                             this.child(
                                 Button::new("source-forget")
                                     .ghost()
-                                    .small()
                                     .label(t!("source.forget").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.forget(window, cx))),
                             )

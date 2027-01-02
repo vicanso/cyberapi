@@ -47,17 +47,14 @@ pub(crate) fn json_view_switch(
     tree: bool,
     on_click: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static,
 ) -> ButtonGroup {
-    ButtonGroup::new(id)
-        .compact()
-        .small()
-        .outline()
+    crate::views::design::compact_button_group(ButtonGroup::new(id))
         .child(
-            Button::new((id, 0_usize))
+            crate::views::design::compact_button(Button::new((id, 0_usize)))
                 .label(t!("editor.json_view_text").to_string())
                 .selected(!tree),
         )
         .child(
-            Button::new((id, 1_usize))
+            crate::views::design::compact_button(Button::new((id, 1_usize)))
                 .label(t!("editor.json_view_tree").to_string())
                 .selected(tree),
         )
@@ -86,10 +83,10 @@ pub(crate) fn response_view_switch(
         .into_iter()
         .enumerate()
         .fold(
-            ButtonGroup::new(id).compact().small().outline(),
+            crate::views::design::compact_button_group(ButtonGroup::new(id)),
             |group, (index, choice)| {
                 group.child(
-                    Button::new((id, index))
+                    crate::views::design::compact_button(Button::new((id, index)))
                         .label(json_view_label(choice))
                         .selected(choice == view),
                 )

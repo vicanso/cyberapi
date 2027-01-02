@@ -52,20 +52,19 @@ impl super::ResponsePanel {
                     .items_center()
                     .child(
                         div().flex_1().max_w(rems(18.5)).child(
-                            Input::new(&self.header_filter)
-                                .small()
+                            crate::views::design::compact_input(Input::new(&self.header_filter))
                                 .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
                                 .cleanable(true),
                         ),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("{id}-copy-all")))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label(t!("response.copy_all").to_string())
-                            .disabled(filtered.is_empty())
-                            .on_click(move |_, window, cx| copy(all_copied.clone(), window, cx)),
+                        crate::views::design::compact_button(
+                            Button::new(SharedString::from(format!("{id}-copy-all"))).ghost(),
+                        )
+                        .icon(IconName::Copy)
+                        .label(t!("response.copy_all").to_string())
+                        .disabled(filtered.is_empty())
+                        .on_click(move |_, window, cx| copy(all_copied.clone(), window, cx)),
                     ),
             )
             .child(if filtered.is_empty() {

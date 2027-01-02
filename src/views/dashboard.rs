@@ -354,17 +354,20 @@ impl DashboardView {
                             v_flex()
                                 .gap_1p5()
                                 .child(div().text_sm().font_medium().child(t!("dashboard.team").to_string()))
-                                .child(h_flex().child(pick(
-                                    "upload-team",
-                                    label,
-                                    options,
-                                    Some(picked),
-                                    false,
-                                    move |id, window, _| {
-                                        *choose.borrow_mut() = id;
-                                        window.refresh();
-                                    },
-                                ))),
+                                .child(
+                                    pick(
+                                        "upload-team",
+                                        label,
+                                        options,
+                                        Some(picked),
+                                        false,
+                                        move |id, window, _| {
+                                            *choose.borrow_mut() = id;
+                                            window.refresh();
+                                        },
+                                    )
+                                    .full_width(),
+                                ),
                         ),
                 ))
                 .footer(
@@ -518,7 +521,7 @@ impl DashboardView {
             )
             .child(
                 self.wrap_search_input(
-                    Input::new(&self.search)
+                    crate::views::design::form_input(Input::new(&self.search))
                         .w(rems(20.))
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).text_color(muted))

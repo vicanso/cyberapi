@@ -3,6 +3,7 @@
 //! and notification channel subscriptions.
 
 use crate::states::MonitorsState;
+use crate::views::design;
 use crate::views::pick::pick;
 use cyberapi_core::model::{Environment, Variable};
 use cyberapi_core::monitor::{CronSchedule, Monitor, MonitorInput, NotificationChannel};
@@ -12,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
@@ -254,7 +255,6 @@ fn render_form_header(editing: bool, cx: &mut Context<super::MonitorsView>) -> A
         .child(
             Button::new("monitor-form-back")
                 .outline()
-                .small()
                 .label(t!("common.cancel").to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.monitor_form = None;
@@ -382,11 +382,11 @@ fn render_target_fields(
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_medium()
                         .child(t!("monitors.name_label").to_string()),
                 )
-                .child(Input::new(&form.name).small()),
+                .child(design::form_input(Input::new(&form.name))),
         )
         .child(
             h_flex()
@@ -397,7 +397,7 @@ fn render_target_fields(
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(div().text_xs().child(t!("monitors.target_label").to_string()))
+                        .child(div().text_sm().child(t!("monitors.target_label").to_string()))
                         .child(pick(
                             "monitor-folder-pick",
                             target_label,
@@ -413,7 +413,7 @@ fn render_target_fields(
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(div().text_xs().child(t!("monitors.env_label").to_string()))
+                        .child(div().text_sm().child(t!("monitors.env_label").to_string()))
                         .child(pick(
                             "monitor-env-pick",
                             env_label,
@@ -430,7 +430,7 @@ fn render_target_fields(
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(div().text_xs().child(t!("monitors.enabled").to_string()))
+                        .child(div().text_sm().child(t!("monitors.enabled").to_string()))
                         .child(
                             Switch::new("monitor-enabled")
                                 .checked(form.enabled)
@@ -468,9 +468,7 @@ fn render_cron_section(
     };
     let presets = CRON_PRESETS.into_iter().map(|(label, expr)| {
         let input = form.cron.clone();
-        Button::new(SharedString::from(format!("cron-preset-{label}")))
-            .outline()
-            .small()
+        design::compact_button(Button::new(SharedString::from(format!("cron-preset-{label}"))).outline())
             .label(label)
             .on_click(move |_, window, cx| {
                 input.update(cx, |s, cx| s.set_value(expr, window, cx));
@@ -485,14 +483,14 @@ fn render_cron_section(
                 .items_center()
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_medium()
                         .child(t!("monitors.cron_label").to_string()),
                 )
                 .child(div().flex_1())
                 .children(presets),
         )
-        .child(Input::new(&form.cron).small())
+        .child(design::form_input(Input::new(&form.cron)))
         .child(
             div()
                 .text_xs()
@@ -511,16 +509,16 @@ fn render_run_options(form: &MonitorForm, muted: gpui_kit::Hsla, cx: &mut Contex
             h_flex()
                 .gap_1p5()
                 .items_center()
-                .child(div().text_xs().text_color(muted).child(t!("run.delay_ms").to_string()))
-                .child(div().w(rems(5.5)).child(Input::new(&form.delay_ms).small()))
+                .child(div().text_sm().child(t!("run.delay_ms").to_string()))
+                .child(div().w(rems(5.5)).child(design::form_input(Input::new(&form.delay_ms))))
                 .child(div().text_xs().text_color(muted).child("ms")),
         )
         .child(
             h_flex()
                 .gap_1p5()
                 .items_center()
-                .child(div().text_xs().text_color(muted).child(t!("run.retries").to_string()))
-                .child(div().w(rems(4.6)).child(Input::new(&form.retries).small())),
+                .child(div().text_sm().child(t!("run.retries").to_string()))
+                .child(div().w(rems(4.6)).child(design::form_input(Input::new(&form.retries)))),
         )
         .child(
             Checkbox::new("monitor-bail")
@@ -595,14 +593,13 @@ fn render_credentials_section(
                             .min_w_0()
                             .flex_none()
                             .overflow_hidden()
-                            .text_xs()
+                            .text_sm()
                             .font_medium()
                             .child(crate::views::ellipsis_text(var.name.clone())),
                     )
                     .child(
                         div().flex_1().child(
-                            Input::new(&input)
-                                .small()
+                            design::form_input(Input::new(&input))
                                 .disabled(!credentials_enabled || cleared)
                                 .mask_toggle(),
                         ),
@@ -694,7 +691,6 @@ fn render_form_footer(busy: bool, min_interval_secs: u64, cx: &mut Context<super
         .child(
             Button::new("monitor-form-save")
                 .primary()
-                .small()
                 .disabled(busy)
                 .label(t!("common.save").to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {

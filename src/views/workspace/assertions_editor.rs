@@ -8,6 +8,7 @@
 
 use super::scripts_editor::scope_label;
 use crate::states::{ApiState, AppStore, WorkspaceState};
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use crate::views::settings::Choice;
 use cyberapi_core::assertions::{Assertion, Checked, Extraction, Op, Problem, Subject, TYPES};
@@ -326,9 +327,7 @@ impl AssertionsEditor {
                         }
                         this.write_takes(cx);
                     }));
-                let remove = Button::new(("extraction-remove", id))
-                    .ghost()
-                    .small()
+                let remove = design::compact_icon_button(Button::new(("extraction-remove", id)).ghost())
                     .icon(IconName::Close)
                     .tooltip(SharedString::from(t!("common.delete").to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -349,16 +348,21 @@ impl AssertionsEditor {
                                 div()
                                     .when(stacked, |el| el.flex_1().min_w_0())
                                     .when(!stacked, |el| el.w(rems(9.25)).flex_none())
-                                    .child(Input::new(&take.name).small()),
+                                    .child(design::compact_input(Input::new(&take.name))),
                             )
                             .child(
                                 div()
                                     .w(if stacked { rems(7.5) } else { rems(8.5) })
                                     .flex_none()
-                                    .child(Select::new(&take.subjects).small()),
+                                    .child(design::compact_select(Select::new(&take.subjects))),
                             )
                             .when(!stacked && has_target, |this| {
-                                this.child(div().flex_1().min_w_0().child(Input::new(&take.target).small()))
+                                this.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(design::compact_input(Input::new(&take.target))),
+                                )
                             })
                             .when(!has_target, |this| this.child(div().flex_1())),
                     )
@@ -375,7 +379,7 @@ impl AssertionsEditor {
                             div()
                                 .pl_6()
                                 .when(!take.enabled, |el| el.opacity(0.45))
-                                .child(Input::new(&take.target).small()),
+                                .child(design::compact_input(Input::new(&take.target))),
                         )
                     })
                     .when_some(taken, |this, (text, found)| {
@@ -412,9 +416,7 @@ impl AssertionsEditor {
             })
             .child(
                 h_flex().child(
-                    Button::new("extraction-add")
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new("extraction-add").ghost())
                         .icon(IconName::Plus)
                         .label(t!("assertions.add_extract").to_string())
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -798,9 +800,7 @@ impl AssertionsEditor {
             .gap_1p5()
             .items_center()
             .child(
-                Button::new(("assertion-schema", id))
-                    .outline()
-                    .small()
+                design::compact_button(Button::new(("assertion-schema", id)).outline())
                     .label(label.to_string())
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_schema(id, window, cx))),
             )
@@ -837,9 +837,19 @@ impl AssertionsEditor {
                 .min_w_0()
                 .gap_1p5()
                 .when(!row.enabled, |el| el.opacity(0.45))
-                .child(div().flex_1().min_w_0().child(Select::new(&row.subjects).small()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(design::compact_select(Select::new(&row.subjects))),
+                )
                 .when(has_op, |el| {
-                    el.child(div().flex_1().min_w_0().child(Select::new(&row.ops).small()))
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(design::compact_select(Select::new(&row.ops))),
+                    )
                 });
             let f2 = h_flex()
                 .pl_6()
@@ -847,13 +857,23 @@ impl AssertionsEditor {
                 .items_center()
                 .when(!row.enabled, |el| el.opacity(0.45))
                 .when(has_target, |el| {
-                    el.child(div().flex_1().min_w_0().child(Input::new(&row.target).small()))
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(design::compact_input(Input::new(&row.target))),
+                    )
                 })
                 .when(is_schema, |el| {
                     el.child(self.render_schema_controls(id, row, muted, cx))
                 })
                 .when(takes_expected, |el| {
-                    el.child(div().flex_1().min_w_0().child(Input::new(&row.expected).small()))
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(design::compact_input(Input::new(&row.expected))),
+                    )
                 });
             return (f1, Some(f2));
         }
@@ -864,15 +884,25 @@ impl AssertionsEditor {
                 .min_w_0()
                 .gap_1p5()
                 .when(!row.enabled, |el| el.opacity(0.45))
-                .child(div().w(rems(8.5)).flex_none().child(Select::new(&row.subjects).small()))
-                .child(div().flex_1().min_w_0().child(Input::new(&row.target).small()));
+                .child(
+                    div()
+                        .w(rems(8.5))
+                        .flex_none()
+                        .child(design::compact_select(Select::new(&row.subjects))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(design::compact_input(Input::new(&row.target))),
+                );
             let second_right = if is_schema {
                 self.render_schema_controls(id, row, muted, cx)
             } else {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&row.expected).small())
+                    .child(design::compact_input(Input::new(&row.expected)))
                     .into_any_element()
             };
             let f2 = h_flex()
@@ -881,7 +911,12 @@ impl AssertionsEditor {
                 .gap_1p5()
                 .items_center()
                 .when(!row.enabled, |el| el.opacity(0.45))
-                .child(div().w(rems(8.5)).flex_none().child(Select::new(&row.ops).small()))
+                .child(
+                    div()
+                        .w(rems(8.5))
+                        .flex_none()
+                        .child(design::compact_select(Select::new(&row.ops))),
+                )
                 .child(second_right);
             return (f1, Some(f2));
         }
@@ -891,18 +926,38 @@ impl AssertionsEditor {
             .min_w_0()
             .gap_1p5()
             .when(!row.enabled, |el| el.opacity(0.45))
-            .child(div().w(rems(8.5)).flex_none().child(Select::new(&row.subjects).small()))
+            .child(
+                div()
+                    .w(rems(8.5))
+                    .flex_none()
+                    .child(design::compact_select(Select::new(&row.subjects))),
+            )
             .when(has_target, |el| {
-                el.child(div().flex_1().min_w_0().child(Input::new(&row.target).small()))
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(design::compact_input(Input::new(&row.target))),
+                )
             })
             .when(has_op, |el| {
-                el.child(div().w(rems(7.85)).flex_none().child(Select::new(&row.ops).small()))
+                el.child(
+                    div()
+                        .w(rems(7.85))
+                        .flex_none()
+                        .child(design::compact_select(Select::new(&row.ops))),
+                )
             })
             .when(is_schema, |el| {
                 el.child(self.render_schema_controls(id, row, muted, cx))
             })
             .when(takes_expected, |el| {
-                el.child(div().flex_1().min_w_0().child(Input::new(&row.expected).small()))
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(design::compact_input(Input::new(&row.expected))),
+                )
             })
             .when(!has_target && !takes_expected, |el| el.child(div().flex_1()));
         (f1, None)
@@ -931,9 +986,7 @@ impl AssertionsEditor {
             .w(px(16.))
             .flex_none()
             .children(outcome.as_ref().map(|outcome| Self::mark(index, outcome, cx)));
-        let remove = Button::new(("assertion-remove", id))
-            .ghost()
-            .small()
+        let remove = design::compact_icon_button(Button::new(("assertion-remove", id)).ghost())
             .icon(IconName::Close)
             .tooltip(SharedString::from(t!("common.delete").to_string()))
             .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)));
@@ -1071,18 +1124,14 @@ impl Render for AssertionsEditor {
                     .gap_2()
                     .items_center()
                     .child(
-                        Button::new("assertion-add")
-                            .ghost()
-                            .small()
+                        design::compact_button(Button::new("assertion-add").ghost())
                             .icon(IconName::Plus)
                             .label(t!("assertions.add").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     )
                     .when(can_ai_assert, |row| {
                         row.child(
-                            Button::new("assertion-ai-generate")
-                                .ghost()
-                                .small()
+                            design::compact_button(Button::new("assertion-ai-generate").ghost())
                                 .icon(gpui_kit::assets::IconName::WandSparkles)
                                 .label(t!("ai.generate_assertions").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {

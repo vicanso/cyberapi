@@ -5,6 +5,7 @@ pub(super) use super::status_badges::{
     status_color, status_glyph, status_label,
 };
 use crate::states::ApiState;
+use crate::views::design;
 use cyberapi_core::model::{ApiStatus, normalize_tags};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -183,11 +184,7 @@ fn render_tag_chip(ix: usize, tag: &str, api: &WeakEntity<ApiState>, editable: b
 }
 
 fn render_quickpick(api: WeakEntity<ApiState>, project_tags: Vec<String>, current: Vec<String>) -> AnyElement {
-    Button::new("docs-tags-quickpick")
-        .ghost()
-        .small()
-        .compact()
-        .min_h(px(24.))
+    design::compact_icon_button(Button::new("docs-tags-quickpick").ghost().compact())
         .icon(Icons::Tag)
         .tooltip(t!("api.tags.quick_pick").to_string())
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -226,11 +223,7 @@ impl Render for StatusTagsBar {
         };
         let color = status_color(status, cx);
         let weak = self.api.downgrade();
-        let status_btn = Button::new("docs-api-status")
-            .outline()
-            .small()
-            .compact()
-            .min_h(px(26.))
+        let status_btn = design::compact_button(Button::new("docs-api-status").outline().compact())
             .disabled(!editable)
             .when(!status.is_none(), |btn| btn.bg(color.opacity(0.10)))
             .child(
@@ -277,7 +270,7 @@ impl Render for StatusTagsBar {
                 .child(
                     div()
                         .w(px(136.))
-                        .child(Input::new(&self.tag_input).small().cleanable(true)),
+                        .child(design::compact_input(Input::new(&self.tag_input)).cleanable(true)),
                 )
                 .child(render_quickpick(self.api.downgrade(), project_tags, tags));
         }

@@ -2,13 +2,14 @@
 
 use crate::ai_local::AiLocalConfig;
 use crate::states::{AppStore, test_local_ai_connection};
+use crate::views::design;
 use crate::views::settings::setting_row;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
@@ -146,19 +147,19 @@ impl Render for AiSection {
             .child(setting_row(
                 t!("settings.ai_endpoint").to_string(),
                 Some(t!("settings.ai_endpoint_desc").to_string()),
-                Input::new(&self.endpoint).small(),
+                design::form_input(Input::new(&self.endpoint)),
                 cx,
             ))
             .child(setting_row(
                 t!("settings.ai_model").to_string(),
                 Some(t!("settings.ai_model_desc").to_string()),
-                Input::new(&self.model).small(),
+                design::form_input(Input::new(&self.model)),
                 cx,
             ))
             .child(setting_row(
                 t!("settings.ai_api_key").to_string(),
                 Some(t!("settings.ai_api_key_desc").to_string()),
-                Input::new(&self.api_key).small().mask_toggle(),
+                design::form_input(Input::new(&self.api_key).mask_toggle()),
                 cx,
             ))
             .child(
@@ -169,7 +170,6 @@ impl Render for AiSection {
                     .child(
                         Button::new("settings-ai-test")
                             .outline()
-                            .small()
                             .loading(self.testing)
                             .disabled(self.testing)
                             .label(t!("ai.test_connection").to_string())
@@ -178,7 +178,6 @@ impl Render for AiSection {
                     .child(
                         Button::new("settings-ai-save")
                             .primary()
-                            .small()
                             .label(t!("common.save").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.persist(true, window, cx))),
                     ),

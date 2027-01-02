@@ -18,6 +18,7 @@ use self::fields::{
     unpack_auth,
 };
 use crate::states::{ApiState, WorkspaceState};
+use crate::views::design;
 use crate::views::settings::Choice;
 use crate::views::template_hints::{self, FieldHints, HintKey, HintSource, Hints};
 use cyberapi_core::ItemId;
@@ -30,7 +31,7 @@ use cyberapi_core::oauth::{ClientAuth, Grant, OAuth2};
 use cyberapi_core::template_hints::Hint;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
@@ -616,7 +617,7 @@ impl AuthEditor {
         div()
             .w_full()
             .relative()
-            .child(Input::new(input).small().when(masked, |input| input.mask_toggle()))
+            .child(design::form_input(Input::new(input)).when(masked, |input| input.mask_toggle()))
             .when_some(self.menu.as_ref().filter(|menu| menu.field == field), |cell, menu| {
                 cell.capture_key_down(
                     cx.listener(|this, event: &KeyDownEvent, window, cx| this.hint_key(event, window, cx)),
@@ -641,7 +642,7 @@ impl Render for AuthEditor {
         let shadowed = self.shadowed_note(grpc, cx);
         let kind = self.kind_now(cx);
         let about = self.about_note(kind, grpc, cx);
-        let narrow = |select: Select<Vec<Choice>>| div().w(rems(12.)).child(select.small());
+        let narrow = |select: Select<Vec<Choice>>| div().w(rems(13.)).child(design::form_select(select));
         let mut rows = vec![fields::row(
             t!("editor.auth_kind").to_string(),
             narrow(Select::new(&self.kind)),
@@ -665,7 +666,7 @@ impl Render for AuthEditor {
             AuthKind::ApiKey => {
                 rows.push(fields::row(
                     t!("editor.auth_key_name").to_string(),
-                    Input::new(&self.key_name).small(),
+                    design::form_input(Input::new(&self.key_name)),
                 ));
                 rows.push(fields::row(
                     t!("editor.auth_key_value").to_string(),

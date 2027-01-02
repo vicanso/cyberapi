@@ -1,7 +1,7 @@
 //! Pure UI fragments for [`super::reviews_dialog`]: status badges, review rows,
 //! summary header, and inline decision confirmation.
 
-use crate::views::design::{subtle_hairline, tabular_nums};
+use crate::views::design::{self, subtle_hairline, tabular_nums};
 use crate::views::ellipsis_text;
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::Timestamp;
@@ -232,11 +232,11 @@ pub(super) fn render_review_actions(
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_medium()
                         .child(t!("reviews.note_label").to_string()),
                 )
-                .child(Input::new(args.note_input)),
+                .child(design::form_input(Input::new(args.note_input))),
         );
     }
     if let Some(decision) = args.confirm {
@@ -257,7 +257,6 @@ pub(super) fn render_review_actions(
                     row.child(
                         Button::new("review-approve")
                             .primary()
-                            .small()
                             .disabled(args.busy)
                             .label(t!("reviews.approve_action").to_string())
                             .on_click(move |_, window, cx| on_approve(PendingDecision::Approve, window, cx)),
@@ -265,7 +264,6 @@ pub(super) fn render_review_actions(
                     .child(
                         Button::new("review-reject")
                             .danger()
-                            .small()
                             .disabled(args.busy)
                             .label(t!("reviews.reject_action").to_string())
                             .on_click(move |_, window, cx| on_reject(PendingDecision::Reject, window, cx)),
@@ -275,7 +273,6 @@ pub(super) fn render_review_actions(
                     row.child(
                         Button::new("review-withdraw")
                             .outline()
-                            .small()
                             .disabled(args.busy)
                             .label(t!("reviews.withdraw_action").to_string())
                             .on_click(move |_, window, cx| on_pick(PendingDecision::Withdraw, window, cx)),

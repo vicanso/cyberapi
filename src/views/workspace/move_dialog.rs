@@ -2,6 +2,7 @@
 //! a big tree's far folders, found by name or pinyin.
 
 use crate::states::WorkspaceState;
+use crate::views::design;
 use crate::views::marked::marked;
 use cyberapi_core::ItemId;
 use cyberapi_core::search::matches_text_or_pinyin;
@@ -139,7 +140,9 @@ pub fn open_move_dialog(
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_2()
-                    .child(Input::new(&search).prefix(Icon::new(IconName::Search).text_color(muted)))
+                    .child(
+                        design::form_input(Input::new(&search)).prefix(Icon::new(IconName::Search).text_color(muted)),
+                    )
                     .child(
                         v_flex()
                             .id("move-to-list")
@@ -251,7 +254,9 @@ pub fn open_save_scratch_dialog(
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_2()
-                    .child(Input::new(&search).prefix(Icon::new(IconName::Search).text_color(muted)))
+                    .child(
+                        design::form_input(Input::new(&search)).prefix(Icon::new(IconName::Search).text_color(muted)),
+                    )
                     .child(
                         v_flex()
                             .id("save-scratch-list")

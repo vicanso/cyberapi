@@ -217,16 +217,13 @@ impl super::ResponsePanel {
                             .when(has_headers, |this| {
                                 this.child(
                                     div().w(rems(12.5)).min_w(rems(7.)).flex_initial().child(
-                                        Input::new(&self.header_filter)
-                                            .small()
+                                        crate::views::design::compact_input(Input::new(&self.header_filter))
                                             .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
                                             .cleanable(true),
                                     ),
                                 )
                                 .child(
-                                    Button::new("response-sent-copy-all")
-                                        .ghost()
-                                        .small()
+                                    crate::views::design::compact_button(Button::new("response-sent-copy-all").ghost())
                                         .icon(IconName::Copy)
                                         .label(t!("response.copy_all").to_string())
                                         .disabled(rows.is_empty())

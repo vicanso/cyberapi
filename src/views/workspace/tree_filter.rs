@@ -2,6 +2,7 @@
 
 use super::status_tags_bar::{status_color, status_glyph, status_label};
 use crate::states::WorkspaceState;
+use crate::views::design;
 use cyberapi_core::model::ApiStatus;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -26,11 +27,7 @@ pub(super) fn render_filter_button(state: &Entity<WorkspaceState>, cx: &App) -> 
     let weak = state.downgrade();
 
     Some(
-        Button::new("tree-filter")
-            .ghost()
-            .small()
-            .min_w(crate::views::design::COMPACT_ACTION_MIN)
-            .min_h(crate::views::design::COMPACT_ACTION_MIN)
+        design::compact_icon_button(Button::new("tree-filter").ghost())
             .when(active, |btn| btn.bg(primary.opacity(0.14)))
             .tooltip(t!("workspace.search_filter_hint").to_string())
             .child(

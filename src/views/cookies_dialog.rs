@@ -2,6 +2,7 @@
 
 use crate::i18n;
 use crate::states::{AppStore, CookieKey, CookiesEvent, CookiesState, Load, WorkspaceState, cookie_key};
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::Timestamp;
 use cyberapi_core::cookie::{Cookie, CookieScope};
@@ -361,7 +362,12 @@ impl Render for CookiesEditor {
                                             .overflow_hidden()
                                             .child(crate::views::ellipsis_text(cookie.name.clone())),
                                     )
-                                    .child(div().flex_1().min_w_0().child(Input::new(&row.value).small()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(design::compact_input(Input::new(&row.value))),
+                                    )
                                     .child(
                                         div()
                                             .w(DOMAIN_W)
@@ -376,21 +382,27 @@ impl Render for CookiesEditor {
                                             .text_color(muted)
                                             .child(crate::views::ellipsis_text(cookie.path.clone())),
                                     )
-                                    .child(div().w(EXPIRES_W).child(Input::new(&row.expires).small()))
+                                    .child(
+                                        div()
+                                            .w(EXPIRES_W)
+                                            .child(design::compact_input(Input::new(&row.expires))),
+                                    )
                                     .child(
                                         actions()
                                             .child(never_button(("cookie-never", index)).on_click(cx.listener(
                                                 move |this, _, window, cx| this.never_expires(&never_key, window, cx),
                                             )))
                                             .child(
-                                                Button::new(("cookie-delete", index))
-                                                    .ghost()
-                                                    .small()
-                                                    .icon(IconName::Close)
-                                                    .tooltip(t!("common.delete").to_string())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                design::compact_icon_button(
+                                                    Button::new(("cookie-delete", index)).ghost(),
+                                                )
+                                                .icon(IconName::Close)
+                                                .tooltip(t!("common.delete").to_string())
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
                                                         this.state.update(cx, |state, cx| state.delete(&key, cx));
-                                                    })),
+                                                    },
+                                                )),
                                             ),
                                     ),
                             )
@@ -405,11 +417,20 @@ impl Render for CookiesEditor {
             .pt_2()
             .border_t_1()
             .border_color(theme.border)
-            .child(div().w(NAME_W).child(Input::new(&new.name).small()))
-            .child(div().flex_1().min_w_0().child(Input::new(&new.value).small()))
-            .child(div().w(DOMAIN_W).child(Input::new(&new.domain).small()))
-            .child(div().w(PATH_W).child(Input::new(&new.path).small()))
-            .child(div().w(EXPIRES_W).child(Input::new(&new.expires).small()))
+            .child(div().w(NAME_W).child(design::compact_input(Input::new(&new.name))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(design::compact_input(Input::new(&new.value))),
+            )
+            .child(div().w(DOMAIN_W).child(design::compact_input(Input::new(&new.domain))))
+            .child(div().w(PATH_W).child(design::compact_input(Input::new(&new.path))))
+            .child(
+                div()
+                    .w(EXPIRES_W)
+                    .child(design::compact_input(Input::new(&new.expires))),
+            )
             .child(
                 actions()
                     .child(
@@ -420,9 +441,7 @@ impl Render for CookiesEditor {
                         })),
                     )
                     .child(
-                        Button::new("cookie-add")
-                            .primary()
-                            .small()
+                        design::compact_icon_button(Button::new("cookie-add").primary())
                             .icon(IconName::Plus)
                             .tooltip(t!("cookies.add").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
@@ -456,8 +475,7 @@ impl Render for CookiesEditor {
                     .items_center()
                     .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(hint))
                     .child(
-                        Input::new(&self.search)
-                            .small()
+                        design::compact_input(Input::new(&self.search))
                             .w(rems(15.5))
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).text_color(muted)),
@@ -470,7 +488,6 @@ impl Render for CookiesEditor {
                 h_flex().justify_end().child(
                     Button::new("cookie-clear")
                         .outline()
-                        .small()
                         .label(t!("cookies.clear").to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirming_clear = true;
@@ -490,9 +507,7 @@ fn actions() -> Div {
 
 /// F9.6: sets the expiry beside it to "never".
 fn never_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
+    design::compact_icon_button(Button::new(id).ghost())
         .icon(gpui_kit::assets::IconName::Infinity)
         .tooltip(t!("cookies.never").to_string())
 }

@@ -1,11 +1,12 @@
 //! The reader's group of a project, or a group's new name: typed, or one of
 //! the groups there are picked with a click. Empty is no group.
 
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Focusable as _, ParentElement as _, SharedString, Styled as _, Window, div, rems,
@@ -41,9 +42,7 @@ pub fn open_group_dialog(
         };
         let picks = groups.iter().enumerate().map(|(index, name)| {
             let (name, on_ok) = (name.clone(), on_ok.clone());
-            Button::new(("group-pick", index))
-                .outline()
-                .small()
+            design::compact_button(Button::new(("group-pick", index)).outline())
                 .label(name.clone())
                 .on_click(move |_, window, cx| {
                     on_ok(name.clone(), cx);
@@ -56,7 +55,7 @@ pub fn open_group_dialog(
             .child(crate::views::dialog_body(
                 v_flex()
                     .gap_3()
-                    .child(Input::new(&input))
+                    .child(design::form_input(Input::new(&input)))
                     .when(!groups.is_empty(), |this| {
                         this.child(
                             v_flex()

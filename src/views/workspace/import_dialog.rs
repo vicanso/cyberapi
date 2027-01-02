@@ -14,7 +14,7 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Paste};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -653,14 +653,12 @@ impl ImportView {
         let button = if this_build::picks_directories() {
             Button::new(id)
                 .outline()
-                .small()
                 .loading(loading)
                 .label(t!("import.choose_directory").to_string())
                 .on_click(cx.listener(Self::pick_directory))
         } else {
             Button::new(id)
                 .outline()
-                .small()
                 .loading(loading)
                 .label(t!("import.choose_zip").to_string())
                 .on_click(cx.listener(Self::pick_zip))
@@ -682,7 +680,6 @@ impl Render for ImportView {
                     .child(
                         Button::new("import-dir-back")
                             .outline()
-                            .small()
                             .label(t!("import.dir_back_to_text").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dir_loaded = None;
@@ -762,7 +759,6 @@ impl Render for ImportView {
                                 this.child(
                                     Button::new("import-fetch")
                                         .primary()
-                                        .small()
                                         .loading(self.fetching.is_some())
                                         .label(t!("import.fetch").to_string())
                                         .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))),
@@ -772,7 +768,6 @@ impl Render for ImportView {
                                 this.child(
                                     Button::new("import-clear")
                                         .outline()
-                                        .small()
                                         .label(t!("import.clear").to_string())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.fill(String::new(), window, cx);
@@ -784,7 +779,6 @@ impl Render for ImportView {
                                 this.child(
                                     Button::new("import-file")
                                         .outline()
-                                        .small()
                                         .label(t!("import.choose_file").to_string())
                                         .on_click(cx.listener(Self::pick)),
                                 )
@@ -812,7 +806,7 @@ impl Render for ImportView {
                                         .into_iter()
                                         .enumerate()
                                         .fold(
-                                            ButtonGroup::new("import-again").compact().small().outline(),
+                                            ButtonGroup::new("import-again").compact().outline(),
                                             |group, (index, label)| {
                                                 group.child(
                                                     Button::new(("import-again", index))

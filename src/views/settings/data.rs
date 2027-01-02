@@ -99,7 +99,6 @@ pub(super) fn render_data(view: &SettingsView, cx: &mut Context<SettingsView>) -
         div().children(this_build::shows_data().then(|| {
             Button::new("settings-show-data")
                 .outline()
-                .small()
                 .label(t!("settings.show_data").to_string())
                 .on_click(|_, _, cx| this_build::show_data(cx))
         })),
@@ -112,7 +111,6 @@ pub(super) fn render_data(view: &SettingsView, cx: &mut Context<SettingsView>) -
             Some(t!("settings.logs_desc", days = days).to_string()),
             Button::new("settings-show-logs")
                 .outline()
-                .small()
                 .label(t!("settings.show_logs").to_string())
                 .on_click(|_, _, cx| this_build::show_logs(cx)),
             cx,
@@ -130,7 +128,6 @@ pub(super) fn render_data(view: &SettingsView, cx: &mut Context<SettingsView>) -
                 .child(
                     Button::new("settings-show-backups")
                         .outline()
-                        .small()
                         .label(t!("settings.show_backups").to_string())
                         .on_click(|_, _, cx| this_build::show_backups(cx)),
                 )
@@ -153,7 +150,7 @@ pub(super) fn render_data(view: &SettingsView, cx: &mut Context<SettingsView>) -
             HISTORY_LIMIT as u32,
             "settings.history_size_desc",
         )),
-        NumberInput::new(&view.history_size).small(),
+        NumberInput::new(&view.history_size),
         cx,
     ));
     // The wire view uses the same number. Hex and the JSON tree do not.
@@ -164,7 +161,7 @@ pub(super) fn render_data(view: &SettingsView, cx: &mut Context<SettingsView>) -
             DISPLAY_MIB,
             "settings.display_mib_desc",
         )),
-        NumberInput::new(&view.display_mib).small(),
+        NumberInput::new(&view.display_mib),
         cx,
     ));
     let confirm_ix = append_clearing_rows(view, &mut rows, cx);
@@ -205,7 +202,6 @@ fn append_clearing_rows(
             Some(description.to_string()),
             Button::new(id)
                 .outline()
-                .small()
                 .label(action.to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.confirming = Some(clearing);
@@ -318,7 +314,6 @@ pub(super) fn render_updates(view: &SettingsView, cx: &mut Context<SettingsView>
         let main = view.main;
         Button::new("settings-update-show")
             .outline()
-            .small()
             .label(t!("update.show").to_string())
             .on_click(move |_, _, cx| {
                 if let Some(main) = main {
@@ -331,7 +326,6 @@ pub(super) fn render_updates(view: &SettingsView, cx: &mut Context<SettingsView>
     } else {
         Button::new("settings-update-check")
             .outline()
-            .small()
             .label(t!("update.check").to_string())
             .loading(matches!(phase, UpdatePhase::Checking { .. }))
             .on_click(move |_, _, cx| updates.update(cx, |updates, cx| updates.check(true, cx)))

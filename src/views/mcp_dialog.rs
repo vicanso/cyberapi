@@ -8,6 +8,7 @@
 use crate::i18n;
 use crate::states::{AppStore, DirectoryDone, DirectoryEvent, DirectoryState, LocalMcpState};
 use crate::this_build;
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::McpTokenId;
 use cyberapi_core::Timestamp;
@@ -195,16 +196,15 @@ impl McpTokens {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().text_color(muted).child(t!("mock.port").to_string()))
+                            .child(div().text_sm().text_color(muted).child(t!("mock.port").to_string()))
                             .child(
-                                div()
-                                    .w(rems(5.5))
-                                    .child(Input::new(&self.local_port).small().disabled(running || starting)),
+                                div().w(rems(5.5)).child(
+                                    design::form_input(Input::new(&self.local_port)).disabled(running || starting),
+                                ),
                             )
                             .child(if running {
                                 Button::new("mcp-local-stop")
                                     .outline()
-                                    .small()
                                     .label(t!("mock.stop").to_string())
                                     .on_click(move |_, _, cx| {
                                         local_toggle.update(cx, |local, cx| local.stop(cx));
@@ -212,7 +212,6 @@ impl McpTokens {
                             } else {
                                 Button::new("mcp-local-start")
                                     .primary()
-                                    .small()
                                     .loading(starting)
                                     .label(t!("mock.start").to_string())
                                     .on_click(move |_, _, cx| {
@@ -282,7 +281,6 @@ impl McpTokens {
                             .child(
                                 Button::new("mcp-local-copy-token")
                                     .outline()
-                                    .small()
                                     .icon(IconName::Copy)
                                     .label(t!("common.copy").to_string())
                                     .on_click(move |_, window, cx| copy(&secret_copy, window, cx)),
@@ -290,7 +288,6 @@ impl McpTokens {
                             .child(
                                 Button::new("mcp-local-rotate-token")
                                     .ghost()
-                                    .small()
                                     .label(t!("mcp.local_rotate").to_string())
                                     .on_click(move |_, _, cx| {
                                         local_rotate.update(cx, |local, cx| local.rotate_token(cx));
@@ -314,7 +311,6 @@ impl McpTokens {
                             .child(
                                 Button::new("mcp-local-copy-command")
                                     .outline()
-                                    .small()
                                     .icon(IconName::Copy)
                                     .label(t!("common.copy").to_string())
                                     .on_click(move |_, window, cx| copy(&command_copy, window, cx)),
@@ -345,7 +341,7 @@ impl McpTokens {
         let muted = cx.theme().muted_foreground;
         let chosen = self.days;
         let group = lifetimes().into_iter().enumerate().fold(
-            ButtonGroup::new("mcp-days").compact().small().outline(),
+            ButtonGroup::new("mcp-days").compact().outline(),
             |group, (index, days)| {
                 group.child(
                     Button::new(("mcp-days", index))
@@ -360,11 +356,10 @@ impl McpTokens {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&self.name).small()))
+                    .child(div().flex_1().child(design::form_input(Input::new(&self.name))))
                     .child(
                         Button::new("mcp-issue")
                             .primary()
-                            .small()
                             .label(t!("mcp.issue").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.issue(cx))),
                     ),
@@ -463,7 +458,6 @@ impl McpTokens {
                 .child(
                     Button::new(id)
                         .outline()
-                        .small()
                         .icon(IconName::Copy)
                         .label(t!("common.copy").to_string())
                         .on_click(move |_, window, cx| copy(&copied, window, cx)),
@@ -515,9 +509,7 @@ impl McpTokens {
             })
             .child(div().text_xs().text_color(muted).child(lasts))
             .child(
-                Button::new(("mcp-revoke", index))
-                    .ghost()
-                    .small()
+                design::compact_button(Button::new(("mcp-revoke", index)).ghost())
                     .label(t!("mcp.revoke").to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.revoking = Some(id.clone());

@@ -3,13 +3,12 @@
 use super::body::fill;
 use super::note;
 use super::summary::body_size;
+use crate::views::design;
 use cyberapi_core::media::ImageType;
 use cyberapi_core::response::{HttpResponse, format_size};
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ImageFormat, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -156,9 +155,7 @@ impl super::ResponsePanel {
             .gap_0p5()
             .items_center()
             .child(
-                Button::new("response-zoom-out")
-                    .ghost()
-                    .small()
+                design::compact_icon_button(Button::new("response-zoom-out").ghost())
                     .icon(IconName::Minus)
                     .tooltip(t!("response.zoom_out").to_string())
                     .disabled(self.zoom.is_some() && scale <= smallest)
@@ -168,9 +165,7 @@ impl super::ResponsePanel {
                     })),
             )
             .child(
-                Button::new("response-zoom")
-                    .ghost()
-                    .small()
+                design::compact_button(Button::new("response-zoom").ghost())
                     .label(label)
                     .tooltip(tooltip)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -182,9 +177,7 @@ impl super::ResponsePanel {
                     })),
             )
             .child(
-                Button::new("response-zoom-in")
-                    .ghost()
-                    .small()
+                design::compact_icon_button(Button::new("response-zoom-in").ghost())
                     .icon(IconName::Plus)
                     .tooltip(t!("response.zoom_in").to_string())
                     .disabled(scale >= largest)
@@ -228,17 +221,14 @@ pub(super) fn image_view_switch(
     raw: bool,
     on_click: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static,
 ) -> ButtonGroup {
-    ButtonGroup::new("response-image-view")
-        .compact()
-        .small()
-        .outline()
+    design::compact_button_group(ButtonGroup::new("response-image-view"))
         .child(
-            Button::new(("response-image-view", 0usize))
+            design::compact_button(Button::new(("response-image-view", 0usize)))
                 .label(t!("response.image_view").to_string())
                 .selected(!raw),
         )
         .child(
-            Button::new(("response-image-view", 1usize))
+            design::compact_button(Button::new(("response-image-view", 1usize)))
                 .label(t!("editor.json_view_raw").to_string())
                 .selected(raw),
         )

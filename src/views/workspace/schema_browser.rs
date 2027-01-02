@@ -388,8 +388,7 @@ impl Render for SchemaBrowser {
                     .border_r_1()
                     .border_color(border)
                     .child(
-                        Input::new(&self.search)
-                            .small()
+                        design::compact_input(Input::new(&self.search))
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).small().text_color(muted)),
                     )

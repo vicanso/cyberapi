@@ -4,6 +4,7 @@
 
 use crate::i18n;
 use crate::states::{AppStore, DirectoryDone, DirectoryEvent, DirectoryState};
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::directory::valid_password;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
@@ -106,7 +107,7 @@ fn field(label: String, input: &Entity<InputState>) -> impl IntoElement {
     v_flex()
         .gap_1p5()
         .child(div().text_sm().font_medium().child(label))
-        .child(Input::new(input).mask_toggle())
+        .child(design::form_input(Input::new(input).mask_toggle()))
 }
 
 impl Render for PasswordForm {

@@ -9,6 +9,7 @@ use super::run_dialog_parts::{data_error, parse_bounded_u32, render_options_row,
 use super::run_plan_editor::{RunPlanEditor, RunPlanEditorEvent};
 use crate::states::{LoadTargetKind, RunState, RunTarget, WorkspaceState};
 use crate::this_build;
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::pick::pick;
 use cyberapi_core::ItemId;
@@ -22,9 +23,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
@@ -260,7 +259,8 @@ impl RunView {
             .min_w_0()
             .gap_2()
             .items_center()
-            .child(div().text_xs().font_medium().child(t!("run.scope_label").to_string()))
+            .text_sm()
+            .child(div().child(t!("run.scope_label").to_string()))
             .child(pick(
                 "run-scope-pick",
                 label,
@@ -283,7 +283,6 @@ impl RunView {
                 row.child(
                     Button::new("run-edit-plan")
                         .outline()
-                        .small()
                         .disabled(running)
                         .icon(Icons::Pencil)
                         .label(edit_label)
@@ -295,7 +294,6 @@ impl RunView {
                     row.child(
                         Button::new("run-load-plan")
                             .outline()
-                            .small()
                             .disabled(running)
                             .icon(Icons::Gauge)
                             .label(t!("run.load_test_plan").to_string())
@@ -311,7 +309,6 @@ impl RunView {
             .child(
                 Button::new("run-new-plan")
                     .outline()
-                    .small()
                     .disabled(running)
                     .icon(Icons::Plus)
                     .label(t!("run.new_plan").to_string())
@@ -553,12 +550,11 @@ impl RunView {
             .child(
                 h_flex()
                     .items_center()
-                    .child(div().flex_1().text_sm().child(t!("run.data").to_string()))
+                    .child(div().flex_1().text_sm().font_medium().child(t!("run.data").to_string()))
                     .when(this_build::reads_files(), |this| {
                         this.child(
                             Button::new("run-pick")
-                                .ghost()
-                                .small()
+                                .outline()
                                 .label(t!("import.choose_file").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
                         )
@@ -687,7 +683,6 @@ fn outline_btn(
 ) -> AnyElement {
     let mut b = Button::new(id)
         .outline()
-        .small()
         .label(t!(label_key).to_string())
         .on_click(on_click);
     if let Some(icon) = icon {
@@ -717,7 +712,7 @@ impl Render for RunView {
                         .text_sm()
                         .child(crate::views::ellipsis_text(label.clone())),
                 )
-                .child(div().flex_1().child(Input::new(input).small()))
+                .child(div().flex_1().child(design::form_input(Input::new(input))))
         });
         let has_prompts = !self.prompts.is_empty();
         let view = cx.entity();

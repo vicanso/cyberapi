@@ -9,6 +9,7 @@ use super::load_dialog_parts::{
     ExportFormat, render_figures, render_high_concurrency_warning, render_outcomes, sample_label,
 };
 use crate::states::{LoadState, LoadTargetKind, WorkspaceState};
+use crate::views::design;
 use crate::views::fixed_rem::fixed_rem;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::pick::pick;
@@ -21,9 +22,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -395,7 +394,7 @@ impl LoadView {
             .gap_2()
             .items_center()
             .text_sm()
-            .child(div().text_xs().font_medium().child(t!("load.target").to_string()))
+            .child(div().child(t!("load.target").to_string()))
             .child(pick(
                 "load-target-pick",
                 label,
@@ -442,7 +441,7 @@ impl LoadView {
                     .gap_1p5()
                     .items_center()
                     .child(t!("load.senders").to_string())
-                    .child(div().w(rems(4.4)).child(Input::new(&self.senders).small())),
+                    .child(div().w(rems(4.8)).child(design::form_input(Input::new(&self.senders)))),
             )
             .child(
                 h_flex()
@@ -453,7 +452,7 @@ impl LoadView {
                             .into_iter()
                             .enumerate()
                             .fold(
-                                ButtonGroup::new("load-limit").compact().small().outline(),
+                                ButtonGroup::new("load-limit").compact().outline(),
                                 |group, (index, label)| {
                                     group.child(
                                         Button::new(("load-limit", index))
@@ -467,15 +466,15 @@ impl LoadView {
                                 cx.notify();
                             })),
                     )
-                    .child(div().w(rems(5.4)).child(Input::new(amount).small()))
-                    .child(div().text_color(muted).child(unit)),
+                    .child(div().w(rems(5.8)).child(design::form_input(Input::new(amount))))
+                    .child(div().text_xs().text_color(muted).child(unit)),
             )
             .child(
                 h_flex()
                     .gap_1p5()
                     .items_center()
                     .child(t!("load.ramp_up").to_string())
-                    .child(div().w(rems(4.0)).child(Input::new(&self.ramp_up).small()))
+                    .child(div().w(rems(4.4)).child(design::form_input(Input::new(&self.ramp_up))))
                     .child(
                         div()
                             .text_xs()
@@ -578,7 +577,6 @@ impl LoadView {
                         .child(
                             Button::new("load-export-csv")
                                 .outline()
-                                .small()
                                 .icon(IconName::Download)
                                 .label(t!("load.export_csv").to_string())
                                 .on_click(cx.listener(|this, _, w, cx| this.export_report(ExportFormat::Csv, w, cx))),
@@ -586,7 +584,6 @@ impl LoadView {
                         .child(
                             Button::new("load-export-json")
                                 .outline()
-                                .small()
                                 .icon(IconName::Download)
                                 .label(t!("load.export_json").to_string())
                                 .on_click(cx.listener(|this, _, w, cx| this.export_report(ExportFormat::Json, w, cx))),
@@ -594,7 +591,6 @@ impl LoadView {
                         .child(
                             Button::new("load-export-html")
                                 .outline()
-                                .small()
                                 .icon(IconName::Download)
                                 .label(t!("load.export_html").to_string())
                                 .on_click(cx.listener(|this, _, w, cx| this.export_report(ExportFormat::Html, w, cx))),
@@ -635,7 +631,7 @@ impl Render for LoadView {
                             .text_sm()
                             .child(crate::views::ellipsis_text(label.clone())),
                     )
-                    .child(div().flex_1().child(Input::new(input).small()))
+                    .child(div().flex_1().child(design::form_input(Input::new(input))))
                     .into_any_element()
             })
             .collect();

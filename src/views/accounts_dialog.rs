@@ -4,6 +4,7 @@
 
 use crate::i18n;
 use crate::states::{AppStore, DirectoryDone, DirectoryEvent, DirectoryState};
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::invites::{copy_link, invites_section};
 use cyberapi_core::directory::{AccountInfo, valid_password};
@@ -126,7 +127,7 @@ impl AccountsEditor {
                     inline_confirm(
                         t!("password.reset_title", name = account.label()).to_string(),
                         t!("password.reset_hint").to_string(),
-                        Some(Input::new(&input).small().mask_toggle().into_any_element()),
+                        Some(design::form_input(Input::new(&input).mask_toggle()).into_any_element()),
                         t!("password.reset").to_string(),
                         move |_, cx| {
                             let _ = cancelled.update(cx, |this, cx| {
@@ -286,9 +287,7 @@ impl AccountsEditor {
             .child(div().w(SESSIONS_W).child(sessions_cell))
             .child(
                 div().w(RESET_W).child(
-                    Button::new(("account-reset", index))
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new(("account-reset", index)).ghost())
                         .label(t!("accounts.reset_password").to_string())
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.start_reset(for_reset.clone(), window, cx)),
@@ -297,9 +296,7 @@ impl AccountsEditor {
             )
             .child(
                 div().w(SIGN_OUT_W).child(
-                    Button::new(("account-force-sign-out", index))
-                        .ghost()
-                        .small()
+                    design::compact_button(Button::new(("account-force-sign-out", index)).ghost())
                         .disabled(account.active_sessions == 0)
                         .label(t!("accounts.force_sign_out").to_string())
                         .on_click(
@@ -327,7 +324,6 @@ impl AccountsEditor {
             .child(
                 Button::new("account-invite")
                     .primary()
-                    .small()
                     .icon(IconName::Plus)
                     .label(t!("accounts.invite").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -353,7 +349,7 @@ impl Render for AccountsEditor {
                 self.render_row(index, account, yourself, cx)
             })
             .collect();
-        let list_max_h = (window.bounds().size.height - px(if self.confirming.is_some() { 340. } else { 240. }))
+        let list_max_h = (window.bounds().size.height - px(if self.confirming.is_some() { 365. } else { 255. }))
             .clamp(px(140.), px(360.));
         let invites = invites_section(&self.state, None, cx);
         let table = v_flex()

@@ -4,6 +4,7 @@
 use super::run_dialog_parts::{parse_bounded_u32, render_options_row};
 use super::{method_color, method_label};
 use crate::states::WorkspaceState;
+use crate::views::design;
 use crate::views::inline_confirm::inline_confirm;
 use crate::views::pick::pick;
 use cyberapi_core::ItemId;
@@ -196,7 +197,6 @@ impl RunPlanEditor {
         let del = (self.editable && self.plan_id.is_some()).then(|| {
             Button::new("plan-delete-btn")
                 .outline()
-                .small()
                 .icon(Icons::Trash)
                 .label(t!("common.delete").to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -219,14 +219,12 @@ impl RunPlanEditor {
             .child(
                 Button::new("plan-cancel-btn")
                     .outline()
-                    .small()
                     .label(t!("common.cancel").to_string())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(RunPlanEditorEvent::Cancelled))),
             )
             .child(
                 Button::new("plan-save-btn")
                     .primary()
-                    .small()
                     .label(t!(save_key).to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
             )
@@ -312,27 +310,37 @@ impl RunPlanEditor {
                     .gap_2()
                     .pl_6()
                     .items_center()
-                    .child(pick(
-                        SharedString::from(format!("plan-step-cond-{sid}")),
-                        t!(step.kind.locale_key()).to_string(),
-                        cond_opts,
-                        Some(step.kind),
-                        false,
-                        move |chosen, _, cx| {
-                            editor.update(cx, |this, cx| {
-                                if let Some(s) = this.steps.get_mut(index) {
-                                    s.kind = chosen;
-                                    cx.notify();
-                                }
-                            });
-                        },
-                    ))
+                    .child(
+                        pick(
+                            SharedString::from(format!("plan-step-cond-{sid}")),
+                            t!(step.kind.locale_key()).to_string(),
+                            cond_opts,
+                            Some(step.kind),
+                            false,
+                            move |chosen, _, cx| {
+                                editor.update(cx, |this, cx| {
+                                    if let Some(s) = this.steps.get_mut(index) {
+                                        s.kind = chosen;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        )
+                        .compact(),
+                    )
                     .when(step.kind.needs_var(), |r| {
-                        r.child(div().w(rems(9.5)).child(Input::new(&step.var_name).small()))
+                        r.child(
+                            div()
+                                .w(rems(9.5))
+                                .child(design::compact_input(Input::new(&step.var_name))),
+                        )
                     })
                     .when(step.kind.needs_value(), |r| {
-                        r.child(div().text_xs().text_color(muted).child("="))
-                            .child(div().w(rems(9.5)).child(Input::new(&step.var_value).small()))
+                        r.child(div().text_xs().text_color(muted).child("=")).child(
+                            div()
+                                .w(rems(9.5))
+                                .child(design::compact_input(Input::new(&step.var_value))),
+                        )
                     }),
             )
             .into_any_element()
@@ -387,13 +395,8 @@ impl RunPlanEditor {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .child(t!("run.plan_add_apis").to_string()),
-                    )
-                    .child(div().flex_1().child(Input::new(&self.search).small())),
+                    .child(div().text_sm().font_medium().child(t!("run.plan_add_apis").to_string()))
+                    .child(div().flex_1().child(design::form_input(Input::new(&self.search)))),
             )
             .child(
                 v_flex()
@@ -529,8 +532,8 @@ impl Render for RunPlanEditor {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.name).small()))
-                    .child(div().flex_1().child(Input::new(&self.description).small())),
+                    .child(div().flex_1().child(design::form_input(Input::new(&self.name))))
+                    .child(div().flex_1().child(design::form_input(Input::new(&self.description)))),
             )
             .child(render_options_row(
                 &self.delay_ms,

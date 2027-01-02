@@ -1,11 +1,12 @@
 //! A7 / R6: latency histogram and RPS / P95 timeline charts rendered inside
 //! `LoadView` via `gpui_kit::component::chart::{AreaChart, BarChart}`.
 
+use crate::views::design;
 use cyberapi_core::load::{LatencyBucket, TimelinePoint};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::chart::{AreaChart, BarChart};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Corners, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rems,
 };
@@ -75,7 +76,7 @@ pub(super) fn render_latency_histogram(buckets: &[LatencyBucket], cx: &App) -> A
     chart_card(cx)
         .child(
             h_flex()
-                .h(px(22.))
+                .min_h(design::COMPACT_CONTROL_HEIGHT)
                 .items_center()
                 .justify_between()
                 .child(
@@ -121,12 +122,12 @@ where
         .into_iter()
         .enumerate()
         .fold(
-            ButtonGroup::new("load-chart-metric").compact().small().outline(),
+            design::compact_button_group(ButtonGroup::new("load-chart-metric")),
             |group, (idx, label)| {
                 let selected =
                     (idx == 0 && metric == TimelineMetric::Rps) || (idx == 1 && metric == TimelineMetric::Latency);
                 group.child(
-                    Button::new(("load-chart-metric-btn", idx))
+                    design::compact_button(Button::new(("load-chart-metric-btn", idx)))
                         .label(label.to_string())
                         .selected(selected),
                 )
@@ -200,7 +201,7 @@ where
     chart_card(cx)
         .child(
             h_flex()
-                .h(px(22.))
+                .min_h(design::COMPACT_CONTROL_HEIGHT)
                 .items_center()
                 .justify_between()
                 .child(

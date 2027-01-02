@@ -5,13 +5,13 @@
 
 use super::{SettingsView, setting_row};
 use crate::this_build;
-use crate::views::design::subtle_hairline;
+use crate::views::design::{self, subtle_hairline};
 use cyberapi_core::host_map::{HostMapping, is_valid_host_pattern, parse_ip_literal};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
@@ -216,12 +216,18 @@ impl HostMappingsEditor {
                 4.,
                 t!("host_mappings.col_description").to_string().into_any_element(),
             ))
-            .when(editable, |row| row.child(div().w(rems(1.6)).flex_none()));
+            .when(editable, |row| {
+                row.child(div().w(design::COMPACT_CONTROL_HEIGHT).flex_none())
+            });
 
         let body = v_flex().children(self.rows.iter().map(|row| {
             let row_id = row.id;
             let error = self.show_errors.then(|| row_result(row, cx).err()).flatten();
-            let input = |state: &Entity<InputState>| Input::new(state).small().disabled(!editable).into_any_element();
+            let input = |state: &Entity<InputState>| {
+                design::compact_input(Input::new(state))
+                    .disabled(!editable)
+                    .into_any_element()
+            };
             v_flex()
                 .border_t_1()
                 .border_color(hairline)
@@ -244,12 +250,12 @@ impl HostMappingsEditor {
                         .child(flex_cell(4., input(&row.description)))
                         .when(editable, |flex| {
                             flex.child(
-                                Button::new(SharedString::from(format!("{prefix}-remove-{row_id}")))
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Trash)
-                                    .tooltip(SharedString::from(t!("host_mappings.remove").to_string()))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.remove_row(row_id, cx))),
+                                design::compact_icon_button(
+                                    Button::new(SharedString::from(format!("{prefix}-remove-{row_id}"))).ghost(),
+                                )
+                                .icon(IconName::Trash)
+                                .tooltip(SharedString::from(t!("host_mappings.remove").to_string()))
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_row(row_id, cx))),
                             )
                         }),
                 )
@@ -309,8 +315,7 @@ impl Render for HostMappingsEditor {
             .when(self.show_add_button && self.editable, |col| {
                 col.child(
                     h_flex().child(
-                        Button::new(SharedString::from(format!("{}-add", self.id_prefix)))
-                            .small()
+                        design::compact_button(Button::new(SharedString::from(format!("{}-add", self.id_prefix))))
                             .icon(IconName::Plus)
                             .label(t!("host_mappings.add").to_string())
                             .on_click(cx.listener(|this, _, window, cx| this.add_empty(window, cx))),
@@ -382,7 +387,6 @@ pub(super) fn settings_rows(view: &SettingsView, cx: &mut Context<SettingsView>)
             t!("settings.host_mappings").to_string(),
             Some(t!("settings.host_mappings_desc").to_string()),
             Button::new("settings-hm-add")
-                .small()
                 .icon(IconName::Plus)
                 .label(t!("host_mappings.add").to_string())
                 .on_click(move |_, window, cx| {

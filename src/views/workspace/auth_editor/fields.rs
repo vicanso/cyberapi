@@ -1,6 +1,7 @@
 //! Field indices, control constructors, and section renderers for [`super::AuthEditor`].
 
 use super::AuthEditor;
+use crate::views::design;
 use crate::views::settings::Choice;
 use crate::views::template_hints::{self, HintSource};
 use cyberapi_core::auth::{Auth, KeyPlace};
@@ -12,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, InputState, NumberInput};
 use gpui_kit::component::select::Select;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Styled as _, Window, div, relative, rems,
@@ -383,7 +384,7 @@ pub(super) fn editor_box(editor: &Entity<EditorState>, height: gpui_kit::Rems, c
 
 /// Appends the fields for `AuthKind::JwtBearer`.
 pub(super) fn render_jwt_rows(this: &AuthEditor, grpc: bool, cx: &mut Context<AuthEditor>, rows: &mut Vec<AnyElement>) {
-    let narrow = |select: Select<Vec<Choice>>| div().w(rems(12.)).child(select.small());
+    let narrow = |select: Select<Vec<Choice>>| div().w(rems(13.)).child(design::form_select(select));
     let alg = this.jwt_algorithm_now(cx);
     rows.push(row(
         t!("editor.auth_jwt_algorithm").to_string(),
@@ -440,8 +441,8 @@ pub(super) fn render_jwt_rows(this: &AuthEditor, grpc: bool, cx: &mut Context<Au
 
 /// Appends the fields for `AuthKind::OAuth2`.
 pub(super) fn render_oauth_rows(this: &AuthEditor, cx: &mut Context<AuthEditor>, rows: &mut Vec<AnyElement>) {
-    let narrow = |select: Select<Vec<Choice>>| div().w(rems(12.)).child(select.small());
-    let grant_list = div().w(rems(14.)).child(Select::new(&this.grant).small());
+    let narrow = |select: Select<Vec<Choice>>| div().w(rems(13.)).child(design::form_select(select));
+    let grant_list = div().w(rems(14.5)).child(design::form_select(Select::new(&this.grant)));
     rows.push(row(t!("editor.auth_grant").to_string(), grant_list));
     let grant = this.grant_now(cx);
     let implicit = grant == Grant::Implicit;
@@ -484,7 +485,9 @@ pub(super) fn render_oauth_rows(this: &AuthEditor, cx: &mut Context<AuthEditor>,
     if !implicit {
         rows.push(row(
             t!("editor.auth_client_auth").to_string(),
-            div().w(rems(14.)).child(Select::new(&this.client_auth).small()),
+            div()
+                .w(rems(14.5))
+                .child(design::form_select(Select::new(&this.client_auth))),
         ));
     }
 }
@@ -515,15 +518,12 @@ fn render_interactive_oauth_rows(
         ));
         rows.push(row(
             t!("editor.auth_redirect_port").to_string(),
-            NumberInput::new(&this.redirect_port)
-                .small()
-                .placeholder(t!("editor.auth_redirect_port_placeholder").to_string()),
+            NumberInput::new(&this.redirect_port).placeholder(t!("editor.auth_redirect_port_placeholder").to_string()),
         ));
     }
     let busy = this.authorizing.is_some();
     let disabled = !device && !crate::this_build::opens_oauth_browser();
     let mut button = Button::new("oauth-authorize")
-        .small()
         .label(match busy {
             true => t!("editor.auth_authorize_cancel").to_string(),
             false => t!("editor.auth_authorize").to_string(),

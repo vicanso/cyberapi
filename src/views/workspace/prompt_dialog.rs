@@ -1,6 +1,7 @@
 //! D1: what a request's `prompt`s ask for, asked before it is sent — all of
 //! them in one dialog, each field starting with what was typed for it last.
 
+use crate::views::design;
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::template::Prompt;
 use gpui_kit::component::WindowExt as _;
@@ -52,7 +53,7 @@ pub fn open_prompt_dialog(
             v_flex()
                 .gap_1p5()
                 .child(div().text_sm().font_medium().child(label.clone()))
-                .child(Input::new(input))
+                .child(design::form_input(Input::new(input)))
                 .into_any_element()
         });
         crate::views::design::standard_dialog(dialog, cx)

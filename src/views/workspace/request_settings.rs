@@ -5,13 +5,14 @@
 //! redirected.
 
 use crate::states::{ApiState, AppStore};
+use crate::views::design;
 use crate::views::settings::{Choice, setting_row};
 use cyberapi_core::model::HttpMethod;
 use cyberapi_core::prefs::{HttpVersion, RequestSettings, SendPrefs, Timeouts};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Window, div,
@@ -193,7 +194,7 @@ impl Render for RequestSettingsView {
             rows.push(setting_row(
                 t!("settings.http_version").to_string(),
                 None,
-                Select::new(&self.http_version).small(),
+                design::form_select(Select::new(&self.http_version)),
                 cx,
             ));
         }
@@ -214,7 +215,7 @@ impl Render for RequestSettingsView {
             rows.push(setting_row(
                 label.to_string(),
                 Some(description.to_string()),
-                Input::new(input).small(),
+                design::form_input(Input::new(input)),
                 cx,
             ));
         }
@@ -222,14 +223,14 @@ impl Render for RequestSettingsView {
             rows.push(setting_row(
                 t!("settings.follow_redirects").to_string(),
                 None,
-                Select::new(&self.follow_redirects).small(),
+                design::form_select(Select::new(&self.follow_redirects)),
                 cx,
             ));
         }
         rows.push(setting_row(
             t!("settings.verify_certs").to_string(),
             None,
-            Select::new(&self.verify_certs).small(),
+            design::form_select(Select::new(&self.verify_certs)),
             cx,
         ));
         v_flex()

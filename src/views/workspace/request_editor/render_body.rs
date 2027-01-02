@@ -465,18 +465,14 @@ impl RequestEditor {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("binary-pick")
-                                    .outline()
-                                    .small()
+                                crate::views::design::compact_button(Button::new("binary-pick").outline())
                                     .icon(Icon::new(gpui_kit::assets::IconName::Paperclip))
                                     .label(t!("editor.choose_file").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.pick_binary_file(window, cx))),
                             )
                             .when(!trimmed.is_empty(), |this| {
                                 this.child(
-                                    Button::new("binary-clear")
-                                        .ghost()
-                                        .small()
+                                    crate::views::design::compact_button(Button::new("binary-clear").ghost())
                                         .label(t!("editor.binary_clear").to_string())
                                         .on_click(
                                             cx.listener(|this, _, window, cx| this.clear_binary_file(window, cx)),
@@ -493,7 +489,13 @@ impl RequestEditor {
                             .gap_2()
                             .items_center()
                             .child(div().text_xs().text_color(muted).child("Content-Type"))
-                            .child(div().w(rems(18.5)).child(Input::new(&self.binary_content_type).small())),
+                            .child(
+                                div()
+                                    .w(rems(18.5))
+                                    .child(crate::views::design::compact_input(Input::new(
+                                        &self.binary_content_type,
+                                    ))),
+                            ),
                     )
                     .child(
                         div()

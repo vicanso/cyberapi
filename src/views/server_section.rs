@@ -4,13 +4,14 @@
 //! this.
 
 use crate::states::{ServerEvent, ServerState, ServerStatus, SignInFailure};
+use crate::views::design;
 use crate::views::settings::setting_row;
 use crate::views::{open_self_check_dialog, open_sessions_dialog};
 use cyberapi_store_bridge::SignInError;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     Window, div,
@@ -97,7 +98,6 @@ impl ServerSection {
             buttons = buttons.child(
                 Button::new("server-oidc")
                     .outline()
-                    .small()
                     .label(t!("server.oidc").to_string())
                     .loading(signing_in)
                     .on_click(cx.listener(|this, _, _, cx| this.sign_in_oidc(cx))),
@@ -107,21 +107,25 @@ impl ServerSection {
             setting_row(
                 t!("server.address").to_string(),
                 Some(t!("server.address_desc").to_string()),
-                Input::new(&self.address).small(),
+                design::form_input(Input::new(&self.address)),
                 cx,
             ),
-            setting_row(t!("server.name").to_string(), None, Input::new(&self.name).small(), cx),
+            setting_row(
+                t!("server.name").to_string(),
+                None,
+                design::form_input(Input::new(&self.name)),
+                cx,
+            ),
             setting_row(
                 t!("server.password").to_string(),
                 None,
-                Input::new(&self.password).small().mask_toggle(),
+                design::form_input(Input::new(&self.password).mask_toggle()),
                 cx,
             ),
             buttons
                 .child(
                     Button::new("server-sign-in")
                         .primary()
-                        .small()
                         .label(t!("server.sign_in").to_string())
                         .loading(signing_in)
                         .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
@@ -134,7 +138,6 @@ impl ServerSection {
         let state = self.state.clone();
         Button::new("server-sign-out")
             .outline()
-            .small()
             .label(t!("server.sign_out").to_string())
             .on_click(move |_, _, cx| state.update(cx, |state, cx| state.sign_out(cx)))
     }
@@ -186,7 +189,6 @@ impl Render for ServerSection {
                         Some(t!("sessions.server_row_desc").to_string()),
                         Button::new("server-sessions")
                             .outline()
-                            .small()
                             .label(t!("sessions.menu").to_string())
                             .on_click(|_, window, cx| open_sessions_dialog(window, cx)),
                         cx,
@@ -198,7 +200,6 @@ impl Render for ServerSection {
                         Some(t!("self_check.description").to_string()),
                         Button::new("server-self-check")
                             .outline()
-                            .small()
                             .label(t!("self_check.menu").to_string())
                             .on_click(|_, window, cx| open_self_check_dialog(window, cx)),
                         cx,
@@ -216,7 +217,6 @@ impl Render for ServerSection {
                         .child(
                             Button::new("server-retry")
                                 .outline()
-                                .small()
                                 .label(t!("common.retry").to_string())
                                 .on_click(move |_, _, cx| state.update(cx, |state, cx| state.check(cx))),
                         )

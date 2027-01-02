@@ -4,10 +4,10 @@
 use super::{COMMIT_DELAY, Choices, SettingsView, certificates, host_mappings, setting_row};
 use crate::states::AppStore;
 use crate::this_build;
+use crate::views::design;
 use cyberapi_core::prefs::{AppPrefs, HttpVersion, SendPrefs, Timeouts, WindowPrefs};
 use cyberapi_core::proxy::{ProxyMode, ProxyPrefs};
 use cyberapi_core::redirect::MAX_REDIRECTS;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -348,7 +348,7 @@ fn proxy_rows(view: &SettingsView, proxy: &ProxyPrefs, cx: &mut Context<Settings
     let mut rows = vec![setting_row(
         t!("settings.proxy").to_string(),
         Some(t!("settings.proxy_desc").to_string()),
-        Select::new(&view.proxy_mode).small(),
+        design::form_select(Select::new(&view.proxy_mode)),
         cx,
     )];
     if proxy.mode == ProxyMode::Environment && this_build::system_proxy() {
@@ -368,13 +368,13 @@ fn proxy_rows(view: &SettingsView, proxy: &ProxyPrefs, cx: &mut Context<Settings
         rows.push(setting_row(
             t!("settings.proxy_url").to_string(),
             Some(t!("settings.proxy_url_desc").to_string()),
-            Input::new(&view.proxy_url).small(),
+            design::form_input(Input::new(&view.proxy_url)),
             cx,
         ));
         rows.push(setting_row(
             t!("settings.proxy_bypass").to_string(),
             Some(t!("settings.proxy_bypass_desc").to_string()),
-            Input::new(&view.proxy_bypass).small(),
+            design::form_input(Input::new(&view.proxy_bypass)),
             cx,
         ));
     }
@@ -390,25 +390,25 @@ pub(super) fn render_requests(
         setting_row(
             t!("settings.http_version").to_string(),
             Some(t!("settings.http_version_desc").to_string()),
-            Select::new(&view.http_version).small(),
+            design::form_select(Select::new(&view.http_version)),
             cx,
         ),
         setting_row(
             t!("settings.timeout_connect").to_string(),
             Some(t!("settings.timeout_connect_desc", default = Timeouts::DEFAULT_CONNECT).to_string()),
-            Input::new(&view.connect).small(),
+            design::form_input(Input::new(&view.connect)),
             cx,
         ),
         setting_row(
             t!("settings.timeout_write").to_string(),
             Some(t!("settings.timeout_write_desc", default = Timeouts::DEFAULT_WRITE).to_string()),
-            Input::new(&view.write).small(),
+            design::form_input(Input::new(&view.write)),
             cx,
         ),
         setting_row(
             t!("settings.timeout_read").to_string(),
             Some(t!("settings.timeout_read_desc", default = Timeouts::DEFAULT_READ).to_string()),
-            Input::new(&view.read).small(),
+            design::form_input(Input::new(&view.read)),
             cx,
         ),
         setting_row(
@@ -452,13 +452,13 @@ pub(super) fn render_window(view: &SettingsView, prefs: &AppPrefs, cx: &mut Cont
         setting_row(
             t!("settings.width").to_string(),
             Some(t!("settings.width_desc", min = WindowPrefs::MIN_WIDTH).to_string()),
-            Input::new(&view.width).small(),
+            design::form_input(Input::new(&view.width)),
             cx,
         ),
         setting_row(
             t!("settings.height").to_string(),
             Some(t!("settings.height_desc", min = WindowPrefs::MIN_HEIGHT).to_string()),
-            Input::new(&view.height).small(),
+            design::form_input(Input::new(&view.height)),
             cx,
         ),
     ]

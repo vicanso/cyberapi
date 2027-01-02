@@ -559,7 +559,7 @@ impl RequestEditor {
                                     .w(rems(12.86))
                                     .min_w(rems(5.))
                                     .flex_initial()
-                                    .child(Input::new(&self.graphql.operation).small()),
+                                    .child(crate::views::design::compact_input(Input::new(&self.graphql.operation))),
                             ),
                     ),
             )

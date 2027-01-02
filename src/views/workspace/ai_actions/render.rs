@@ -152,7 +152,6 @@ impl AiActionDialog {
                             .child(
                                 Button::new("ai-run-generate")
                                     .primary()
-                                    .small()
                                     .icon(gpui_kit::assets::IconName::WandSparkles)
                                     .label(run_label)
                                     .disabled(!can_start)
@@ -162,7 +161,6 @@ impl AiActionDialog {
                                 row.child(
                                     Button::new("ai-run-stop")
                                         .danger()
-                                        .small()
                                         .label(t!("ai.stop").to_string())
                                         .on_click(cx.listener(|this, _, window, cx| this.stop_generation(window, cx))),
                                 )
@@ -314,7 +312,6 @@ impl AiActionDialog {
                 h_flex().justify_end().child(
                     Button::new("ai-apply-assertions")
                         .primary()
-                        .small()
                         .disabled(selected_count == 0)
                         .label(t!("ai.add_assertions", count = selected_count).to_string())
                         .on_click(move |_, window, cx| {
@@ -350,7 +347,6 @@ impl AiActionDialog {
                 h_flex().justify_end().child(
                     Button::new("ai-apply-script")
                         .primary()
-                        .small()
                         .disabled(self.streaming)
                         .label(t!("ai.apply_script").to_string())
                         .on_click(move |_, window, cx| {
@@ -398,7 +394,6 @@ impl AiActionDialog {
                 h_flex().justify_end().child(
                     Button::new("ai-apply-body")
                         .primary()
-                        .small()
                         .disabled(self.streaming || valid.is_none())
                         .label(t!("ai.replace_body").to_string())
                         .on_click(move |_, window, cx| {
@@ -440,7 +435,6 @@ fn render_explain_output(raw_content: &str, border: gpui_kit::Hsla) -> AnyElemen
             h_flex().justify_end().child(
                 Button::new("ai-copy-explain")
                     .outline()
-                    .small()
                     .icon(IconName::Copy)
                     .label(t!("common.copy").to_string())
                     .on_click(move |_, window, cx| {

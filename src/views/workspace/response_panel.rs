@@ -371,9 +371,7 @@ impl ResponsePanel {
         } else {
             (IconName::Eye, t!("response.show_secrets"))
         };
-        Button::new(id)
-            .ghost()
-            .small()
+        crate::views::design::compact_button(Button::new(id).ghost())
             .icon(icon)
             .label(label.to_string())
             .on_click(cx.listener(|this, _, _, cx| {

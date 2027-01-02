@@ -83,10 +83,10 @@ impl super::ResponsePanel {
                         .into_iter()
                         .enumerate()
                         .fold(
-                            ButtonGroup::new("response-stream-view").compact().small().outline(),
+                            crate::views::design::compact_button_group(ButtonGroup::new("response-stream-view")),
                             |group, (index, label)| {
                                 group.child(
-                                    Button::new(("response-stream-view", index))
+                                    crate::views::design::compact_button(Button::new(("response-stream-view", index)))
                                         .label(label.to_string())
                                         .selected((index == 1) == raw),
                                 )
@@ -123,9 +123,7 @@ impl super::ResponsePanel {
             // F7.4 for a page: drawn by the system's browser.
             .when(page, |this| {
                 this.child(
-                    Button::new("response-open-page")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_icon_button(Button::new("response-open-page").ghost())
                         .icon(IconName::ExternalLink)
                         .tooltip(t!("response.open_page").to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -134,9 +132,7 @@ impl super::ResponsePanel {
                 )
             })
             .child(
-                Button::new("response-copy-body")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-copy-body").ghost())
                     .icon(IconName::Copy)
                     .tooltip(t!("response.copy_body").to_string())
                     // The body as text, whole: the editor may
@@ -178,9 +174,7 @@ impl super::ResponsePanel {
                 }),
             ))
             .child(
-                Button::new("response-open-image")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-open-image").ghost())
                     .icon(IconName::ExternalLink)
                     .tooltip(t!("response.open_image").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -188,9 +182,7 @@ impl super::ResponsePanel {
                     })),
             )
             .child(
-                Button::new("response-save-image")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-save-image").ghost())
                     .icon(gpui_kit::assets::IconName::Download)
                     .tooltip(t!("response.save_body").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -216,9 +208,7 @@ impl super::ResponsePanel {
                 this.child(self.reveal_button("response-wire-reveal", cx))
             })
             .child(
-                Button::new("response-copy-wire")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("response-copy-wire").ghost())
                     .icon(IconName::Copy)
                     .tooltip(t!("response.copy_wire").to_string())
                     // Whole, and masked as it is shown.
