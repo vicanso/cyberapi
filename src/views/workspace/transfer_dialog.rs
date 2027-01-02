@@ -44,10 +44,10 @@ pub fn open_transfer_dialog(
         false => t!("transfer.copy_title", name = name),
     }
     .to_string();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(520.))
+            .w(design::modal_width(37., 440., 680., window, cx))
             .child(crate::views::dialog_body(view.clone()))
             // Picking is the answer: there is no button to confirm.
             .on_ok(|_, _, _| false)

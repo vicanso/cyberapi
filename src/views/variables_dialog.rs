@@ -62,10 +62,10 @@ pub fn open_variables_dialog(
     let workspace = workspace.clone();
     let editor = cx.new(|cx| VariablesEditor::new(state, workspace, editable, window, cx));
     let (title, _) = describe(category);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(780.))
+            .w(design::modal_width(54., 620., 900., window, cx))
             .child(crate::views::dialog_body(editor.clone()))
             .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // No button to confirm: Enter is a field's — a new environment's

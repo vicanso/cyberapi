@@ -39,12 +39,14 @@ pub fn open_versions_dialog_at(
 ) {
     workspace.update(cx, |workspace, cx| workspace.load_versions(cx));
     let view = cx.new(|cx| VersionsView::new(workspace, initial_version, cx));
-    open_side_drawer(window, cx, move |drawer, _, cx| {
-        let width = if view.read(cx).is_comparing() {
-            px(820.)
+    open_side_drawer(window, cx, move |drawer, window, cx| {
+        let preferred = if view.read(cx).is_comparing() {
+            rems(56.)
         } else {
-            px(560.)
+            rems(40.)
         };
+        let avail = (window.bounds().size.width - px(48.)).max(px(360.));
+        let width = preferred.to_pixels(cx.theme().font_size).min(avail);
         drawer
             .title(t!("versions.title").to_string())
             .width(width)

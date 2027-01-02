@@ -21,7 +21,7 @@ use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, Tab
 use gpui_kit::component::{StyledExt as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
-    Window, div, px,
+    Window, div,
 };
 use rust_i18n::t;
 use serde_json::Value;
@@ -180,10 +180,10 @@ pub(in crate::views::workspace) fn open_generate_sample_body(
 }
 
 fn open_modal(title: String, view: Entity<AiActionDialog>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(720.))
+            .w(design::modal_width(50., 580., 860., window, cx))
             .child(crate::views::dialog_body(view.clone()))
             .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // Confirmation is action-specific inside the body; Enter does not confirm blindly.

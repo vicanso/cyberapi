@@ -525,9 +525,11 @@ impl RequestEditor {
             .child(
                 h_flex()
                     .min_h(px(34.))
-                    .h(rems(2.35))
+                    .py_1()
                     .px_3()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_1()
                     .items_center()
                     .overflow_hidden()
                     .border_t_1()
@@ -535,7 +537,7 @@ impl RequestEditor {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(rems(4.5))
+                            .min_w(rems(7.5))
                             .overflow_hidden()
                             .text_xs()
                             .text_color(muted)
@@ -556,8 +558,9 @@ impl RequestEditor {
                             )
                             .child(
                                 div()
-                                    .w(rems(12.86))
+                                    .w(rems(10.5))
                                     .min_w(rems(5.))
+                                    .max_w_full()
                                     .flex_initial()
                                     .child(crate::views::design::compact_input(Input::new(&self.graphql.operation))),
                             ),

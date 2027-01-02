@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
-    Window, div, px,
+    Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -269,7 +269,7 @@ impl Render for StatusTagsBar {
             tags_row = tags_row
                 .child(
                     div()
-                        .w(px(136.))
+                        .w(rems(9.5))
                         .child(design::compact_input(Input::new(&self.tag_input)).cleanable(true)),
                 )
                 .child(render_quickpick(self.api.downgrade(), project_tags, tags));

@@ -96,7 +96,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription,
-    WeakEntity, Window, div, px,
+    WeakEntity, Window, div, px, rems,
 };
 
 /// F6: how long a delete can be undone from its notice.
@@ -1155,12 +1155,12 @@ impl WorkspaceView {
         ]
         .into_iter()
         .filter(|(_, _, new)| self.state.read(cx).editable() && (!new || crate::this_build::takes_new_keys()))
-        .map(|(action, label, _)| (action, label))
-        .filter_map(|(action, label)| {
+        .filter_map(|(action, label, _)| {
             let shortcut = Kbd::binding_for_action(action, Some(KEY_CONTEXT), window)?;
             Some(
                 h_flex()
-                    .w(px(200.))
+                    .min_w(rems(16.5))
+                    .gap_4()
                     .justify_between()
                     .items_center()
                     .text_sm()

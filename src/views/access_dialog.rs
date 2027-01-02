@@ -45,10 +45,10 @@ pub fn open_access_dialog(
     let state = cx.new(|_| DirectoryState::new(directory));
     let title = t!("access.title", name = collection.name).to_string();
     let editor = cx.new(|cx| AccessEditor::new(state, collection, Rc::new(on_moved), window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(640.))
+            .w(design::modal_width(45.5, 520., 820., window, cx))
             .child(crate::views::dialog_body(editor.clone()))
             .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // Enter is a field's own, not the dialog's to close on.

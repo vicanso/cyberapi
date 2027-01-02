@@ -19,7 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, Wi
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -190,7 +190,8 @@ impl ReviewsDialogView {
         };
 
         v_flex()
-            .w(px(268.))
+            .w(rems(18.5))
+            .max_w(gpui_kit::relative(0.38))
             .flex_none()
             .h_full()
             .min_h_0()
@@ -397,8 +398,12 @@ impl ReviewsDialogView {
             .gap_3()
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .px_4()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
+                    .text_center()
                     .child(t!("reviews.empty_detail").to_string()),
             )
             .when(can_submit, |col| {

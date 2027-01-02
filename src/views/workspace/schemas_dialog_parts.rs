@@ -7,6 +7,7 @@ use crate::views::inline_confirm::inline_confirm;
 use cyberapi_core::format;
 use cyberapi_core::schemas::{SchemaUsageKind, validate_schema_source};
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input};
@@ -67,7 +68,7 @@ pub(super) fn reference_shared_schema_button(
 
 pub(super) fn render_sidebar(view: &SchemasDialogView, cx: &mut Context<SchemasDialogView>) -> AnyElement {
     let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
+    let (border, muted) = (design::subtle_hairline(cx), theme.muted_foreground);
     let query = view.search.read(cx).value().trim().to_ascii_lowercase();
     let all: Vec<(String, String)> = view
         .workspace
@@ -83,8 +84,9 @@ pub(super) fn render_sidebar(view: &SchemasDialogView, cx: &mut Context<SchemasD
         .collect();
     let has_any = !view.workspace.read(cx).shared_schemas().is_empty();
 
-    let sidebar_w = rems(14.0).to_pixels(theme.font_size).min(px(232.));
+    let sidebar_w = rems(14.0).to_pixels(theme.font_size);
     v_flex()
+        .id("schemas-sidebar")
         .w(sidebar_w)
         .flex_none()
         .h_full()
@@ -92,6 +94,7 @@ pub(super) fn render_sidebar(view: &SchemasDialogView, cx: &mut Context<SchemasD
         .border_color(border)
         .pr_3()
         .gap_2()
+        .test_support()
         .child(
             h_flex()
                 .gap_1p5()
@@ -191,12 +194,22 @@ pub(super) fn render_detail(view: &SchemasDialogView, cx: &mut Context<SchemasDi
     if !view.creating_new && view.selected.is_none() {
         return div()
             .flex_1()
+            .min_w_0()
+            .px_4()
             .flex()
             .items_center()
             .justify_center()
-            .text_sm()
-            .text_color(muted)
-            .child(t!("schemas.empty_detail").to_string())
+            .child(
+                div()
+                    .id("schemas-empty-detail")
+                    .w_full()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(muted)
+                    .text_center()
+                    .test_support()
+                    .child(t!("schemas.empty_detail").to_string()),
+            )
             .into_any_element();
     }
 
@@ -303,7 +316,15 @@ fn render_name_desc_rows(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().w(px(80.)).text_sm().child(t!("schemas.name").to_string()))
+                .child(
+                    div()
+                        .id("schemas-name-label")
+                        .w(rems(6.5))
+                        .flex_none()
+                        .text_sm()
+                        .test_support()
+                        .child(t!("schemas.name").to_string()),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -325,7 +346,15 @@ fn render_name_desc_rows(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().w(px(80.)).text_sm().child(t!("schemas.description").to_string()))
+                .child(
+                    div()
+                        .id("schemas-description-label")
+                        .w(rems(6.5))
+                        .flex_none()
+                        .text_sm()
+                        .test_support()
+                        .child(t!("schemas.description").to_string()),
+                )
                 .child(
                     div()
                         .flex_1()

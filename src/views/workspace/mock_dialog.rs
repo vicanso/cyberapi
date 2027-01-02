@@ -20,10 +20,10 @@ use rust_i18n::t;
 pub fn open_mock_dialog(workspace: Entity<WorkspaceState>, window: &mut Window, cx: &mut App) {
     let mock = workspace.update(cx, |workspace, cx| workspace.mock(cx));
     let view = cx.new(|cx| MockView::new(mock, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("mock.title").to_string())
-            .w(px(640.))
+            .w(design::modal_width(45.5, 520., 820., window, cx))
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
             .footer(

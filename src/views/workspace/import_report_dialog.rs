@@ -28,10 +28,10 @@ pub fn open_import_report_dialog(lost: Arc<Vec<Lost>>, window: &mut Window, cx: 
         return;
     }
     let view = cx.new(|_| ImportReportView::new(&lost));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("import.report_title").to_string())
-            .w(px(640.))
+            .w(crate::views::design::modal_width(45.5, 520., 820., window, cx))
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
             .footer(crate::views::design::dialog_close_footer(

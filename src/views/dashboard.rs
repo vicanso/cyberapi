@@ -275,7 +275,7 @@ impl DashboardView {
             };
             crate::views::design::standard_dialog(dialog, cx)
                 .title(title.clone())
-                .w(px(500.))
+                .w(crate::views::design::modal_width(35.7, 440., 650., window, cx))
                 .child(crate::views::dialog_body(editor.clone()))
                 .footer(
                     DialogFooter::new()
@@ -322,7 +322,7 @@ impl DashboardView {
         let Some(first) = first else { return };
         let chosen: Rc<RefCell<TeamId>> = Rc::new(RefCell::new(first));
         let state = self.state.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let name = |team: &Team| match team.personal {
                 true => format!("{} · {}", team.name, t!("teams.personal")),
                 false => team.name.clone(),
@@ -345,7 +345,7 @@ impl DashboardView {
             };
             crate::views::design::standard_dialog(dialog, cx)
                 .title(t!("sync.upload_title", name = collection.name).to_string())
-                .w(px(480.))
+                .w(crate::views::design::modal_width(34.3, 420., 620., window, cx))
                 .child(crate::views::dialog_body(
                     v_flex()
                         .gap_3()

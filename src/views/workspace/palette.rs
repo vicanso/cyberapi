@@ -154,9 +154,9 @@ enum Item {
 pub fn open_palette(workspace: Option<Entity<WorkspaceState>>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| PaletteView::new(workspace, window, cx));
     let input = view.read(cx).input.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::instant_dialog(dialog, cx)
-            .w(px(640.))
+            .w(crate::views::design::modal_width(45.5, 520., 820., window, cx))
             .close_button(false)
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
@@ -603,7 +603,10 @@ impl Render for PaletteView {
                 this.step(1, cx);
                 cx.stop_propagation();
             }))
-            .child(Input::new(&self.input).prefix(Icon::new(Icons::Search).small().text_color(muted)))
+            .child(
+                crate::views::design::form_input(Input::new(&self.input))
+                    .prefix(Icon::new(Icons::Search).small().text_color(muted)),
+            )
             .child(
                 div()
                     .relative()

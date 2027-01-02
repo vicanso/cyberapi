@@ -25,7 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px, rems,
+    SharedString, Styled as _, Subscription, Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -41,10 +41,10 @@ pub fn open_mcp_dialog(window: &mut Window, cx: &mut App) {
         state
     });
     let view = cx.new(|cx| McpTokens::new(local_mcp, state, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("mcp.title").to_string())
-            .w(px(620.))
+            .w(design::modal_width(44., 520., 790., window, cx))
             .child(crate::views::dialog_body(view.clone()))
             .footer(design::dialog_close_footer(t!("common.close").to_string()))
             // No button confirms: Enter closes nothing.

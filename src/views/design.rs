@@ -301,6 +301,17 @@ pub(crate) fn tabular_nums() -> FontFeatures {
     TABULAR.clone()
 }
 
+/// Computes a `rem`-scaled modal width clamped to `[min_px, max_px]` and the
+/// window viewport width (leaving `32px` horizontal breathing room, minimum `360px`).
+pub(crate) fn modal_width(preferred_rems: f32, min_px: f32, max_px: f32, window: &Window, cx: &App) -> Pixels {
+    let rem = cx.theme().font_size;
+    let avail = (window.bounds().size.width - px(32.)).max(px(360.));
+    rems(preferred_rems)
+        .to_pixels(rem)
+        .clamp(px(min_px), px(max_px))
+        .min(avail)
+}
+
 /// Standard modal dialog presentation (`FadeSlide`, crisp border in dark mode).
 pub(crate) fn standard_dialog(dialog: Dialog, cx: &App) -> Dialog {
     use gpui_kit::Styled as _;
@@ -480,5 +491,70 @@ mod tests {
             assert!(!window.has_active_dialog(cx));
         })
         .expect("verify dialog_close_footer geometry");
+    }
+
+    #[gpui_kit::test]
+    async fn modal_width_scales_in_rems_and_clamps_to_bounds_and_narrow_viewports(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{Root, Theme};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, Context, IntoElement, Render, size};
+
+        struct BlankHost;
+        impl Render for BlankHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::update(cx, |theme| theme.font_size = px(14.));
+        });
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(1280.), px(820.)), |window, cx| {
+                window.set_rem_size(px(14.));
+                Root::new(cx.new(|_| BlankHost), window, cx)
+            })
+            .into();
+
+        // 1280x820 @ 14px: scales smoothly in rems within [min_px, max_px].
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(modal_width(56., 640., 920., window, cx), px(784.));
+            assert_eq!(modal_width(45.5, 520., 820., window, cx), px(637.));
+            assert_eq!(modal_width(37., 440., 680., window, cx), px(518.));
+        })
+        .expect("1280x820 at 14px");
+
+        // 1280x820 @ 18px: expands up to max_px without exceeding viewport.
+        cx.update(|cx| {
+            Theme::update(cx, |theme| theme.font_size = px(18.));
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.set_rem_size(px(18.));
+            window.render_frame(cx);
+            assert_eq!(modal_width(56., 640., 920., window, cx), px(920.));
+            assert_eq!(modal_width(45.5, 520., 820., window, cx), px(819.));
+            assert_eq!(modal_width(37., 440., 680., window, cx), px(666.));
+        })
+        .expect("1280x820 at 18px");
+
+        // 900x600 @ 18px: large modals clamp to viewport - 32px (868px), while smaller ones keep rem width.
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(size(px(900.), px(600.)));
+            window.render_frame(cx);
+            assert_eq!(modal_width(56., 640., 920., window, cx), px(868.));
+            assert_eq!(modal_width(54., 620., 900., window, cx), px(868.));
+            assert_eq!(modal_width(45.5, 520., 820., window, cx), px(819.));
+        })
+        .expect("900x600 at 18px");
+
+        // Ultra-narrow viewport floors available width at 360px.
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(size(px(340.), px(600.)));
+            window.render_frame(cx);
+            assert_eq!(modal_width(45.5, 520., 820., window, cx), px(360.));
+        })
+        .expect("340x600 floor");
     }
 }

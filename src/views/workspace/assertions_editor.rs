@@ -552,7 +552,7 @@ impl AssertionsEditor {
         });
         let this = cx.entity().downgrade();
         let workspace = self.api.read(cx).workspace().clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let save = {
                 let (editor, this, before) = (editor.clone(), this.clone(), text.clone());
                 move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -574,7 +574,7 @@ impl AssertionsEditor {
             let ws_for_ref = workspace.clone();
             crate::views::design::standard_dialog(dialog, cx)
                 .title(t!("assertions.schema_title").to_string())
-                .w(px(640.))
+                .w(design::modal_width(45.5, 520., 820., window, cx))
                 .child(crate::views::dialog_body(
                     v_flex()
                         .gap_2()

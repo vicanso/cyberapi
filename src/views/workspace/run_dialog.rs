@@ -47,10 +47,10 @@ pub fn open_run_dialog(workspace: Entity<WorkspaceState>, folder: Option<ItemId>
         t!("run.title", name = name).to_string()
     };
     let view = cx.new(|cx| RunView::new(workspace, folder, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(760.))
+            .w(design::modal_width(52., 600., 880., window, cx))
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
             .footer(

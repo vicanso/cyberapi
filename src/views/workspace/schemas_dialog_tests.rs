@@ -22,11 +22,11 @@ impl HttpEngine for NoEngine {
     }
 }
 
-fn setup_schemas_dialog(
+fn setup_schemas_workspace(
     role: CollectionRole,
-    start_new: bool,
+    with_schemas: bool,
     cx: &mut TestAppContext,
-) -> (Entity<WorkspaceState>, Entity<SchemasDialogView>, AnyWindowHandle) {
+) -> Entity<WorkspaceState> {
     cx.update(gpui_kit::init);
     let storage = MemoryStore::new().storage();
     let engine: Arc<dyn HttpEngine> = Arc::new(NoEngine);
@@ -40,20 +40,22 @@ fn setup_schemas_dialog(
         );
     });
     let mut settings = ProjectSettings::default();
-    settings.schemas.insert(
-        "User".into(),
-        SharedSchema {
-            description: "User account".into(),
-            schema: r##"{"type":"object","required":["id","name"],"properties":{"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"friend":{"$ref":"#/components/schemas/TreeNode"}}}"##.into(),
-        },
-    );
-    settings.schemas.insert(
-        "TreeNode".into(),
-        SharedSchema {
-            description: "Recursive tree".into(),
-            schema: r##"{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
-        },
-    );
+    if with_schemas {
+        settings.schemas.insert(
+            "User".into(),
+            SharedSchema {
+                description: "User account".into(),
+                schema: r##"{"type":"object","required":["id","name"],"properties":{"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"friend":{"$ref":"#/components/schemas/TreeNode"}}}"##.into(),
+            },
+        );
+        settings.schemas.insert(
+            "TreeNode".into(),
+            SharedSchema {
+                description: "Recursive tree".into(),
+                schema: r##"{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/TreeNode"}}}}"##.into(),
+            },
+        );
+    }
     let created = pollster::block_on(storage.collections().create(NewCollection {
         name: "Schemas UI".into(),
         ..Default::default()
@@ -109,7 +111,15 @@ fn setup_schemas_dialog(
     cx.run_until_parked();
     workspace.update(cx, |ws, cx| ws.select(&api_id, cx));
     cx.run_until_parked();
+    workspace
+}
 
+fn setup_schemas_dialog(
+    role: CollectionRole,
+    start_new: bool,
+    cx: &mut TestAppContext,
+) -> (Entity<WorkspaceState>, Entity<SchemasDialogView>, AnyWindowHandle) {
+    let workspace = setup_schemas_workspace(role, true, cx);
     let mut view_slot = None;
     let window: AnyWindowHandle = cx
         .open_window(size(px(960.), px(640.)), |window, cx| {
@@ -232,4 +242,126 @@ async fn viewer_mode_renders_read_only_without_mutating_project_schemas(cx: &mut
     workspace.read_with(cx, |ws, _| {
         assert_eq!(ws.shared_schemas().len(), 2);
     });
+}
+
+struct RestoreLocale(String);
+
+impl Drop for RestoreLocale {
+    fn drop(&mut self) {
+        rust_i18n::set_locale(&self.0);
+    }
+}
+
+struct BlankHost;
+
+impl gpui_kit::Render for BlankHost {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        gpui_kit::div().size_full()
+    }
+}
+
+fn open_18px_english_schemas_dialog(with_schemas: bool, cx: &mut TestAppContext) -> (RestoreLocale, AnyWindowHandle) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::component::Theme;
+
+    let locale_guard = RestoreLocale(rust_i18n::locale().to_string());
+    rust_i18n::set_locale("en");
+
+    let workspace = setup_schemas_workspace(CollectionRole::Editor, with_schemas, cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        Theme::update(cx, |theme| theme.font_size = px(18.));
+    });
+
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(900.), px(600.)), |window, cx| {
+            window.set_rem_size(px(18.));
+            Root::new(cx.new(|_| BlankHost), window, cx)
+        })
+        .into();
+    cx.update_window(window, |_, window, cx| {
+        open_schemas_dialog(workspace.clone(), window, cx);
+    })
+    .expect("open schemas dialog");
+    cx.run_until_parked();
+    (locale_guard, window)
+}
+
+#[gpui_kit::test]
+async fn schemas_dialog_18px_english_narrow_keeps_description_label_single_line(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::rems;
+
+    let (_locale_guard, window) = open_18px_english_schemas_dialog(true, cx);
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let rem = cx.theme().font_size;
+        let surface = window.find("surface").bounds();
+        assert!(surface.size.width > px(0.), "surface missing: {surface:?}");
+        assert!(surface.right() <= px(900.), "surface clipped right: {surface:?}");
+        assert!(surface.bottom() <= px(600.), "surface clipped bottom: {surface:?}");
+
+        let name_label = window.find("schemas-name-label");
+        let desc_label = window.find("schemas-description-label");
+        let sidebar = window.find("schemas-sidebar");
+        assert!(name_label.visible());
+        assert!(desc_label.visible());
+        assert!(sidebar.visible());
+
+        let name_bounds = name_label.bounds();
+        let desc_bounds = desc_label.bounds();
+        let sidebar_bounds = sidebar.bounds();
+        assert!(
+            name_bounds.size.height <= rem * 1.6,
+            "Name label wrapped at 18px: {name_bounds:?}"
+        );
+        assert!(
+            desc_bounds.size.height <= rem * 1.6,
+            "Description label wrapped at 18px: {desc_bounds:?}"
+        );
+        assert!(
+            (sidebar_bounds.size.width - rems(14.0).to_pixels(rem)).abs() <= px(1.),
+            "expected sidebar width 252px at 18px, got {sidebar_bounds:?}"
+        );
+    })
+    .expect("verify schemas dialog geometry at 18px 900x600");
+}
+
+#[gpui_kit::test]
+async fn schemas_dialog_18px_english_narrow_empty_detail_wraps_inside_surface(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+
+    let (_locale_guard, window) = open_18px_english_schemas_dialog(false, cx);
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let rem = cx.theme().font_size;
+        let surface = window.find("surface").bounds();
+        let sidebar = window.find("schemas-sidebar").bounds();
+        let empty_detail = window.find("schemas-empty-detail");
+        assert!(empty_detail.visible());
+        let empty_bounds = empty_detail.bounds();
+        assert!(
+            empty_bounds.left() >= sidebar.right(),
+            "empty detail overlapped sidebar: empty={empty_bounds:?} sidebar={sidebar:?}"
+        );
+        assert!(
+            empty_bounds.right() <= surface.right() - px(8.),
+            "empty detail clipped right edge of surface: empty={empty_bounds:?} surface={surface:?}"
+        );
+        assert!(
+            empty_bounds.bottom() <= surface.bottom(),
+            "empty detail clipped bottom edge of surface: empty={empty_bounds:?} surface={surface:?}"
+        );
+        assert!(
+            empty_bounds.size.height > rem,
+            "expected wrapped multi-line empty detail height > 1rem at 18px narrow, got {empty_bounds:?}"
+        );
+    })
+    .expect("verify empty schemas detail wraps inside dialog surface");
 }

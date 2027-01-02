@@ -38,10 +38,10 @@ pub fn open_monitors_dialog_at(workspace: Entity<WorkspaceState>, tab: MonitorsT
     let monitors = cx.new(|cx| MonitorsState::new(workspace.clone(), cx));
     monitors.update(cx, |s, cx| s.set_tab(tab, cx));
     let view = cx.new(|cx| MonitorsView::new(workspace, monitors, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(t!("monitors.title").to_string())
-            .w(px(820.))
+            .w(design::modal_width(56., 640., 920., window, cx))
             .on_ok(|_, _, _| false)
             .child(crate::views::dialog_body(view.clone()))
             .footer(

@@ -424,10 +424,10 @@ pub fn open_update_dialog(window: &mut Window, cx: &mut App) {
     };
     let title = t!("update.title", version = info.version).to_string();
     let prompt = cx.new(|cx| UpdatePrompt::new(state, info, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         crate::views::design::standard_dialog(dialog, cx)
             .title(title.clone())
-            .w(px(520.))
+            .w(crate::views::design::modal_width(37., 440., 680., window, cx))
             // Closed by its own buttons: a download under way finishes in it.
             .close_button(false)
             .keyboard(false)
