@@ -136,9 +136,7 @@ pub(super) fn render_pre_script_error(
                         .items_center()
                         .when_some(explain_action, |actions, (id, on_click)| {
                             actions.child(
-                                Button::new(id)
-                                    .ghost()
-                                    .small()
+                                crate::views::design::compact_button(Button::new(id).ghost())
                                     .icon(gpui_kit::assets::IconName::WandSparkles)
                                     .label(t!("ai.explain_error").to_string())
                                     .on_click(move |_, window, cx| on_click(window, cx)),
@@ -146,9 +144,7 @@ pub(super) fn render_pre_script_error(
                         })
                         .when_some(open_console_id, |actions, (id, on_click)| {
                             actions.child(
-                                Button::new(id)
-                                    .ghost()
-                                    .small()
+                                crate::views::design::compact_button(Button::new(id).ghost())
                                     .label(t!("console.open_logs").to_string())
                                     .on_click(move |_, window, cx| on_click(window, cx)),
                             )
@@ -168,24 +164,16 @@ pub(super) fn render_pre_script_error(
         .into_any_element()
 }
 
-impl Render for ConsolePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, muted, foreground, mono) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.mono_font_family.clone(),
-        );
-        let all_logs = self.api.read(cx).console_logs().to_vec();
-        let visible: Vec<&ScriptLogEntry> = all_logs
-            .iter()
-            .filter(|entry| !self.issues_only || matches!(entry.level, ScriptLogLevel::Warn | ScriptLogLevel::Error))
-            .collect();
-        let has_any = !all_logs.is_empty();
-        let clipboard_text = format_logs_for_clipboard(&visible);
-
-        let toolbar = h_flex()
+impl ConsolePanel {
+    fn render_toolbar(
+        &self,
+        has_any: bool,
+        has_visible: bool,
+        clipboard_text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let border = cx.theme().border;
+        h_flex()
             .px_3()
             .py_1p5()
             .justify_between()
@@ -198,8 +186,7 @@ impl Render for ConsolePanel {
                     .gap_1()
                     .items_center()
                     .child(
-                        Button::new("console-filter-all")
-                            .small()
+                        crate::views::design::compact_button(Button::new("console-filter-all"))
                             .when(!self.issues_only, |button| button.primary())
                             .when(self.issues_only, |button| button.ghost())
                             .label(t!("console.filter_all").to_string())
@@ -209,8 +196,7 @@ impl Render for ConsolePanel {
                             })),
                     )
                     .child(
-                        Button::new("console-filter-issues")
-                            .small()
+                        crate::views::design::compact_button(Button::new("console-filter-issues"))
                             .when(self.issues_only, |button| button.primary())
                             .when(!self.issues_only, |button| button.ghost())
                             .label(t!("console.filter_issues").to_string())
@@ -225,21 +211,17 @@ impl Render for ConsolePanel {
                     .gap_1()
                     .items_center()
                     .child(
-                        Button::new("console-copy-all")
-                            .ghost()
-                            .small()
+                        crate::views::design::compact_button(Button::new("console-copy-all").ghost())
                             .icon(IconName::Copy)
                             .label(t!("console.copy_all").to_string())
-                            .disabled(visible.is_empty())
+                            .disabled(!has_visible)
                             .on_click(move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(clipboard_text.clone()));
                                 window.push_notification(Notification::success(t!("common.copied").to_string()), cx);
                             }),
                     )
                     .child(
-                        Button::new("console-clear")
-                            .ghost()
-                            .small()
+                        crate::views::design::compact_button(Button::new("console-clear").ghost())
                             .icon(gpui_kit::assets::IconName::Trash)
                             .label(t!("console.clear").to_string())
                             .disabled(!has_any)
@@ -247,7 +229,30 @@ impl Render for ConsolePanel {
                                 this.api.update(cx, |api, cx| api.clear_console_logs(cx));
                             })),
                     ),
-            );
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ConsolePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, muted, foreground, danger, warning, mono) = (
+            theme.border,
+            theme.muted_foreground,
+            theme.foreground,
+            theme.danger,
+            theme.warning,
+            theme.mono_font_family.clone(),
+        );
+        let all_logs = self.api.read(cx).console_logs().to_vec();
+        let visible: Vec<&ScriptLogEntry> = all_logs
+            .iter()
+            .filter(|entry| !self.issues_only || matches!(entry.level, ScriptLogLevel::Warn | ScriptLogLevel::Error))
+            .collect();
+        let has_any = !all_logs.is_empty();
+        let clipboard_text = format_logs_for_clipboard(&visible);
+        let toolbar = self.render_toolbar(has_any, !visible.is_empty(), clipboard_text, cx);
 
         let body: AnyElement = if visible.is_empty() {
             let empty_text = if has_any {
@@ -266,8 +271,8 @@ impl Render for ConsolePanel {
         } else {
             let rows = visible.iter().enumerate().map(|(index, entry)| {
                 let color = match entry.level {
-                    ScriptLogLevel::Error => theme.danger,
-                    ScriptLogLevel::Warn => theme.warning,
+                    ScriptLogLevel::Error => danger,
+                    ScriptLogLevel::Warn => warning,
                     _ => foreground,
                 };
                 h_flex()

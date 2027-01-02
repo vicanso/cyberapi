@@ -860,16 +860,14 @@ impl VariablesEditor {
                 .when(editable, |this| {
                     this.child(
                         h_flex()
-                            .w(rems(3.5))
+                            .w(rems(3.85))
                             .flex_none()
                             .justify_end()
                             .items_center()
                             .gap_0p5()
                             .pr_0p5()
                             .child(
-                                Button::new(("variable-secret", index))
-                                    .small()
-                                    .ghost()
+                                design::compact_icon_button(Button::new(("variable-secret", index)).ghost())
                                     .icon(match secret {
                                         true => gpui_kit::assets::IconName::Lock,
                                         false => gpui_kit::assets::IconName::LockOpen,
@@ -884,9 +882,7 @@ impl VariablesEditor {
                                     })),
                             )
                             .child(
-                                Button::new(("variable-delete", index))
-                                    .small()
-                                    .ghost()
+                                design::compact_icon_button(Button::new(("variable-delete", index)).ghost())
                                     .icon(IconName::Close)
                                     .tooltip(t!("common.delete").to_string())
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -926,7 +922,7 @@ impl VariablesEditor {
                     .px_2()
                     .child(t!("variables.value").to_string()),
             )
-            .when(editable, |this| this.child(div().w(rems(3.5)).flex_none()));
+            .when(editable, |this| this.child(div().w(rems(3.85)).flex_none()));
         let rows: Vec<AnyElement> = shown
             .iter()
             .enumerate()
@@ -1278,6 +1274,82 @@ mod tests {
                 assert!(!window.has_active_dialog(cx));
             })
             .expect("verify variables dialog");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn variable_row_compact_actions_fit_side_by_side_at_14px_and_18px(cx: &mut TestAppContext) {
+        use gpui_kit::component::Theme;
+
+        for font_px in [14., 18.] {
+            let store = MemoryStore::new();
+            let storage = store.storage();
+            let col = storage
+                .collections()
+                .create(NewCollection {
+                    name: "Vars".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("create collection");
+            storage
+                .variables()
+                .create(NewVariable {
+                    collection: col.id.clone(),
+                    category: VariableCategory::Custom,
+                    name: "API_KEY".into(),
+                    value: "secret-value".into(),
+                    enabled: true,
+                    environment: None,
+                })
+                .await
+                .expect("create variable");
+
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                AppStore::init(storage, Arc::new(NoEngine), AppPrefs::default(), Extras::default(), cx);
+                Theme::update(cx, |theme| theme.font_size = px(font_px));
+            });
+            let workspace = cx.new(|cx| WorkspaceState::new(AppStore::global(cx).sender(cx), col, cx));
+            cx.run_until_parked();
+
+            let handle: AnyWindowHandle = cx
+                .open_window(size(px(900.), px(600.)), |window, cx| {
+                    window.set_rem_size(px(font_px));
+                    Root::new(cx.new(|_| BlankHost), window, cx)
+                })
+                .into();
+            cx.update_window(handle, |_, window, cx| {
+                open_variables_dialog(&workspace, VariableCategory::Custom, window, cx);
+            })
+            .expect("open variables dialog");
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let surface = window.find("surface");
+                let secret = window.find(("variable-secret", 0usize));
+                let delete = window.find(("variable-delete", 0usize));
+                let compact = design::COMPACT_CONTROL_HEIGHT.to_pixels(px(font_px));
+                assert!(secret.visible(), "variable-secret hidden at {font_px}px");
+                assert!(delete.visible(), "variable-delete hidden at {font_px}px");
+                assert_eq!(secret.bounds().size, size(compact, compact));
+                assert_eq!(delete.bounds().size, size(compact, compact));
+                assert!(
+                    secret.bounds().right() <= delete.bounds().left(),
+                    "secret overlaps delete at {font_px}px: secret={:?} delete={:?}",
+                    secret.bounds(),
+                    delete.bounds()
+                );
+                assert!(
+                    delete.bounds().right() <= surface.bounds().right() - px(16.),
+                    "delete clipped past surface right at {font_px}px: delete={:?} surface={:?}",
+                    delete.bounds(),
+                    surface.bounds()
+                );
+            })
+            .expect("verify variable row compact actions");
         }
     }
 }

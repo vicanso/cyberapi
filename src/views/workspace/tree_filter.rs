@@ -234,10 +234,7 @@ pub(super) fn render_active_filter_strip(state: &Entity<WorkspaceState>, cx: &Ap
 
     let clear_all = state.downgrade();
     strip = strip.child(div().flex_1()).child(
-        Button::new("tree-filter-clear-all")
-            .ghost()
-            .xsmall()
-            .compact()
+        design::compact_button(Button::new("tree-filter-clear-all").ghost().compact())
             .label(t!("workspace.filter_clear").to_string())
             .on_click(move |_, _, cx| {
                 let _ = clear_all.update(cx, |ws, cx| ws.clear_filter(cx));

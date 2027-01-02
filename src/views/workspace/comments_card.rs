@@ -137,12 +137,12 @@ fn render_comment_header(
         .when(!confirming, |row| {
             row.when_some(on_ask_delete, |row, on_click| {
                 row.child(
-                    Button::new(SharedString::from(format!("comment-del-{}", comment.id)))
-                        .ghost()
-                        .small()
-                        .icon(Icons::Trash)
-                        .tooltip(t!("comments.delete").to_string())
-                        .on_click(move |_, window, cx| on_click(window, cx)),
+                    crate::views::design::compact_icon_button(
+                        Button::new(SharedString::from(format!("comment-del-{}", comment.id))).ghost(),
+                    )
+                    .icon(Icons::Trash)
+                    .tooltip(t!("comments.delete").to_string())
+                    .on_click(move |_, window, cx| on_click(window, cx)),
                 )
             })
         })
@@ -168,18 +168,19 @@ fn render_delete_confirm(comment_id: &str, on_cancel: CardAction, on_confirm: Ca
                 .child(t!("comments.delete_confirm").to_string()),
         )
         .child(
-            Button::new(SharedString::from(format!("comment-cancel-{comment_id}")))
-                .ghost()
-                .small()
-                .label(t!("common.cancel").to_string())
-                .on_click(move |_, window, cx| on_cancel(window, cx)),
+            crate::views::design::compact_button(
+                Button::new(SharedString::from(format!("comment-cancel-{comment_id}"))).ghost(),
+            )
+            .label(t!("common.cancel").to_string())
+            .on_click(move |_, window, cx| on_cancel(window, cx)),
         )
         .child(
-            Button::new(SharedString::from(format!("comment-confirm-{comment_id}")))
-                .with_variant(ButtonVariant::Danger)
-                .small()
-                .label(t!("common.delete").to_string())
-                .on_click(move |_, window, cx| on_confirm(window, cx)),
+            crate::views::design::compact_button(
+                Button::new(SharedString::from(format!("comment-confirm-{comment_id}")))
+                    .with_variant(ButtonVariant::Danger),
+            )
+            .label(t!("common.delete").to_string())
+            .on_click(move |_, window, cx| on_confirm(window, cx)),
         )
         .into_any_element()
 }
@@ -244,9 +245,7 @@ pub(super) fn centered_note(
         )
         .when_some(retry, |col, (label, action)| {
             col.child(
-                Button::new("comments-retry")
-                    .outline()
-                    .small()
+                crate::views::design::compact_button(Button::new("comments-retry").outline())
                     .label(label)
                     .on_click(move |_, window, cx| action(window, cx)),
             )

@@ -87,7 +87,6 @@ impl Render for SelfCheckView {
                     .child(
                         Button::new("self-check-rerun")
                             .outline()
-                            .small()
                             .loading(loading)
                             .disabled(loading)
                             .icon(Icons::RefreshCw)

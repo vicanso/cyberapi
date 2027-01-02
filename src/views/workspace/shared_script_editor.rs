@@ -203,9 +203,7 @@ impl SharedScriptEditor {
                     })
                     .when(can_ai, |row| {
                         row.child(
-                            Button::new("shared-script-ai-write")
-                                .ghost()
-                                .small()
+                            crate::views::design::compact_button(Button::new("shared-script-ai-write").ghost())
                                 .icon(gpui_kit::assets::IconName::WandSparkles)
                                 .label(t!("ai.write_script").to_string())
                                 .on_click(move |_, window, cx| {
@@ -236,9 +234,7 @@ impl SharedScriptEditor {
                     })
                     .when(self.editable, |row| {
                         row.child(
-                            Button::new("shared-script-snippets")
-                                .ghost()
-                                .small()
+                            crate::views::design::compact_button(Button::new("shared-script-snippets").ghost())
                                 .label(t!("scripts.snippets").to_string())
                                 .icon(IconName::ChevronDown)
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {

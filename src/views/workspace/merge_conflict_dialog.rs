@@ -269,18 +269,14 @@ impl MergeConflictView {
                     .flex_wrap()
                     .gap_1p5()
                     .child(
-                        Button::new("merge-all-mine")
-                            .small()
-                            .outline()
+                        crate::views::design::compact_button(Button::new("merge-all-mine").outline())
                             .label(t!("sync.keep_all_mine").to_string())
                             .on_click(move |_, _, cx| {
                                 state_mine.update(cx, |s, cx| s.pick_all(ConflictChoice::Mine, cx));
                             }),
                     )
                     .child(
-                        Button::new("merge-all-theirs")
-                            .small()
-                            .outline()
+                        crate::views::design::compact_button(Button::new("merge-all-theirs").outline())
                             .label(t!("sync.use_all_servers").to_string())
                             .on_click(move |_, _, cx| {
                                 state_theirs.update(cx, |s, cx| s.pick_all(ConflictChoice::Theirs, cx));
@@ -457,7 +453,9 @@ fn choice_button(
     selected: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let button = Button::new(id).small().label(label).on_click(on_click);
+    let button = crate::views::design::compact_button(Button::new(id))
+        .label(label)
+        .on_click(on_click);
     if selected {
         button.primary().icon(IconName::Check)
     } else {

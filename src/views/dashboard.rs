@@ -761,13 +761,13 @@ impl DashboardView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
-                            Button::new(("dashboard-group-more", index))
-                                .ghost()
-                                .small()
-                                .min_w(px(24.))
-                                .min_h(px(24.))
-                                .icon(IconName::Ellipsis)
-                                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                            crate::views::design::compact_icon_button(
+                                Button::new(("dashboard-group-more", index)).ghost(),
+                            )
+                            .icon(IconName::Ellipsis)
+                            .dropdown_menu_with_anchor(
+                                Anchor::TopLeft,
+                                move |menu, _, _| {
                                     let (name, view) = (name.clone(), view.clone());
                                     let (ungrouped, ungroup_view) = (name.clone(), view.clone());
                                     menu.item(
@@ -788,7 +788,8 @@ impl DashboardView {
                                                 });
                                             }),
                                     )
-                                }),
+                                },
+                            ),
                         ),
                 )
             })

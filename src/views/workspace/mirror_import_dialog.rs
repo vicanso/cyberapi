@@ -139,9 +139,7 @@ impl Render for MirrorImportView {
         if let Some(loaded) = &self.loaded {
             let loading = self.loading;
             let actions = gpui_kit::IntoElement::into_any_element(
-                Button::new("mirror-import-refresh")
-                    .outline()
-                    .small()
+                crate::views::design::compact_button(Button::new("mirror-import-refresh").outline())
                     .loading(loading)
                     .disabled(loading)
                     .icon(Icons::RefreshCw)
@@ -183,9 +181,7 @@ impl Render for MirrorImportView {
             ))
             .child(
                 h_flex().justify_end().child(
-                    Button::new("mirror-import-retry")
-                        .outline()
-                        .small()
+                    crate::views::design::compact_button(Button::new("mirror-import-retry").outline())
                         .icon(Icons::RefreshCw)
                         .label(t!("common.retry").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),

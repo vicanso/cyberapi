@@ -244,8 +244,7 @@ impl ScriptFields {
         } else {
             cx.theme().primary
         };
-        Button::new(id)
-            .small()
+        crate::views::design::compact_button(Button::new(id))
             .when(selected, |button| button.primary())
             .when(!selected, |button| button.ghost())
             .child(h_flex().gap_1p5().items_center().child(label).when(has_code, |row| {
@@ -256,22 +255,17 @@ impl ScriptFields {
                 cx.notify();
             }))
     }
-}
 
-impl Render for ScriptFields {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, danger) = (theme.border, theme.danger);
-        let (pre_val, post_val) = self.values(cx);
-        let pre_non_empty = !pre_val.trim().is_empty();
-        let post_non_empty = !post_val.trim().is_empty();
-        let (active_editor, active_len) = match self.active {
-            ScriptPhase::PreRequest => (&self.pre, pre_val.len()),
-            ScriptPhase::PostResponse => (&self.post, post_val.len()),
-        };
-        let too_large = active_len > MAX_SCRIPT_SOURCE_BYTES;
+    fn render_toolbar(
+        &self,
+        pre_non_empty: bool,
+        post_non_empty: bool,
+        too_large: bool,
+        active_len: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let danger = cx.theme().danger;
         let this = cx.entity().downgrade();
-
         let can_ai = self.editable
             && self.ai_context.as_ref().is_some_and(|(ws, _, _)| {
                 AppStore::global(cx)
@@ -279,7 +273,7 @@ impl Render for ScriptFields {
                     .is_some()
             });
         let this_for_ai = this.clone();
-        let bar = h_flex()
+        h_flex()
             .flex_wrap()
             .justify_between()
             .items_center()
@@ -321,9 +315,7 @@ impl Render for ScriptFields {
                     })
                     .when(can_ai, |row| {
                         row.child(
-                            Button::new("script-ai-write")
-                                .ghost()
-                                .small()
+                            crate::views::design::compact_button(Button::new("script-ai-write").ghost())
                                 .icon(gpui_kit::assets::IconName::WandSparkles)
                                 .label(t!("ai.write_script").to_string())
                                 .on_click(move |_, window, cx| {
@@ -354,9 +346,7 @@ impl Render for ScriptFields {
                     })
                     .when(self.editable, |row| {
                         row.child(
-                            Button::new("script-snippets")
-                                .ghost()
-                                .small()
+                            crate::views::design::compact_button(Button::new("script-snippets").ghost())
                                 .label(t!("scripts.snippets").to_string())
                                 .icon(IconName::ChevronDown)
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -373,7 +363,24 @@ impl Render for ScriptFields {
                                 }),
                         )
                     }),
-            );
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ScriptFields {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, danger) = (theme.border, theme.danger);
+        let (pre_val, post_val) = self.values(cx);
+        let pre_non_empty = !pre_val.trim().is_empty();
+        let post_non_empty = !post_val.trim().is_empty();
+        let (active_editor, active_len) = match self.active {
+            ScriptPhase::PreRequest => (&self.pre, pre_val.len()),
+            ScriptPhase::PostResponse => (&self.post, post_val.len()),
+        };
+        let too_large = active_len > MAX_SCRIPT_SOURCE_BYTES;
+        let bar = self.render_toolbar(pre_non_empty, post_non_empty, too_large, active_len, cx);
 
         let editor_for_comment = active_editor.clone();
         let editable = self.editable;

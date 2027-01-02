@@ -165,7 +165,7 @@ fn kv_actions_width(layout: KvActionsLayout) -> Rems {
     if icon_slots == 0 && !layout.show_undo {
         return rems(0.);
     }
-    let icons_rem = (icon_slots as f32) * 1.5 + (icon_slots.saturating_sub(1) as f32) * 0.125;
+    let icons_rem = (icon_slots as f32) * 1.75 + (icon_slots.saturating_sub(1) as f32) * 0.125;
     let undo_rem = if layout.show_undo { 4.25 } else { 0.0 };
     let undo_gap = if layout.show_undo && icon_slots > 0 { 0.125 } else { 0.0 };
     rems(icons_rem + undo_rem + undo_gap + 0.35)
@@ -755,10 +755,7 @@ impl KvEditor {
     fn render_header_actions(&self, actions_width: Rems, toggle: Button, cx: &mut Context<Self>) -> AnyElement {
         let fixed_keys = self.options.fixed_keys;
         let undo = (!fixed_keys && self.last_removed.is_some()).then(|| {
-            Button::new("kv-undo")
-                .ghost()
-                .small()
-                .compact()
+            super::design::compact_button(Button::new("kv-undo").ghost().compact())
                 .icon(gpui_kit::assets::IconName::Undo2)
                 .label(t!("undo.undo").to_string())
                 .tooltip(t!("editor.kv_undo_tooltip").to_string())
@@ -766,9 +763,7 @@ impl KvEditor {
         });
         let presets = (!self.options.presets.is_empty()).then(|| {
             let (view, presets) = (cx.entity().downgrade(), self.options.presets);
-            Button::new("kv-presets")
-                .ghost()
-                .small()
+            super::design::compact_icon_button(Button::new("kv-presets").ghost())
                 .icon(gpui_kit::assets::IconName::ListPlus)
                 .tooltip(t!("editor.common_headers").to_string())
                 .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
@@ -845,9 +840,7 @@ impl KvEditor {
                             )
                             .when(layout.desc_ratio.is_none(), |cell| {
                                 cell.pr_0p5().justify_between().gap_0p5().child(
-                                    Button::new("kv-toggle-desc")
-                                        .ghost()
-                                        .small()
+                                    super::design::compact_icon_button(Button::new("kv-toggle-desc").ghost())
                                         .icon(IconName::PanelRightOpen)
                                         .tooltip(t!("editor.show_description").to_string())
                                         .on_click(
@@ -874,9 +867,7 @@ impl KvEditor {
                                         .child(super::ellipsis_text(description_label)),
                                 )
                                 .child(
-                                    Button::new("kv-toggle-desc")
-                                        .ghost()
-                                        .small()
+                                    super::design::compact_icon_button(Button::new("kv-toggle-desc").ghost())
                                         .icon(IconName::PanelRightClose)
                                         .tooltip(t!("editor.hide_description").to_string())
                                         .on_click(
@@ -1033,9 +1024,7 @@ impl KvEditor {
             }
             cyberapi_core::send::page_file(&value).map(|(_, name)| t!("editor.page_file", name = name).to_string())
         });
-        let remove = Button::new(("kv-remove", index))
-            .ghost()
-            .small()
+        let remove = super::design::compact_icon_button(Button::new(("kv-remove", index)).ghost())
             .icon(IconName::Close)
             .tooltip(SharedString::from(t!("common.delete").to_string()))
             .on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx)));
@@ -1088,9 +1077,7 @@ impl KvEditor {
                                 _ => t!("editor.choose_file").to_string(),
                             };
                             this.child(
-                                Button::new(("kv-file", index))
-                                    .ghost()
-                                    .small()
+                                super::design::compact_icon_button(Button::new(("kv-file", index)).ghost())
                                     .icon(gpui_kit::assets::IconName::Paperclip)
                                     .selected(file_value.is_some())
                                     .tooltip(tip)
@@ -1108,9 +1095,7 @@ impl KvEditor {
 
 impl Render for KvEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let toggle = Button::new("kv-bulk")
-            .ghost()
-            .small()
+        let toggle = super::design::compact_icon_button(Button::new("kv-bulk").ghost())
             .icon(if self.bulk.is_some() {
                 gpui_kit::assets::IconName::Table
             } else {
@@ -1371,7 +1356,7 @@ mod tests {
                 fixed_keys: false,
                 ..base
             }),
-            rems(1.85)
+            rems(2.1)
         );
         assert_eq!(
             kv_actions_width(KvActionsLayout {
@@ -1379,7 +1364,7 @@ mod tests {
                 has_presets: true,
                 ..base
             }),
-            rems(3.475)
+            rems(3.975)
         );
         assert!(
             kv_actions_width(KvActionsLayout {
@@ -1537,6 +1522,133 @@ mod tests {
             assert_eq!(window.find_all(desc_id).len(), 1);
         })
         .expect("narrow window open");
+    }
+
+    #[gpui_kit::test]
+    async fn compact_header_and_row_actions_fit_at_14px_and_18px_without_clipping(cx: &mut TestAppContext) {
+        use gpui_kit::component::Theme;
+
+        let initial = [
+            KvParam {
+                key: "Authorization".into(),
+                value: "Bearer token".into(),
+                enabled: true,
+                description: "Auth header".into(),
+                ..Default::default()
+            },
+            KvParam {
+                key: "X-Trace".into(),
+                value: "1".into(),
+                enabled: true,
+                description: "Trace".into(),
+                ..Default::default()
+            },
+        ];
+        let options = KvOptions {
+            files: true,
+            presets: &[("Accept", "application/json")],
+            ..Default::default()
+        };
+
+        for (font_px, win_w) in [(14., 800.), (18., 800.), (18., 460.)] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::views::workspace::bind_keys(cx);
+                Theme::update(cx, |theme| theme.font_size = px(font_px));
+            });
+            let mut editor = None;
+            let window: AnyWindowHandle = cx
+                .open_window(size(px(win_w), px(400.)), |window, cx| {
+                    window.set_rem_size(px(font_px));
+                    let kv = cx.new(|cx| KvEditor::new(&initial, options, window, cx));
+                    editor = Some(kv.clone());
+                    Root::new(kv, window, cx)
+                })
+                .into();
+            let editor = editor.expect("kv editor built");
+            let rem = px(font_px);
+            let compact = crate::views::design::COMPACT_CONTROL_HEIGHT.to_pixels(rem);
+
+            cx.update_window(window, |_, window, cx| {
+                editor.update(cx, |kv, cx| kv.remove(1, cx));
+                window.render_frame(cx);
+                window.render_frame(cx);
+
+                let undo = window.find("kv-undo");
+                let presets = window.find("kv-presets");
+                let bulk = window.find("kv-bulk");
+                let toggle_desc = window.find("kv-toggle-desc");
+                let file = window.find(("kv-file", 0usize));
+                let remove = window.find(("kv-remove", 0usize));
+
+                for (name, handle) in [
+                    ("kv-presets", &presets),
+                    ("kv-bulk", &bulk),
+                    ("kv-toggle-desc", &toggle_desc),
+                    ("kv-file", &file),
+                    ("kv-remove", &remove),
+                ] {
+                    assert!(handle.visible(), "{name} hidden at {font_px}px / {win_w}w");
+                    assert_eq!(
+                        handle.bounds().size,
+                        size(compact, compact),
+                        "{name} size mismatch at {font_px}px / {win_w}w: {:?}",
+                        handle.bounds()
+                    );
+                }
+                assert!(undo.visible(), "kv-undo hidden at {font_px}px / {win_w}w");
+                assert_eq!(undo.bounds().size.height, compact);
+                assert!(
+                    undo.bounds().right() <= presets.bounds().left(),
+                    "kv-undo overlaps kv-presets at {font_px}px/{win_w}w: undo={:?} presets={:?}",
+                    undo.bounds(),
+                    presets.bounds()
+                );
+                assert!(
+                    presets.bounds().right() <= bulk.bounds().left(),
+                    "kv-presets overlaps kv-bulk: presets={:?} bulk={:?}",
+                    presets.bounds(),
+                    bulk.bounds()
+                );
+                assert!(
+                    bulk.bounds().right() <= px(win_w),
+                    "kv-bulk clipped past window right: bulk={:?} win_w={win_w}",
+                    bulk.bounds()
+                );
+                assert!(
+                    toggle_desc.bounds().right() <= undo.bounds().left(),
+                    "kv-toggle-desc overlaps header actions: desc={:?} undo={:?}",
+                    toggle_desc.bounds(),
+                    undo.bounds()
+                );
+                assert!(
+                    file.bounds().right() <= remove.bounds().left(),
+                    "kv-file overlaps kv-remove: file={:?} remove={:?}",
+                    file.bounds(),
+                    remove.bounds()
+                );
+                assert!(
+                    (remove.bounds().right() - bulk.bounds().right()).abs() < px(1.0),
+                    "kv-remove not aligned with kv-bulk: remove={:?} bulk={:?}",
+                    remove.bounds(),
+                    bulk.bounds()
+                );
+
+                editor.update(cx, |kv, cx| kv.toggle_description(window, cx));
+                window.render_frame(cx);
+                let toggle_collapsed = window.find("kv-toggle-desc");
+                let undo_after = window.find("kv-undo");
+                assert!(toggle_collapsed.visible());
+                assert_eq!(toggle_collapsed.bounds().size, size(compact, compact));
+                assert!(
+                    toggle_collapsed.bounds().right() <= undo_after.bounds().left(),
+                    "collapsed kv-toggle-desc overlaps actions: desc={:?} undo={:?}",
+                    toggle_collapsed.bounds(),
+                    undo_after.bounds()
+                );
+            })
+            .expect("kv geometry window");
+        }
     }
 
     #[test]

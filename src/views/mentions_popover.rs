@@ -89,18 +89,14 @@ fn render_popover_header(mentions: &Entity<UnreadMentionsState>, loading: bool, 
                 .gap_1()
                 .items_center()
                 .child(
-                    Button::new("mentions-refresh")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_icon_button(Button::new("mentions-refresh").ghost())
                         .icon(Icons::RefreshCw)
                         .loading(loading)
                         .tooltip(t!("comments.refresh").to_string())
                         .on_click(move |_, _, cx| refresh_entity.update(cx, |m, cx| m.refresh(cx))),
                 )
                 .child(
-                    Button::new("mentions-mark-all")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_button(Button::new("mentions-mark-all").ghost())
                         .label(t!("comments.mark_all_read").to_string())
                         .disabled(empty)
                         .on_click(move |_, _, cx| mark_all_entity.update(cx, |m, cx| m.mark_all_read(cx))),

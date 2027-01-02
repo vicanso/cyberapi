@@ -559,9 +559,7 @@ impl CommentsPanel {
                             ),
                     )
                     .child(
-                        Button::new("comment-send")
-                            .primary()
-                            .small()
+                        crate::views::design::compact_button(Button::new("comment-send").primary())
                             .icon(Icons::Send)
                             .label(t!("comments.send").to_string())
                             .loading(self.submitting)
@@ -582,7 +580,8 @@ impl CommentsPanel {
         };
         h_flex()
             .flex_none()
-            .h(px(34.))
+            .min_h(px(34.))
+            .py_1()
             .px_3()
             .border_b_1()
             .border_color(border)
@@ -590,9 +589,7 @@ impl CommentsPanel {
             .justify_between()
             .child(div().text_xs().font_semibold().text_color(muted).child(title))
             .child(
-                Button::new("comments-refresh")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("comments-refresh").ghost())
                     .icon(Icons::RefreshCw)
                     .loading(self.loading)
                     .tooltip(t!("comments.refresh").to_string())

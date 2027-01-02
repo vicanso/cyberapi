@@ -1128,7 +1128,6 @@ impl WorkspaceView {
                     .child(
                         Button::new("apart-show")
                             .outline()
-                            .small()
                             .label(t!("apart.show").to_string())
                             .on_click(move |_, window, cx| {
                                 crate::this_build::open_apart(state.clone(), show_id.clone(), window, cx)
@@ -1137,7 +1136,6 @@ impl WorkspaceView {
                     .child(
                         Button::new("apart-back")
                             .primary()
-                            .small()
                             .label(t!("apart.back").to_string())
                             .on_click(move |_, _, cx| crate::this_build::close_apart(&back_id, cx)),
                     )

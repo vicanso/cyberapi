@@ -14,9 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
@@ -432,16 +430,12 @@ impl RunRecordsView {
         let title_text = detail_title_text(state, today);
 
         let compare_btn = if comparing {
-            Button::new("run-records-back")
-                .outline()
-                .small()
+            design::compact_button(Button::new("run-records-back").outline())
                 .icon(IconName::ChevronLeft)
                 .label(t!("run_records.back_to_steps").to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.clear_compare(cx))))
         } else {
-            Button::new("run-records-compare")
-                .outline()
-                .small()
+            design::compact_button(Button::new("run-records-compare").outline())
                 .disabled(!has_prev)
                 .label(t!("run_records.compare_previous").to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.toggle_compare_previous(cx))))
@@ -466,16 +460,12 @@ impl RunRecordsView {
             .child(compare_btn)
             .when(!comparing && has_record, |bar| {
                 bar.child(
-                    Button::new("run-records-junit")
-                        .outline()
-                        .small()
+                    design::compact_button(Button::new("run-records-junit").outline())
                         .label(t!("run.export_junit").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.export_selected(false, window, cx))),
                 )
                 .child(
-                    Button::new("run-records-html")
-                        .outline()
-                        .small()
+                    design::compact_button(Button::new("run-records-html").outline())
                         .label(t!("run.export_html").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.export_selected(true, window, cx))),
                 )
@@ -582,9 +572,7 @@ impl Render for RunRecordsView {
                                 .child(t!("run_records.filtered_monitor").to_string()),
                         )
                         .child(
-                            Button::new("run-records-show-all")
-                                .outline()
-                                .small()
+                            design::compact_button(Button::new("run-records-show-all").outline())
                                 .label(t!("run_records.show_all").to_string())
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, |s, cx| s.clear_monitor_filter(cx));

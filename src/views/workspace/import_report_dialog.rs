@@ -72,12 +72,12 @@ impl ImportReportView {
         .to_string()
     }
 
-    fn render_item(
+    fn render_script_item(
         &self,
         group_idx: usize,
         item_idx: usize,
-        item: &LostKind,
-        last: bool,
+        phase: ScriptPhase,
+        source: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -90,95 +90,110 @@ impl ImportReportView {
             theme.radius,
         );
         let wash = crate::views::design::active_wash(cx);
-        let row = match item {
-            LostKind::Script { phase, source } => {
-                let key = (group_idx, item_idx);
-                let is_expanded = self.expanded.contains(&key);
-                let lines = source.lines().count().max(1);
-                let full_source = source.clone();
-                let preview = if is_expanded {
-                    if source.len() > SCRIPT_PREVIEW_LIMIT {
-                        Some(format!(
-                            "{}\n{}",
-                            &source[..source.floor_char_boundary(SCRIPT_PREVIEW_LIMIT)],
-                            t!("import.report_script_truncated")
-                        ))
-                    } else {
-                        Some(source.clone())
-                    }
-                } else {
-                    None
-                };
-                v_flex()
+        let key = (group_idx, item_idx);
+        let is_expanded = self.expanded.contains(&key);
+        let lines = source.lines().count().max(1);
+        let full_source = source.to_string();
+        let preview = is_expanded.then(|| {
+            if source.len() > SCRIPT_PREVIEW_LIMIT {
+                format!(
+                    "{}\n{}",
+                    &source[..source.floor_char_boundary(SCRIPT_PREVIEW_LIMIT)],
+                    t!("import.report_script_truncated")
+                )
+            } else {
+                full_source.clone()
+            }
+        });
+        v_flex()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .items_center()
                     .child(
                         h_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1p5()
+                            .id(ElementId::Name(
+                                format!("import-report-toggle-{group_idx}-{item_idx}").into(),
+                            ))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
                             .items_center()
+                            .rounded(radius)
+                            .hover(move |this| this.bg(accent))
+                            .active(move |this| this.bg(wash))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)))
                             .child(
-                                h_flex()
-                                    .id(ElementId::Name(
-                                        format!("import-report-toggle-{group_idx}-{item_idx}").into(),
-                                    ))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .rounded(radius)
-                                    .hover(move |this| this.bg(accent))
-                                    .active(move |this| this.bg(wash))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)))
-                                    .child(
-                                        Icon::new(if is_expanded {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        })
-                                        .xsmall()
-                                        .text_color(muted),
-                                    )
-                                    .child(div().text_xs().font_medium().child(Self::script_phase_label(*phase)))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(i18n::counted("import.report_lines", lines)),
-                                    ),
+                                Icon::new(if is_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .xsmall()
+                                .text_color(muted),
                             )
+                            .child(div().text_xs().font_medium().child(Self::script_phase_label(phase)))
                             .child(
-                                Button::new(("import-report-copy", group_idx * 10_000 + item_idx))
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(IconName::Copy))
-                                    .tooltip(t!("common.copy").to_string())
-                                    .on_click(move |_, window, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(full_source.clone()));
-                                        window.push_notification(
-                                            Notification::success(t!("import.report_script_copied").to_string()),
-                                            cx,
-                                        );
-                                    }),
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(i18n::counted("import.report_lines", lines)),
                             ),
                     )
-                    .when_some(preview, move |this, preview| {
-                        this.child(
-                            div().px_3().pb_2().child(
-                                div()
-                                    .p_2()
-                                    .rounded(radius)
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(secondary.opacity(0.4))
-                                    .text_xs()
-                                    .font_family(mono)
-                                    .overflow_x_hidden()
-                                    .child(preview),
-                            ),
+                    .child(
+                        crate::views::design::compact_icon_button(
+                            Button::new(("import-report-copy", group_idx * 10_000 + item_idx)).ghost(),
                         )
-                    })
-                    .into_any_element()
-            }
+                        .icon(Icon::new(IconName::Copy))
+                        .tooltip(t!("common.copy").to_string())
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(full_source.clone()));
+                            window.push_notification(
+                                Notification::success(t!("import.report_script_copied").to_string()),
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .when_some(preview, move |this, preview| {
+                this.child(
+                    div().px_3().pb_2().child(
+                        div()
+                            .p_2()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(border)
+                            .bg(secondary.opacity(0.4))
+                            .text_xs()
+                            .font_family(mono)
+                            .overflow_x_hidden()
+                            .child(preview),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_item(
+        &self,
+        group_idx: usize,
+        item_idx: usize,
+        item: &LostKind,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, muted, secondary, mono, radius) = (
+            theme.border,
+            theme.muted_foreground,
+            theme.secondary,
+            theme.mono_font_family.clone(),
+            theme.radius,
+        );
+        let row = match item {
+            LostKind::Script { phase, source } => self.render_script_item(group_idx, item_idx, *phase, source, cx),
             LostKind::Template { expr } => h_flex()
                 .gap_2()
                 .px_3()

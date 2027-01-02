@@ -8,7 +8,7 @@ use crate::states::{AppStore, UpdatePhase};
 use crate::this_build;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, img, px,
     rems,
@@ -25,152 +25,166 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
     let copied = Rc::new(Cell::new(false));
     let icon = this_build::app_icon();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let copied = copied.clone();
-        let icon = icon.clone();
-        let theme = cx.theme();
-        let (muted, border, card_bg) = (theme.muted_foreground, theme.border, theme.secondary.opacity(0.35));
-        let repo = env!("CARGO_PKG_REPOSITORY");
-
-        let header = h_flex()
-            .gap_3()
-            .items_center()
-            .child(img(icon).w(px(52.)).h(px(52.)).rounded_lg().flex_none())
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_base().font_semibold().child(APP_NAME))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(t!("about.description").to_string()),
-                    ),
-            );
-
-        let row = |label: String, value: AnyElement| -> AnyElement {
-            h_flex()
-                .gap_3()
-                .py_1()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .child(div().w(rems(6.5)).flex_none().text_color(muted).child(label))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .justify_end()
-                        .items_center()
-                        .gap_1()
-                        .child(value),
-                )
-                .into_any_element()
-        };
-
-        let text_val = |value: SharedString| {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .font_medium()
-                .child(super::ellipsis_text(value))
-                .into_any_element()
-        };
-
-        let mut rows: Vec<AnyElement> = vec![row(
-            t!("about.version").to_string(),
-            text_val(cyberapi_core::version::VERSION.into()),
-        )];
-
-        if let Some(commit) = cyberapi_core::version::COMMIT {
-            let is_copied = copied.get();
-            let copied_flag = copied.clone();
-            let copy_tip = if is_copied {
-                t!("about.copied").to_string()
-            } else {
-                t!("about.copy_commit").to_string()
-            };
-            let commit_val = h_flex()
-                .gap_1()
-                .items_center()
-                .child(div().font_medium().child(commit))
-                .child(
-                    Button::new("about-copy-commit")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(if is_copied { IconName::Check } else { IconName::Copy }))
-                        .tooltip(copy_tip)
-                        .on_click(move |_, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(commit.to_string()));
-                            copied_flag.set(true);
-                            window.refresh();
-                        }),
-                )
-                .into_any_element();
-            rows.push(row(t!("about.commit").to_string(), commit_val));
-        }
-
-        if let Some(build_time) = cyberapi_core::version::BUILD_TIME {
-            rows.push(row(t!("about.build_time").to_string(), text_val(build_time.into())));
-        }
-
-        rows.push(row(
-            t!("about.renderer").to_string(),
-            text_val(crate::BuildVariant::current().renderer().into()),
-        ));
-
-        rows.push(row(
-            t!("about.platform").to_string(),
-            text_val(this_build::platform().into()),
-        ));
-
-        if let Some(os_version) = this_build::os_version() {
-            rows.push(row(t!("about.os_version").to_string(), text_val(os_version.into())));
-        }
-
-        rows.push(row(
-            t!("about.model").to_string(),
-            text_val(format!("v{}", cyberapi_core::version::MODEL).into()),
-        ));
-
-        rows.push(row(
-            t!("about.license").to_string(),
-            text_val(env!("CARGO_PKG_LICENSE").into()),
-        ));
-
-        let card = v_flex()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .bg(card_bg)
-            .children(rows);
-
-        let links = h_flex()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .child(
-                Button::new("about-homepage")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::ExternalLink))
-                    .label(t!("about.homepage").to_string())
-                    .on_click(move |_, _, cx| cx.open_url(repo)),
-            )
-            .children(desktop_update_action(cx));
-
+        let font_size = cx.theme().font_size;
+        let body = render_about_body(&icon, &copied, cx);
         super::design::standard_dialog(dialog, cx)
             .title(t!("about.title").to_string())
-            .w(rems(30.).to_pixels(theme.font_size))
-            .child(super::dialog_body(
-                v_flex().gap_3().child(header).child(card).child(links),
-            ))
+            .w(rems(30.).to_pixels(font_size))
+            .child(super::dialog_body(body))
             .footer(super::design::dialog_close_footer(t!("common.close").to_string()))
             .on_ok(|_, _, _| false)
     });
+}
+
+fn about_row(label: String, value: AnyElement, muted: gpui_kit::Hsla) -> AnyElement {
+    h_flex()
+        .gap_3()
+        .py_1()
+        .items_center()
+        .justify_between()
+        .text_xs()
+        .child(div().w(rems(6.5)).flex_none().text_color(muted).child(label))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
+                .items_center()
+                .gap_1()
+                .child(value),
+        )
+        .into_any_element()
+}
+
+fn about_text_value(value: SharedString) -> AnyElement {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .font_medium()
+        .child(super::ellipsis_text(value))
+        .into_any_element()
+}
+
+fn about_rows(copied: &Rc<Cell<bool>>, muted: gpui_kit::Hsla) -> Vec<AnyElement> {
+    let mut rows: Vec<AnyElement> = vec![about_row(
+        t!("about.version").to_string(),
+        about_text_value(cyberapi_core::version::VERSION.into()),
+        muted,
+    )];
+
+    if let Some(commit) = cyberapi_core::version::COMMIT {
+        let is_copied = copied.get();
+        let copied_flag = copied.clone();
+        let copy_tip = if is_copied {
+            t!("about.copied").to_string()
+        } else {
+            t!("about.copy_commit").to_string()
+        };
+        let commit_val = h_flex()
+            .gap_1()
+            .items_center()
+            .child(div().font_medium().child(commit))
+            .child(
+                super::design::compact_icon_button(Button::new("about-copy-commit").ghost())
+                    .icon(Icon::new(if is_copied { IconName::Check } else { IconName::Copy }))
+                    .tooltip(copy_tip)
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(commit.to_string()));
+                        copied_flag.set(true);
+                        window.refresh();
+                    }),
+            )
+            .into_any_element();
+        rows.push(about_row(t!("about.commit").to_string(), commit_val, muted));
+    }
+
+    if let Some(build_time) = cyberapi_core::version::BUILD_TIME {
+        rows.push(about_row(
+            t!("about.build_time").to_string(),
+            about_text_value(build_time.into()),
+            muted,
+        ));
+    }
+    rows.push(about_row(
+        t!("about.renderer").to_string(),
+        about_text_value(crate::BuildVariant::current().renderer().into()),
+        muted,
+    ));
+    rows.push(about_row(
+        t!("about.platform").to_string(),
+        about_text_value(this_build::platform().into()),
+        muted,
+    ));
+    if let Some(os_version) = this_build::os_version() {
+        rows.push(about_row(
+            t!("about.os_version").to_string(),
+            about_text_value(os_version.into()),
+            muted,
+        ));
+    }
+    rows.push(about_row(
+        t!("about.model").to_string(),
+        about_text_value(format!("v{}", cyberapi_core::version::MODEL).into()),
+        muted,
+    ));
+    rows.push(about_row(
+        t!("about.license").to_string(),
+        about_text_value(env!("CARGO_PKG_LICENSE").into()),
+        muted,
+    ));
+    rows
+}
+
+fn render_about_body(icon: &gpui_kit::ImageSource, copied: &Rc<Cell<bool>>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (muted, border, card_bg) = (theme.muted_foreground, theme.border, theme.secondary.opacity(0.35));
+    let repo = env!("CARGO_PKG_REPOSITORY");
+
+    let header = h_flex()
+        .gap_3()
+        .items_center()
+        .child(img(icon.clone()).w(px(52.)).h(px(52.)).rounded_lg().flex_none())
+        .child(
+            v_flex()
+                .gap_0p5()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_base().font_semibold().child(APP_NAME))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t!("about.description").to_string()),
+                ),
+        );
+
+    let card = v_flex()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(card_bg)
+        .children(about_rows(copied, muted));
+
+    let links = h_flex()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .child(
+            super::design::compact_button(Button::new("about-homepage").ghost())
+                .icon(Icon::new(IconName::ExternalLink))
+                .label(t!("about.homepage").to_string())
+                .on_click(move |_, _, cx| cx.open_url(repo)),
+        )
+        .children(desktop_update_action(cx));
+
+    v_flex()
+        .gap_3()
+        .child(header)
+        .child(card)
+        .child(links)
+        .into_any_element()
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -181,9 +195,7 @@ fn desktop_update_action(cx: &App) -> Option<AnyElement> {
     if let Some(info) = state.available() {
         let label = t!("update.found", version = info.version).to_string();
         return Some(
-            Button::new("about-update-available")
-                .primary()
-                .small()
+            super::design::compact_button(Button::new("about-update-available").primary())
                 .label(label)
                 .on_click(|_, window, cx| {
                     window.close_dialog(cx);
@@ -194,9 +206,7 @@ fn desktop_update_action(cx: &App) -> Option<AnyElement> {
     }
     let checking = matches!(phase, UpdatePhase::Checking { .. });
     Some(
-        Button::new("about-check-updates")
-            .outline()
-            .small()
+        super::design::compact_button(Button::new("about-check-updates").outline())
             .loading(checking)
             .label(if checking {
                 t!("update.checking").to_string()
