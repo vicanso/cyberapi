@@ -5,7 +5,7 @@
 
 use super::docs_fields;
 use super::status_tags_bar::StatusTagsBar;
-use crate::states::{ApiEvent, ApiState};
+use crate::states::{ApiEvent, ApiState, WorkspaceState};
 use crate::views::name_dialog::ok_button;
 use cyberapi_core::assertions::Subject;
 use cyberapi_core::model::{ContentType, Example, HttpRequest};
@@ -19,13 +19,13 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px, relative, rems,
+    WeakEntity, Window, div, px, relative, rems,
 };
 use rust_i18n::t;
 
@@ -88,6 +88,158 @@ pub struct DocsEditor {
     /// The example opened to read, with its read-only code editor.
     open: Option<OpenExample>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct SchemaDialogSpec {
+    api: WeakEntity<ApiState>,
+    workspace: WeakEntity<WorkspaceState>,
+    editor: Entity<EditorState>,
+    is_request: bool,
+    imported: bool,
+    has_existing: bool,
+    title: String,
+    infer_label: String,
+    sample: Option<serde_json::Value>,
+}
+
+fn schema_dialog_toolbar(spec: &SchemaDialogSpec, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let editor_for_ref = spec.editor.clone();
+    let editor_for_infer = spec.editor.clone();
+    let editor_for_fmt = spec.editor.clone();
+    let ws_for_ref = spec.workspace.clone();
+    let sample_for_btn = spec.sample.clone();
+    let infer_label = spec.infer_label.clone();
+
+    h_flex()
+        .flex_wrap()
+        .gap_x_2()
+        .gap_y_1()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex_1()
+                .min_w(rems(12.))
+                .text_xs()
+                .text_color(muted)
+                .child(t!("docs.schema_hint").to_string()),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .flex_wrap()
+                .gap_1()
+                .items_center()
+                .max_w_full()
+                .child(super::schemas_dialog::reference_shared_schema_button(
+                    "docs-schema-ref",
+                    editor_for_ref,
+                    ws_for_ref,
+                ))
+                .when_some(sample_for_btn, |this, sample_val| {
+                    this.child(
+                        crate::views::design::compact_button(Button::new("docs-schema-infer").ghost())
+                            .label(infer_label)
+                            .on_click(move |_, window, cx| {
+                                let text = cyberapi_core::format::json(&schema_docs::infer_schema(&sample_val));
+                                editor_for_infer.update(cx, |state, cx| {
+                                    state.set_value(text, window, cx);
+                                });
+                            }),
+                    )
+                })
+                .child(
+                    crate::views::design::compact_button(Button::new("docs-schema-format").ghost())
+                        .label(t!("editor.format").to_string())
+                        .on_click(move |_, window, cx| {
+                            let raw = editor_for_fmt.read(cx).value().to_string();
+                            match send::format_json(&raw) {
+                                Ok(pretty) => {
+                                    editor_for_fmt.update(cx, |state, cx| {
+                                        state.set_value(pretty, window, cx);
+                                    });
+                                }
+                                Err(problem) => {
+                                    window.push_notification(Notification::error(problem), cx);
+                                }
+                            }
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn schema_dialog_footer(spec: &SchemaDialogSpec) -> DialogFooter {
+    let (api_for_save, editor_for_save, is_request) = (spec.api.clone(), spec.editor.clone(), spec.is_request);
+    let save = move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+        let written = editor_for_save.read(cx).value().to_string();
+        let next = (!written.trim().is_empty()).then_some(written);
+        let _ = api_for_save.update(cx, |api, cx| {
+            if is_request {
+                api.set_request_schema(next, cx);
+            } else {
+                api.set_response_schema(next, cx);
+            }
+        });
+        true
+    };
+    let api_for_clear = spec.api.clone();
+    DialogFooter::new()
+        .when(spec.has_existing, |footer| {
+            footer.child(
+                div().flex_none().child(
+                    Button::new("docs-schema-clear")
+                        .ghost()
+                        .label(t!("docs.clear_schema").to_string())
+                        .on_click(move |_, window, cx| {
+                            let _ = api_for_clear.update(cx, |api, cx| {
+                                if is_request {
+                                    api.set_request_schema(None, cx);
+                                } else {
+                                    api.set_response_schema(None, cx);
+                                }
+                            });
+                            window.close_dialog(cx);
+                        }),
+                ),
+            )
+        })
+        .child(DialogClose::new().trigger(|button| button.label(t!("common.cancel").to_string())))
+        .child(ok_button("docs-schema-save", t!("common.save").to_string(), save))
+}
+
+fn open_schema_dialog(spec: SchemaDialogSpec, window: &mut Window, cx: &mut App) {
+    let spec = std::rc::Rc::new(spec);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        crate::views::design::standard_dialog(dialog, cx)
+            .title(spec.title.clone())
+            .w(rems(45.7).to_pixels(cx.theme().font_size))
+            .child(crate::views::dialog_body(
+                v_flex()
+                    .gap_2()
+                    .child(schema_dialog_toolbar(&spec, cx))
+                    .when(spec.imported, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(t!("assertions.schema_imported").to_string()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .h(px(360.))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded_md()
+                            .child(Editor::new(&spec.editor).h_full().bordered(false)),
+                    ),
+            ))
+            .footer(schema_dialog_footer(&spec))
+            .on_ok(|_, _, _| false)
+    });
 }
 
 impl DocsEditor {
@@ -293,150 +445,26 @@ impl DocsEditor {
                 .tab_size(crate::views::json_tab())
                 .default_value(initial)
         });
-        let api = self.api.downgrade();
-        let workspace = self.api.read(cx).workspace().clone();
-        let title = if is_request {
-            t!("docs.request_schema_title").to_string()
-        } else {
-            t!("docs.response_schema_title").to_string()
+        let spec = SchemaDialogSpec {
+            api: self.api.downgrade(),
+            workspace: self.api.read(cx).workspace().clone(),
+            editor,
+            is_request,
+            imported,
+            has_existing,
+            title: if is_request {
+                t!("docs.request_schema_title").to_string()
+            } else {
+                t!("docs.response_schema_title").to_string()
+            },
+            infer_label: if is_request {
+                t!("docs.infer_from_body").to_string()
+            } else {
+                t!("docs.infer_from_response").to_string()
+            },
+            sample,
         };
-        let infer_label = if is_request {
-            t!("docs.infer_from_body").to_string()
-        } else {
-            t!("docs.infer_from_response").to_string()
-        };
-
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let save = {
-                let (editor, api) = (editor.clone(), api.clone());
-                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                    let written = editor.read(cx).value().to_string();
-                    let next = (!written.trim().is_empty()).then_some(written);
-                    let _ = api.update(cx, |api, cx| {
-                        if is_request {
-                            api.set_request_schema(next, cx);
-                        } else {
-                            api.set_response_schema(next, cx);
-                        }
-                    });
-                    true
-                }
-            };
-            let muted = cx.theme().muted_foreground;
-            let sample_for_btn = sample.clone();
-            let editor_for_infer = editor.clone();
-            let editor_for_ref = editor.clone();
-            let ws_for_ref = workspace.clone();
-            let editor_for_fmt = editor.clone();
-            let api_for_clear = api.clone();
-
-            crate::views::design::standard_dialog(dialog, cx)
-                .title(title.clone())
-                .w(rems(45.7).to_pixels(cx.theme().font_size))
-                .child(crate::views::dialog_body(
-                    v_flex()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(t!("docs.schema_hint").to_string()),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .flex_none()
-                                        .child(super::schemas_dialog::reference_shared_schema_button(
-                                            "docs-schema-ref",
-                                            editor_for_ref,
-                                            ws_for_ref,
-                                        ))
-                                        .when_some(sample_for_btn, |this, sample_val| {
-                                            let label = infer_label.clone();
-                                            this.child(
-                                                Button::new("docs-schema-infer").ghost().small().label(label).on_click(
-                                                    move |_, window, cx| {
-                                                        let text = cyberapi_core::format::json(
-                                                            &schema_docs::infer_schema(&sample_val),
-                                                        );
-                                                        editor_for_infer.update(cx, |state, cx| {
-                                                            state.set_value(text, window, cx);
-                                                        });
-                                                    },
-                                                ),
-                                            )
-                                        })
-                                        .child(
-                                            Button::new("docs-schema-format")
-                                                .ghost()
-                                                .small()
-                                                .label(t!("editor.format").to_string())
-                                                .on_click(move |_, window, cx| {
-                                                    let raw = editor_for_fmt.read(cx).value().to_string();
-                                                    match send::format_json(&raw) {
-                                                        Ok(pretty) => {
-                                                            editor_for_fmt.update(cx, |state, cx| {
-                                                                state.set_value(pretty, window, cx);
-                                                            });
-                                                        }
-                                                        Err(problem) => {
-                                                            window.push_notification(Notification::error(problem), cx);
-                                                        }
-                                                    }
-                                                }),
-                                        ),
-                                ),
-                        )
-                        .when(imported, |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(t!("assertions.schema_imported").to_string()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .h(px(360.))
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .rounded_md()
-                                .child(Editor::new(&editor).h_full().bordered(false)),
-                        ),
-                ))
-                .footer(
-                    DialogFooter::new()
-                        .when(has_existing, |footer| {
-                            footer.child(
-                                div().flex_none().child(
-                                    Button::new("docs-schema-clear")
-                                        .ghost()
-                                        .label(t!("docs.clear_schema").to_string())
-                                        .on_click(move |_, window, cx| {
-                                            let _ = api_for_clear.update(cx, |api, cx| {
-                                                if is_request {
-                                                    api.set_request_schema(None, cx);
-                                                } else {
-                                                    api.set_response_schema(None, cx);
-                                                }
-                                            });
-                                            window.close_dialog(cx);
-                                        }),
-                                ),
-                            )
-                        })
-                        .child(DialogClose::new().trigger(|button| button.label(t!("common.cancel").to_string())))
-                        .child(ok_button("docs-schema-save", t!("common.save").to_string(), save)),
-                )
-                .on_ok(|_, _, _| false)
-        });
+        open_schema_dialog(spec, window, cx);
     }
 
     fn matched_source(&self, cx: &App) -> Option<HttpRequest> {
@@ -471,6 +499,9 @@ impl DocsEditor {
             .gap_1p5()
             .child(
                 h_flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_1()
                     .items_center()
                     .justify_between()
                     .child(
@@ -489,9 +520,8 @@ impl DocsEditor {
                     )
                     .when(editable, |this| {
                         this.child(
-                            Button::new("docs-edit-request-schema")
-                                .ghost()
-                                .small()
+                            crate::views::design::compact_button(Button::new("docs-edit-request-schema").ghost())
+                                .flex_none()
                                 .label(t!("docs.edit_request_schema").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.edit_schema(true, window, cx);
@@ -566,6 +596,9 @@ impl DocsEditor {
             .gap_1p5()
             .child(
                 h_flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_1()
                     .items_center()
                     .justify_between()
                     .child(
@@ -584,9 +617,8 @@ impl DocsEditor {
                     )
                     .when(editable, |this| {
                         this.child(
-                            Button::new("docs-edit-response-schema")
-                                .ghost()
-                                .small()
+                            crate::views::design::compact_button(Button::new("docs-edit-response-schema").ghost())
+                                .flex_none()
                                 .label(t!("docs.edit_response_schema").to_string())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.edit_schema(false, window, cx);
@@ -611,6 +643,39 @@ impl DocsEditor {
             .into_any_element()
     }
 
+    fn render_example_actions(
+        &self,
+        at: usize,
+        full_body: String,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let body_empty = full_body.is_empty();
+        h_flex()
+            .gap_1()
+            .flex_none()
+            .items_center()
+            .child(
+                crate::views::design::compact_icon_button(Button::new(("example-copy", at)).ghost())
+                    .icon(IconName::Copy)
+                    .tooltip(SharedString::from(t!("common.copy").to_string()))
+                    .disabled(body_empty)
+                    .on_click(move |_, window, cx| copy_example(full_body.clone(), window, cx)),
+            )
+            .when(editable, |this| {
+                this.child(
+                    crate::views::design::compact_icon_button(Button::new(("example-remove", at)).ghost())
+                        .icon(IconName::Close)
+                        .tooltip(SharedString::from(t!("common.delete").to_string()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open = None;
+                            this.api.update(cx, |api, cx| api.remove_example(at, cx));
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_example_row(&self, at: usize, example: &Example, editable: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (border, muted, mono_size) = (theme.border, theme.muted_foreground, theme.mono_font_size);
@@ -631,7 +696,6 @@ impl DocsEditor {
         let shown = example_shown(&example.body);
         let clipped = example.body.len() > SHOWN;
         let full_body = example.body.clone();
-        let body_empty = full_body.is_empty();
         let open_editor = self
             .open
             .as_ref()
@@ -645,7 +709,6 @@ impl DocsEditor {
                 .child(t!("docs.example_clipped", size = format_size(shown.len() as u64)).to_string())
         });
         let height = example_height(shown, mono_size);
-        let theme = cx.theme();
         let (hover, radius) = (theme.accent, theme.radius);
         let wash = crate::views::design::active_wash(cx);
 
@@ -698,34 +761,7 @@ impl DocsEditor {
                                     .child(crate::views::ellipsis_text(note)),
                             ),
                     )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_none()
-                            .items_center()
-                            .child(
-                                Button::new(("example-copy", at))
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .tooltip(SharedString::from(t!("common.copy").to_string()))
-                                    .disabled(body_empty)
-                                    .on_click(move |_, window, cx| copy_example(full_body.clone(), window, cx)),
-                            )
-                            .when(editable, |this| {
-                                this.child(
-                                    Button::new(("example-remove", at))
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Close)
-                                        .tooltip(SharedString::from(t!("common.delete").to_string()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open = None;
-                                            this.api.update(cx, |api, cx| api.remove_example(at, cx));
-                                        })),
-                                )
-                            }),
-                    ),
+                    .child(self.render_example_actions(at, full_body, editable, cx)),
             )
             .when_some(open_editor, |this, editor| {
                 this.children(clipped_note).child(
@@ -794,6 +830,9 @@ impl Render for DocsEditor {
             .child(self.status_tags.clone())
             .child(
                 h_flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_1()
                     .items_center()
                     .justify_between()
                     .child(
@@ -807,9 +846,7 @@ impl Render for DocsEditor {
                             .gap_1()
                             .items_center()
                             .child(
-                                Button::new("docs-copy-markdown")
-                                    .ghost()
-                                    .small()
+                                crate::views::design::compact_button(Button::new("docs-copy-markdown").ghost())
                                     .icon(IconName::Copy)
                                     .label(t!("docs.copy_markdown").to_string())
                                     .on_click(cx.listener(|this, _, window, cx| this.copy_markdown(window, cx))),
@@ -821,9 +858,7 @@ impl Render for DocsEditor {
                                     t!("docs.preview").to_string()
                                 };
                                 this.child(
-                                    Button::new("docs-toggle-markdown")
-                                        .ghost()
-                                        .small()
+                                    crate::views::design::compact_button(Button::new("docs-toggle-markdown").ghost())
                                         .label(label)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.editing_description = !this.editing_description;

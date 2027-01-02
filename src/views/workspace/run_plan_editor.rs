@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -372,9 +372,8 @@ impl RunPlanEditor {
                 .child(method_badge(entry.method, None, cx))
                 .child(ellipsis_cell(entry.shown.clone(), None, true))
                 .child(
-                    Button::new(SharedString::from(format!("plan-add-{}", entry.id)))
-                        .outline()
-                        .xsmall()
+                    design::compact_button(Button::new(SharedString::from(format!("plan-add-{}", entry.id))).outline())
+                        .flex_none()
                         .icon(Icons::Plus)
                         .label(t!("run.plan_add").to_string())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -401,7 +400,7 @@ impl RunPlanEditor {
             .child(
                 v_flex()
                     .id("plan-api-picker")
-                    .max_h(px(140.))
+                    .max_h(rems(10.))
                     .overflow_y_scrollbar()
                     .gap_1()
                     .p_1p5()
@@ -478,9 +477,7 @@ fn icon_btn(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    Button::new(SharedString::from(id))
-        .ghost()
-        .xsmall()
+    design::compact_icon_button(Button::new(SharedString::from(id)).ghost())
         .disabled(disabled)
         .icon(icon)
         .on_click(on_click)

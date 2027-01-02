@@ -9,7 +9,6 @@ use crate::views::pick::pick;
 use crate::views::{close_side_drawer, design, open_side_drawer};
 use cyberapi_core::CollectionId;
 use cyberapi_core::model::{Collection, HttpMethod};
-use cyberapi_core::response::clip_text;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -69,6 +68,26 @@ fn method_filter_label(method: Option<HttpMethod>) -> String {
     }
 }
 
+/// Display-width budget for the project filter trigger label (1 unit = ASCII, 2 units = wide/CJK).
+const MAX_PROJECT_LABEL_UNITS: usize = 30;
+
+fn clip_project_label(name: &str, max_units: usize) -> String {
+    let mut total = 0usize;
+    let mut cut_at = None;
+    for (idx, ch) in name.char_indices() {
+        let width = if ch.is_ascii() { 1 } else { 2 };
+        if total + width > max_units.saturating_sub(2) && cut_at.is_none() {
+            cut_at = Some(idx);
+        }
+        total += width;
+        if total > max_units {
+            let end = cut_at.unwrap_or(idx);
+            return format!("{}…", &name[..end]);
+        }
+    }
+    name.to_string()
+}
+
 fn project_filter_label(chosen: Option<&CollectionId>, collections: &[Collection]) -> String {
     let Some(id) = chosen else {
         return t!("global_history.all_projects").to_string();
@@ -78,12 +97,7 @@ fn project_filter_label(chosen: Option<&CollectionId>, collections: &[Collection
         .find(|col| &col.id == id)
         .map(|col| col.name.as_str())
         .unwrap_or("");
-    let (clipped, cut) = clip_text(name.to_string(), 24);
-    if cut {
-        format!("{clipped}…")
-    } else {
-        clipped.to_string()
-    }
+    clip_project_label(name, MAX_PROJECT_LABEL_UNITS)
 }
 
 fn open_entry(entry: &GlobalHistoryEntry, window: &mut Window, cx: &mut App) {
@@ -225,6 +239,7 @@ impl GlobalHistoryView {
         if total > 0 {
             items.push(
                 div()
+                    .flex_none()
                     .text_xs()
                     .text_color(muted)
                     .font_features(design::tabular_nums())
@@ -236,6 +251,9 @@ impl GlobalHistoryView {
             items.push(
                 Button::new("global-history-reset")
                     .ghost()
+                    .h(design::FORM_CONTROL_HEIGHT)
+                    .min_h(design::FORM_CONTROL_HEIGHT)
+                    .flex_none()
                     .label(t!("global_history.reset").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx)))
                     .into_any_element(),
@@ -244,6 +262,11 @@ impl GlobalHistoryView {
         items.push(
             Button::new("global-history-refresh")
                 .ghost()
+                .w(design::FORM_CONTROL_HEIGHT)
+                .h(design::FORM_CONTROL_HEIGHT)
+                .min_w(design::FORM_CONTROL_HEIGHT)
+                .min_h(design::FORM_CONTROL_HEIGHT)
+                .flex_none()
                 .icon(Icons::RotateCw)
                 .tooltip(t!("global_history.refresh").to_string())
                 .disabled(loading)
@@ -596,5 +619,77 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("drawer close");
+    }
+
+    #[test]
+    fn project_filter_label_respects_cjk_and_latin_display_width() {
+        let short_cjk = Collection {
+            id: "c1".into(),
+            name: "订单与支付核心接口".into(),
+            ..Default::default()
+        };
+        let long_cjk = Collection {
+            id: "c2".into(),
+            name: "这是一个非常非常非常长的中文接口项目集合名称".into(),
+            ..Default::default()
+        };
+        let latin = Collection {
+            id: "c3".into(),
+            name: "Enterprise Payment Gateway v2".into(),
+            ..Default::default()
+        };
+        let collections = vec![short_cjk.clone(), long_cjk.clone(), latin.clone()];
+        assert_eq!(
+            project_filter_label(Some(&short_cjk.id), &collections),
+            "订单与支付核心接口"
+        );
+        assert_eq!(
+            project_filter_label(Some(&long_cjk.id), &collections),
+            "这是一个非常非常非常长的中文…"
+        );
+        assert_eq!(
+            project_filter_label(Some(&latin.id), &collections),
+            "Enterprise Payment Gateway v2"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn filter_actions_match_form_control_height_across_ui_sizes(cx: &mut TestAppContext) {
+        let (_alpha, beta, _a_users, _ok_id) = seed_history(cx);
+        let mut view_ref = None;
+        let window: gpui_kit::AnyWindowHandle = cx
+            .open_window(size(px(520.), px(640.)), |window, cx| {
+                let state = cx.new(GlobalHistoryState::new);
+                let view = cx.new(|cx| GlobalHistoryView::new(state, window, cx));
+                view_ref = Some(view.clone());
+                Root::new(view, window, cx)
+            })
+            .into();
+        let view = view_ref.expect("global history view");
+        cx.run_until_parked();
+
+        view.update(cx, |v, cx| {
+            v.filter.collection = Some(beta.id.clone());
+            cx.notify();
+        });
+
+        for ui_px in [14.0_f32, 18.0] {
+            cx.update_window(window, |_, window, cx| {
+                Theme::global_mut(cx).font_size = px(ui_px);
+                window.set_rem_size(px(ui_px));
+                window.render_frame(cx);
+                let expected = f32::from(design::FORM_CONTROL_HEIGHT.to_pixels(px(ui_px)));
+                let project_h = f32::from(window.find("global-history-project").bounds().size.height);
+                let reset_h = f32::from(window.find("global-history-reset").bounds().size.height);
+                let refresh_b = window.find("global-history-refresh").bounds();
+                let refresh_h = f32::from(refresh_b.size.height);
+                let refresh_w = f32::from(refresh_b.size.width);
+                assert!((project_h - expected).abs() <= 0.5, "ui={ui_px}: project_h={project_h}");
+                assert!((reset_h - expected).abs() <= 0.5, "ui={ui_px}: reset_h={reset_h}");
+                assert!((refresh_h - expected).abs() <= 0.5, "ui={ui_px}: refresh_h={refresh_h}");
+                assert!((refresh_w - expected).abs() <= 0.5, "ui={ui_px}: refresh_w={refresh_w}");
+            })
+            .expect("verify global history filter bar heights");
+        }
     }
 }

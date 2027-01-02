@@ -284,10 +284,7 @@ impl RequestEditor {
                     .child(crate::views::ellipsis_text(message)),
             )
             .child(
-                Button::new("open-unresolved-variables")
-                    .outline()
-                    .small()
-                    .compact()
+                crate::views::design::compact_button(Button::new("open-unresolved-variables").outline().compact())
                     .flex_none()
                     .label(t!("editor.open_variables").to_string())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -345,10 +342,7 @@ impl RequestEditor {
                             )),
                     )
                     .child(
-                        Button::new(("send-producer", index))
-                            .outline()
-                            .small()
-                            .compact()
+                        crate::views::design::compact_button(Button::new(("send-producer", index)).outline().compact())
                             .flex_none()
                             .loading(sending)
                             .disabled(sending)

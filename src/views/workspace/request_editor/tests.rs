@@ -702,3 +702,65 @@ async fn get_body_tabs_color_fallback_and_curl_paste(cx: &mut TestAppContext) {
         RequestTab::Body
     );
 }
+
+#[gpui_kit::test]
+async fn json_body_toolbar_controls_share_exact_compact_height_across_ui_sizes(cx: &mut TestAppContext) {
+    use gpui_kit::component::Theme;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let req = HttpRequest {
+        method: HttpMethod::Post,
+        uri: "https://api.test/orders".into(),
+        content_type: ContentType::Json,
+        body: r#"{"ok":true}"#.into(),
+        request_schema: Some(r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#.into()),
+        ..Default::default()
+    };
+    let (workspace, api, _editor, _window) = setup_editor(false, req, cx);
+    workspace.update(cx, |ws, cx| ws.set_tab(&api, RequestTab::Body, cx));
+    cx.run_until_parked();
+
+    let mut built_editor = None;
+    let render_window: AnyWindowHandle = cx
+        .open_window(size(px(900.), px(600.)), |window, cx| {
+            let ed = cx.new(|cx| RequestEditor::new(workspace.clone(), api.clone(), window, cx));
+            built_editor = Some(ed.clone());
+            Root::new(ed, window, cx)
+        })
+        .into();
+    let _editor = built_editor.expect("editor");
+    cx.run_until_parked();
+
+    for ui_px in [14.0_f32, 18.0] {
+        cx.update_window(render_window, |_, window, cx| {
+            Theme::global_mut(cx).font_size = px(ui_px);
+            window.set_rem_size(px(ui_px));
+            window.render_frame(cx);
+
+            let expected = f32::from(crate::views::design::COMPACT_CONTROL_HEIGHT.to_pixels(px(ui_px)));
+            let body_type_h = f32::from(window.find("body-type").bounds().size.height);
+            let body_format_h = f32::from(window.find("body-format").bounds().size.height);
+            let body_sample_h = f32::from(window.find("body-sample").bounds().size.height);
+            let json_text_h = f32::from(window.find(("request-json-view", 0usize)).bounds().size.height);
+            let json_tree_h = f32::from(window.find(("request-json-view", 1usize)).bounds().size.height);
+
+            for (name, h) in [
+                ("body-type", body_type_h),
+                ("body-format", body_format_h),
+                ("body-sample", body_sample_h),
+                ("request-json-view-text", json_text_h),
+                ("request-json-view-tree", json_tree_h),
+            ] {
+                assert!(
+                    (h - expected).abs() <= 0.5,
+                    "ui={ui_px}: {name} height={h}, expected {expected}"
+                );
+                assert!(
+                    (h - json_text_h).abs() <= 0.5,
+                    "ui={ui_px}: {name} ({h}) must match request-json-view ({json_text_h})"
+                );
+            }
+        })
+        .expect("verify json body toolbar control heights");
+    }
+}

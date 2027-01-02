@@ -9,14 +9,13 @@ use crate::this_build;
 use crate::views::graphql_hints;
 use crate::views::template_hints::{self, HintSource};
 use cyberapi_core::graphql::GraphQlBody;
-use cyberapi_core::grpc::{FROM_REFLECTION, GrpcBody};
+use cyberapi_core::grpc::{FROM_REFLECTION, GrpcBody, MethodInfo};
 use cyberapi_core::model::{ContentType, HttpMethod, HttpRequest};
 use cyberapi_core::send::{self};
 use cyberapi_core::template::Answers;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, RopeExt as _};
-use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -24,7 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
-    Styled as _, Subscription, Window, div, px, relative, rems,
+    Styled as _, Subscription, WeakEntity, Window, div, px, relative, rems,
 };
 use rust_i18n::t;
 
@@ -105,6 +104,45 @@ pub(super) fn graphql_fields(
         variables,
         operation,
     }
+}
+
+fn grpc_method_menu(
+    menu: PopupMenu,
+    this: WeakEntity<RequestEditor>,
+    current: &(String, String),
+    methods: &[MethodInfo],
+) -> PopupMenu {
+    if methods.is_empty() {
+        return menu.item(PopupMenuItem::label(t!("editor.grpc_no_methods").to_string()));
+    }
+    let mut menu = menu.max_h(px(420.)).scrollable(true);
+    let mut service = "";
+    for method in methods {
+        // Each service's methods under its name.
+        if method.service != service {
+            service = &method.service;
+            menu = menu.item(PopupMenuItem::label(service.to_string()));
+        }
+        let label = if method.client_streaming && method.server_streaming {
+            format!("{} · {}", method.method, t!("editor.grpc_bidi_streaming"))
+        } else if method.client_streaming {
+            format!("{} · {}", method.method, t!("editor.grpc_client_streaming"))
+        } else if method.server_streaming {
+            format!("{} · {}", method.method, t!("editor.grpc_server_streaming"))
+        } else {
+            method.method.clone()
+        };
+        let (this, picked) = (this.clone(), (method.service.clone(), method.method.clone()));
+        let checked = &picked == current;
+        menu = menu.item(
+            PopupMenuItem::new(label)
+                .checked(checked)
+                .on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.choose_grpc_method(&picked.0, &picked.1, window, cx));
+                }),
+        );
+    }
+    menu
 }
 
 impl RequestEditor {
@@ -231,11 +269,79 @@ impl RequestEditor {
         }
     }
 
-    /// A gRPC call's body: which method it calls and where its definitions
-    /// come from, then its message.
-    pub(super) fn render_grpc(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+    fn render_grpc_stream_actions(
+        &self,
+        body: &GrpcBody,
+        open: bool,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) -> impl FnOnce(gpui_kit::Div) -> gpui_kit::Div {
+        let muted = cx.theme().muted_foreground;
+        let both_streams = body.both_streams();
+        let send_btn = crate::views::design::compact_button(Button::new("grpc-send-message").primary())
+            .icon(gpui_kit::assets::IconName::Send)
+            .label(t!("editor.ws_send_message").to_string())
+            .disabled(!open || finished)
+            .tooltip_with_action(t!("editor.ws_send_message").to_string(), &SendAction, Some(KEY_CONTEXT))
+            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
+        let end_btn = (!both_streams).then(|| {
+            crate::views::design::compact_button(Button::new("grpc-end-send").ghost())
+                .label(t!("editor.grpc_end_send").to_string())
+                .disabled(!open || finished)
+                .tooltip(t!("editor.grpc_end_send_about").to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.api.update(cx, |api, cx| api.finish_grpc(cx));
+                }))
+        });
+        move |row: gpui_kit::Div| {
+            row.child(send_btn)
+                .when_some(end_btn, |row, btn| row.child(btn))
+                .when(!open, |row| {
+                    row.child(div().min_w_0().overflow_hidden().text_xs().text_color(muted).child(
+                        crate::views::ellipsis_text(if this_build::streams_bodies() {
+                            t!("editor.grpc_message_hint").to_string()
+                        } else {
+                            t!("editor.grpc_stream_desktop_only").to_string()
+                        }),
+                    ))
+                })
+        }
+    }
+
+    fn render_grpc_method_button(
+        &self,
+        body: &GrpcBody,
+        methods: Vec<MethodInfo>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        // The service by its own name: the package is in the menu.
+        let chosen = (!body.service.is_empty()).then(|| {
+            let service = body.service.rsplit('.').next().unwrap_or(&body.service);
+            format!("{service}/{}", body.method)
+        });
+        let this = cx.entity().downgrade();
+        let current = (body.service.clone(), body.method.clone());
+        crate::views::design::compact_button(Button::new("grpc-method").ghost())
+            .when(!body.service.is_empty(), |this| this.tooltip(body.path()))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .min_w_0()
+                    .child(div().min_w_0().overflow_hidden().child(crate::views::ellipsis_text(
+                        chosen.unwrap_or_else(|| t!("editor.grpc_choose_method").to_string()),
+                    )))
+                    .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                grpc_method_menu(menu, this.clone(), &current, &methods)
+            })
+            .into_any_element()
+    }
+
+    fn render_grpc_toolbar(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let muted = cx.theme().muted_foreground;
         let (body, known, loading, open, finished) = {
             let api = self.api.read(cx);
             (
@@ -246,59 +352,16 @@ impl RequestEditor {
                 api.call_finished(),
             )
         };
-        // The service by its own name: the package is in the menu.
-        let chosen = (!body.service.is_empty()).then(|| {
-            let service = body.service.rsplit('.').next().unwrap_or(&body.service);
-            format!("{service}/{}", body.method)
-        });
         let methods = known
             .as_ref()
             .map(|known| known.definitions.methods())
             .unwrap_or_default();
-        let this = cx.entity().downgrade();
-        let current = (body.service.clone(), body.method.clone());
-        let method_menu = move |menu: gpui_kit::component::menu::PopupMenu,
-                                _: &mut Window,
-                                _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
-            if methods.is_empty() {
-                return menu.item(PopupMenuItem::label(t!("editor.grpc_no_methods").to_string()));
-            }
-            let mut menu = menu.max_h(px(420.)).scrollable(true);
-            let mut service = "";
-            for method in &methods {
-                // Each service's methods under its name.
-                if method.service != service {
-                    service = &method.service;
-                    menu = menu.item(PopupMenuItem::label(service.to_string()));
-                }
-                let label = if method.client_streaming && method.server_streaming {
-                    format!("{} · {}", method.method, t!("editor.grpc_bidi_streaming"))
-                } else if method.client_streaming {
-                    format!("{} · {}", method.method, t!("editor.grpc_client_streaming"))
-                } else if method.server_streaming {
-                    format!("{} · {}", method.method, t!("editor.grpc_server_streaming"))
-                } else {
-                    method.method.clone()
-                };
-                let (this, picked) = (this.clone(), (method.service.clone(), method.method.clone()));
-                let checked = picked == current;
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(checked)
-                        .on_click(move |_, window, cx| {
-                            let _ =
-                                this.update(cx, |this, cx| this.choose_grpc_method(&picked.0, &picked.1, window, cx));
-                        }),
-                );
-            }
-            menu
-        };
         let source = match known.as_ref().map(|known| known.source.as_str()) {
             Some(FROM_REFLECTION) => t!("editor.grpc_from_reflection").to_string(),
             Some(files) => t!("editor.grpc_from_files", files = files).to_string(),
             None => t!("editor.grpc_no_source").to_string(),
         };
-        let toolbar = h_flex()
+        h_flex()
             .min_h(px(34.))
             .flex_wrap()
             .gap_x_2()
@@ -308,27 +371,9 @@ impl RequestEditor {
             .items_center()
             .border_b_1()
             .border_color(crate::views::design::subtle_hairline(cx))
+            .child(self.render_grpc_method_button(&body, methods, cx))
             .child(
-                Button::new("grpc-method")
-                    .ghost()
-                    .small()
-                    .when(!body.service.is_empty(), |this| this.tooltip(body.path()))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .min_w_0()
-                            .child(div().min_w_0().overflow_hidden().child(crate::views::ellipsis_text(
-                                chosen.unwrap_or_else(|| t!("editor.grpc_choose_method").to_string()),
-                            )))
-                            .child(Icon::new(IconName::ChevronDown).xsmall().text_color(muted)),
-                    )
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, method_menu),
-            )
-            .child(
-                Button::new("grpc-reflect")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_button(Button::new("grpc-reflect").ghost())
                     .icon(gpui_kit::assets::IconName::ListTree)
                     .label(t!("editor.grpc_reflect").to_string())
                     .loading(loading)
@@ -341,9 +386,7 @@ impl RequestEditor {
             )
             .when(this_build::reads_files(), |this| {
                 this.child(
-                    Button::new("grpc-import")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_button(Button::new("grpc-import").ghost())
                         .icon(gpui_kit::assets::IconName::FileCode)
                         .label(t!("editor.grpc_import").to_string())
                         .disabled(loading)
@@ -351,9 +394,7 @@ impl RequestEditor {
                 )
             })
             .child(
-                Button::new("grpc-example")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("grpc-example").ghost())
                     .icon(gpui_kit::assets::IconName::Braces)
                     .tooltip(t!("editor.grpc_example").to_string())
                     .disabled(body.service.is_empty())
@@ -364,46 +405,13 @@ impl RequestEditor {
                     })),
             )
             .child(
-                Button::new("grpc-format")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_icon_button(Button::new("grpc-format").ghost())
                     .icon(gpui_kit::assets::IconName::WandSparkles)
                     .tooltip(t!("editor.format").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.format_grpc_message(window, cx))),
             )
             .when(body.client_streams(), |this| {
-                this.child(
-                    Button::new("grpc-send-message")
-                        .primary()
-                        .small()
-                        .icon(gpui_kit::assets::IconName::Send)
-                        .label(t!("editor.ws_send_message").to_string())
-                        .disabled(!open || finished)
-                        .tooltip_with_action(t!("editor.ws_send_message").to_string(), &SendAction, Some(KEY_CONTEXT))
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                )
-                .when(!body.both_streams(), |this| {
-                    this.child(
-                        Button::new("grpc-end-send")
-                            .ghost()
-                            .small()
-                            .label(t!("editor.grpc_end_send").to_string())
-                            .disabled(!open || finished)
-                            .tooltip(t!("editor.grpc_end_send_about").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.api.update(cx, |api, cx| api.finish_grpc(cx));
-                            })),
-                    )
-                })
-                .when(!open, |this| {
-                    this.child(div().min_w_0().overflow_hidden().text_xs().text_color(muted).child(
-                        crate::views::ellipsis_text(if this_build::streams_bodies() {
-                            t!("editor.grpc_message_hint").to_string()
-                        } else {
-                            t!("editor.grpc_stream_desktop_only").to_string()
-                        }),
-                    ))
-                })
+                self.render_grpc_stream_actions(&body, open, finished, cx)(this)
             })
             .child(
                 h_flex()
@@ -414,11 +422,16 @@ impl RequestEditor {
                     .text_xs()
                     .text_color(muted)
                     .child(crate::views::ellipsis_text(source)),
-            );
+            )
+    }
+
+    /// A gRPC call's body: which method it calls and where its definitions
+    /// come from, then its message.
+    pub(super) fn render_grpc(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(toolbar)
+            .child(self.render_grpc_toolbar(cx))
             .child(
                 div()
                     .flex_1()

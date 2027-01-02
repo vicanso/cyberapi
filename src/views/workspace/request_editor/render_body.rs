@@ -90,16 +90,16 @@ impl RequestEditor {
         let muted = cx.theme().muted_foreground;
         let toolbar = h_flex()
             .min_h(px(34.))
-            .gap_2()
+            .flex_wrap()
+            .gap_x_2()
+            .gap_y_1()
             .px_3()
             .py_1()
             .items_center()
             .border_b_1()
             .border_color(crate::views::design::subtle_hairline(cx))
             .child(
-                Button::new("ws-send-message")
-                    .primary()
-                    .small()
+                crate::views::design::compact_button(Button::new("ws-send-message").primary())
                     .icon(gpui_kit::assets::IconName::Send)
                     .label(t!("editor.ws_send_message").to_string())
                     .disabled(!open)
@@ -108,9 +108,7 @@ impl RequestEditor {
             )
             .when(content_type == ContentType::Json, |this| {
                 this.child(
-                    Button::new("body-format")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_button(Button::new("body-format").ghost())
                         .icon(gpui_kit::assets::IconName::WandSparkles)
                         .label(t!("editor.format").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.format_json(window, cx))),
@@ -140,17 +138,7 @@ impl RequestEditor {
             .into_any_element()
     }
 
-    pub(super) fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (method, current) = {
-            let request = self.api.read(cx).request();
-            (request.method, request.content_type)
-        };
-        if method == HttpMethod::Grpc {
-            return self.render_grpc(cx);
-        }
-        if method == HttpMethod::WebSocket {
-            return self.render_message(cx);
-        }
+    fn render_body_type_button(&self, current: ContentType, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let type_menu = move |menu: gpui_kit::component::menu::PopupMenu,
                               _: &mut Window,
@@ -166,132 +154,85 @@ impl RequestEditor {
                 )
             })
         };
-        let toolbar = h_flex()
-            .min_h(px(34.))
-            .gap_2()
-            .px_3()
-            .py_1()
-            .items_center()
-            .border_b_1()
-            .border_color(crate::views::design::subtle_hairline(cx))
+        crate::views::design::compact_button(Button::new("body-type").ghost())
             .child(
-                Button::new("body-type")
-                    .ghost()
-                    .small()
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(content_type_label(current))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(content_type_label(current))
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .xsmall()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                    )
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, type_menu),
+                        Icon::new(IconName::ChevronDown)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
             )
-            .when(current == ContentType::Json, |this| {
-                let tree = self.body_shows_tree(cx);
-                let has_schema = self.active_request_schema(cx).is_some();
-                let can_ai_body = self.api.read(cx).editable()
-                    && AppStore::global(cx)
-                        .ai_route_for(Some(&self.workspace.read(cx).collection().id), cx)
-                        .is_some();
+            .dropdown_menu_with_anchor(Anchor::TopLeft, type_menu)
+            .into_any_element()
+    }
+
+    fn render_json_toolbar_items(&self, toolbar: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let tree = self.body_shows_tree(cx);
+        let has_schema = self.active_request_schema(cx).is_some();
+        let can_ai_body = self.api.read(cx).editable()
+            && AppStore::global(cx)
+                .ai_route_for(Some(&self.workspace.read(cx).collection().id), cx)
+                .is_some();
+        toolbar
+            .child(
+                crate::views::design::compact_button(Button::new("body-format").ghost())
+                    .icon(gpui_kit::assets::IconName::WandSparkles)
+                    .label(t!("editor.format").to_string())
+                    .on_click(cx.listener(|this, _, window, cx| this.format_json(window, cx))),
+            )
+            .when(has_schema, |this| {
                 this.child(
-                    Button::new("body-format")
-                        .ghost()
-                        .small()
-                        .icon(gpui_kit::assets::IconName::WandSparkles)
-                        .label(t!("editor.format").to_string())
-                        .on_click(cx.listener(|this, _, window, cx| this.format_json(window, cx))),
+                    crate::views::design::compact_button(Button::new("body-sample").ghost())
+                        .icon(gpui_kit::assets::IconName::Braces)
+                        .label(t!("editor.generate_sample").to_string())
+                        .tooltip(t!("editor.generate_sample_about").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| this.generate_sample_body(window, cx))),
                 )
-                .when(has_schema, |this| {
-                    this.child(
-                        Button::new("body-sample")
-                            .ghost()
-                            .small()
-                            .icon(gpui_kit::assets::IconName::Braces)
-                            .label(t!("editor.generate_sample").to_string())
-                            .tooltip(t!("editor.generate_sample_about").to_string())
-                            .on_click(cx.listener(|this, _, window, cx| this.generate_sample_body(window, cx))),
-                    )
-                })
-                .when(can_ai_body, |this| {
-                    this.child(
-                        Button::new("body-ai-sample")
-                            .ghost()
-                            .small()
-                            .icon(gpui_kit::assets::IconName::WandSparkles)
-                            .label(t!("ai.generate_body").to_string())
-                            .on_click(cx.listener(|this, _, window, cx| this.open_ai_sample_body(window, cx))),
-                    )
-                })
-                .child(json_view_switch(
-                    "request-json-view",
-                    tree,
-                    cx.listener(|this, picks: &Vec<usize>, _, cx| {
-                        this.body_as_tree = Some(picks.first().copied() == Some(1));
-                        this.sync_body_tree_if_shown(cx);
-                        cx.notify();
-                    }),
-                ))
             })
-            // Before it is sent: where the JSON or its schema (A10) goes wrong.
-            .when_some(
-                self.json_problem
-                    .as_ref()
-                    .map(|why| t!("editor.json_problem", why = why).to_string())
-                    .or_else(|| {
-                        self.schema_problem
-                            .as_ref()
-                            .map(|why| t!("editor.schema_problem", why = why).to_string())
-                    }),
-                |this, message| {
-                    let warning = cx.theme().warning;
-                    this.child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .justify_end()
-                            .gap_1()
-                            .items_center()
-                            .text_xs()
-                            .text_color(warning)
-                            .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warning))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(crate::views::ellipsis_text(message)),
-                            ),
-                    )
-                },
-            );
-        let toolbar = toolbar.when(current == ContentType::GraphQl, |this| {
-            // The schema the query's fields are offered from: asked for
-            // here, and asked again after the endpoint changed.
-            let (asking, schema) = {
-                let api = self.api.read(cx);
-                (api.asking_schema(), api.schema(cx))
-            };
-            let label = match &schema {
-                Some(schema) => crate::i18n::counted("editor.graphql_schema_types", schema.type_count()),
-                None => t!("editor.graphql_schema").to_string(),
-            };
-            this.child(
-                Button::new("body-format-graphql")
-                    .ghost()
-                    .small()
+            .when(can_ai_body, |this| {
+                this.child(
+                    crate::views::design::compact_button(Button::new("body-ai-sample").ghost())
+                        .icon(gpui_kit::assets::IconName::WandSparkles)
+                        .label(t!("ai.generate_body").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_ai_sample_body(window, cx))),
+                )
+            })
+            .child(json_view_switch(
+                "request-json-view",
+                tree,
+                cx.listener(|this, picks: &Vec<usize>, _, cx| {
+                    this.body_as_tree = Some(picks.first().copied() == Some(1));
+                    this.sync_body_tree_if_shown(cx);
+                    cx.notify();
+                }),
+            ))
+    }
+
+    fn render_graphql_toolbar_items(&self, toolbar: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
+        // The schema the query's fields are offered from: asked for
+        // here, and asked again after the endpoint changed.
+        let (asking, schema) = {
+            let api = self.api.read(cx);
+            (api.asking_schema(), api.schema(cx))
+        };
+        let label = match &schema {
+            Some(schema) => crate::i18n::counted("editor.graphql_schema_types", schema.type_count()),
+            None => t!("editor.graphql_schema").to_string(),
+        };
+        toolbar
+            .child(
+                crate::views::design::compact_button(Button::new("body-format-graphql").ghost())
                     .icon(gpui_kit::assets::IconName::WandSparkles)
                     .label(t!("editor.format").to_string())
                     .tooltip(t!("editor.format_graphql_about").to_string())
                     .on_click(cx.listener(|this, _, window, cx| this.format_graphql(window, cx))),
             )
             .child(
-                Button::new("body-graphql-schema")
-                    .ghost()
-                    .small()
+                crate::views::design::compact_button(Button::new("body-graphql-schema").ghost())
                     .icon(gpui_kit::assets::IconName::ListTree)
                     .label(label)
                     .loading(asking)
@@ -312,15 +253,76 @@ impl RequestEditor {
             )
             .when(this_build::reads_files(), |this| {
                 this.child(
-                    Button::new("body-graphql-load-sdl")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_button(Button::new("body-graphql-load-sdl").ghost())
                         .icon(gpui_kit::assets::IconName::FileCode)
                         .label(t!("editor.graphql_load_sdl").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.load_graphql_sdl(window, cx))),
                 )
             })
-        });
+    }
+
+    fn render_body_toolbar(&self, current: ContentType, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let problem = self
+            .json_problem
+            .as_ref()
+            .map(|why| t!("editor.json_problem", why = why).to_string())
+            .or_else(|| {
+                self.schema_problem
+                    .as_ref()
+                    .map(|why| t!("editor.schema_problem", why = why).to_string())
+            });
+        let toolbar = h_flex()
+            .min_h(px(34.))
+            .flex_wrap()
+            .gap_x_2()
+            .gap_y_1()
+            .px_3()
+            .py_1()
+            .items_center()
+            .border_b_1()
+            .border_color(crate::views::design::subtle_hairline(cx))
+            .child(self.render_body_type_button(current, cx))
+            .when(current == ContentType::Json, |this| {
+                self.render_json_toolbar_items(this, cx)
+            })
+            // Before it is sent: where the JSON or its schema (A10) goes wrong.
+            .when_some(problem, |this, message| {
+                let warning = cx.theme().warning;
+                this.child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(rems(6.5))
+                        .justify_end()
+                        .gap_1()
+                        .items_center()
+                        .text_xs()
+                        .text_color(warning)
+                        .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(warning))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(crate::views::ellipsis_text(message)),
+                        ),
+                )
+            });
+        toolbar.when(current == ContentType::GraphQl, |this| {
+            self.render_graphql_toolbar_items(this, cx)
+        })
+    }
+
+    pub(super) fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (method, current) = {
+            let request = self.api.read(cx).request();
+            (request.method, request.content_type)
+        };
+        if method == HttpMethod::Grpc {
+            return self.render_grpc(cx);
+        }
+        if method == HttpMethod::WebSocket {
+            return self.render_message(cx);
+        }
+        let toolbar = self.render_body_toolbar(current, cx);
         let content: AnyElement = if current == ContentType::GraphQl {
             self.render_graphql(cx)
         } else if current == ContentType::Binary {
@@ -539,9 +541,7 @@ impl RequestEditor {
             )
             .when(editable, |row| {
                 row.child(
-                    Button::new("save-scratch")
-                        .ghost()
-                        .small()
+                    crate::views::design::compact_button(Button::new("save-scratch").ghost())
                         .flex_none()
                         .label(t!("workspace.save_scratch").to_string())
                         .on_click(move |_, window, cx| {
