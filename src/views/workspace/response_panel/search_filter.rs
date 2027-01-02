@@ -343,6 +343,7 @@ impl super::ResponsePanel {
                     div()
                         .px_1()
                         .text_xs()
+                        .font_features(crate::views::design::tabular_nums())
                         .text_color(if has_matches { muted } else { warning })
                         .child(count_label),
                 )

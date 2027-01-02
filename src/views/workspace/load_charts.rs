@@ -98,7 +98,13 @@ trait PeakNote: Sized {
 impl PeakNote for gpui_kit::Div {
     fn when_else_stub(self, peak: usize, muted: gpui_kit::Hsla) -> Self {
         if peak > 0 {
-            self.child(div().text_xs().text_color(muted).child(format!("max {peak}")))
+            self.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .font_features(design::tabular_nums())
+                    .child(format!("max {peak}")),
+            )
         } else {
             self
         }

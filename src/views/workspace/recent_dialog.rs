@@ -10,7 +10,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use rust_i18n::t;
 
@@ -18,10 +18,10 @@ use rust_i18n::t;
 pub fn open_recent_dialog(workspace: Entity<WorkspaceState>, window: &mut Window, cx: &mut gpui_kit::App) {
     workspace.update(cx, |workspace, cx| workspace.load_recent(cx));
     let list = cx.new(|cx| RecentList::new(workspace, cx));
-    open_side_drawer(window, cx, move |drawer, _, _| {
+    open_side_drawer(window, cx, move |drawer, window, cx| {
         drawer
             .title(t!("recent.title").to_string())
-            .width(px(520.))
+            .width(design::drawer_width(37.15, 480., 700., window, cx))
             .child(list.clone())
             .footer(
                 Button::new("recent-close")

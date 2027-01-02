@@ -19,12 +19,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableMask;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Colorize as _, IconName, Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Context, DragMoveEvent, Entity, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    Anchor, AppContext as _, Context, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -37,22 +37,6 @@ const TAB_TITLE_MAX_WIDTH: Pixels = px(160.);
 
 /// Thickness of the active tab's top brand-accent indicator bar.
 const TAB_ACTIVE_ACCENT_HEIGHT: Pixels = px(2.);
-
-/// Recessed trough background for the tab bar so inactive tabs read clearly
-/// distinct from the active tab's `background` fill in both light and dark
-/// themes (modeled on zedis `workspace_tab_bar_background`).
-fn tab_bar_background(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    let bg = theme.background;
-    let tab_bar = theme.tab_bar;
-    if (tab_bar.l - bg.l).abs() >= 0.03 {
-        tab_bar
-    } else if theme.is_dark() {
-        if bg.l > 0.08 { bg.darken(0.22) } else { bg.lighten(0.6) }
-    } else {
-        bg.darken(0.04)
-    }
-}
 
 #[derive(Clone)]
 struct DraggedTab {
@@ -336,7 +320,7 @@ impl Render for TabsBar {
             }
             dup
         };
-        let tab_bar_bg = tab_bar_background(cx);
+        let tab_bar_bg = crate::views::design::tab_bar_bg(cx);
         let theme = cx.theme();
         let (border, muted, active_bg, foreground, primary, hover_bg) = (
             crate::views::design::subtle_hairline(cx),

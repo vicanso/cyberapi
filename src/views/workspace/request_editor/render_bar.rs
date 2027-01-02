@@ -179,6 +179,7 @@ impl RequestEditor {
         }
         .min_h(px(26.))
         .when(!compact_send, |btn| btn.px_2p5())
+        .font_features(crate::views::design::tabular_nums())
         .flex_none()
         .mr(px(3.))
     }

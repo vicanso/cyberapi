@@ -136,6 +136,31 @@ pub(crate) fn titlebar_bg(cx: &App) -> Hsla {
     }
 }
 
+/// Edge-fade color for horizontal scroll masks inside the top title bar (`PinsBar`),
+/// tuned so translucent vibrancy stays crisp without double-tinting a dark block.
+pub(crate) fn pins_fade_edge(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if translucent_active(cx) {
+        theme.title_bar.opacity(if theme.is_dark() { 0.68 } else { 0.76 })
+    } else {
+        theme.title_bar
+    }
+}
+
+/// Recessed trough fill for the workspace open-API tab strip and its flanking toggle buttons.
+pub(crate) fn tab_bar_bg(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let bg = theme.background;
+    let tab_bar = theme.tab_bar;
+    if (tab_bar.l - bg.l).abs() >= 0.03 {
+        tab_bar
+    } else if theme.is_dark() {
+        if bg.l > 0.08 { bg.darken(0.22) } else { bg.lighten(0.6) }
+    } else {
+        bg.darken(0.04)
+    }
+}
+
 /// Background fill for primary navigation sidebars (workspace tree, settings nav).
 pub(crate) fn sidebar_bg(cx: &App) -> Hsla {
     let theme = cx.theme();
@@ -306,6 +331,17 @@ pub(crate) fn tabular_nums() -> FontFeatures {
 pub(crate) fn modal_width(preferred_rems: f32, min_px: f32, max_px: f32, window: &Window, cx: &App) -> Pixels {
     let rem = cx.theme().font_size;
     let avail = (window.bounds().size.width - px(32.)).max(px(360.));
+    rems(preferred_rems)
+        .to_pixels(rem)
+        .clamp(px(min_px), px(max_px))
+        .min(avail)
+}
+
+/// Computes a `rem`-scaled right-side drawer width clamped to `[min_px, max_px]`
+/// and the window viewport width (leaving `48px` horizontal breathing room, minimum `320px`).
+pub(crate) fn drawer_width(preferred_rems: f32, min_px: f32, max_px: f32, window: &Window, cx: &App) -> Pixels {
+    let rem = cx.theme().font_size;
+    let avail = (window.bounds().size.width - px(48.)).max(px(320.));
     rems(preferred_rems)
         .to_pixels(rem)
         .clamp(px(min_px), px(max_px))
@@ -556,5 +592,69 @@ mod tests {
             assert_eq!(modal_width(45.5, 520., 820., window, cx), px(360.));
         })
         .expect("340x600 floor");
+    }
+
+    #[gpui_kit::test]
+    async fn drawer_width_scales_in_rems_and_clamps_to_viewport(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{Root, Theme};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, Context, IntoElement, Render, size};
+
+        struct BlankHost;
+        impl Render for BlankHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::update(cx, |theme| theme.font_size = px(14.));
+        });
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(1280.), px(820.)), |window, cx| {
+                window.set_rem_size(px(14.));
+                Root::new(cx.new(|_| BlankHost), window, cx)
+            })
+            .into();
+
+        let near = |actual: Pixels, expected: f32| {
+            assert!(
+                (actual - px(expected)).abs() < px(0.1),
+                "expected ~{expected}px, got {actual:?}"
+            );
+        };
+
+        // 1280x820 @ 14px: scales cleanly in rems within [min_px, max_px].
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            near(drawer_width(37.15, 480., 700., window, cx), 520.1);
+            near(drawer_width(45.7, 560., 840., window, cx), 639.8);
+            assert_eq!(drawer_width(30., 380., 580., window, cx), px(420.));
+        })
+        .expect("1280x820 at 14px");
+
+        // 1280x820 @ 18px: expands up to max_px without exceeding viewport - 48px.
+        cx.update(|cx| {
+            Theme::update(cx, |theme| theme.font_size = px(18.));
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.set_rem_size(px(18.));
+            window.render_frame(cx);
+            near(drawer_width(37.15, 480., 700., window, cx), 668.7);
+            near(drawer_width(54.3, 640., 980., window, cx), 977.4);
+            assert_eq!(drawer_width(30., 380., 580., window, cx), px(540.));
+        })
+        .expect("1280x820 at 18px");
+
+        // 900x600 @ 18px: large drawers clamp to viewport - 48px (852px).
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(size(px(900.), px(600.)));
+            window.render_frame(cx);
+            assert_eq!(drawer_width(54.3, 640., 980., window, cx), px(852.));
+            assert_eq!(drawer_width(55.7, 640., 1000., window, cx), px(852.));
+            near(drawer_width(37.15, 480., 700., window, cx), 668.7);
+        })
+        .expect("900x600 at 18px");
     }
 }

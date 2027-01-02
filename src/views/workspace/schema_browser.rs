@@ -6,6 +6,7 @@
 
 use crate::views::{close_side_drawer, design, open_side_drawer};
 use cyberapi_core::graphql_schema::{InputDef, Schema, TypeDef};
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, RopeExt as _};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarAxis};
@@ -45,12 +46,12 @@ pub fn open_schema_browser(
     let browser = cx.new(|cx| SchemaBrowser::new(schema, query, window, cx));
     let fetch = actions.fetch;
     let load_sdl = actions.load_sdl;
-    open_side_drawer(window, cx, move |drawer, _, _| {
+    open_side_drawer(window, cx, move |drawer, window, cx| {
         let fetch = fetch.clone();
         let load_sdl = load_sdl.clone();
         drawer
             .title(t!("editor.schema_title").to_string())
-            .width(px(760.))
+            .width(design::drawer_width(54.3, 640., 980., window, cx))
             .scrollable(false)
             .child(browser.clone())
             .footer(
@@ -207,6 +208,7 @@ impl SchemaBrowser {
             .when(known, |this| {
                 this.cursor_pointer()
                     .hover(|this| this.underline())
+                    .active(|this| this.opacity(0.65))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(&named_owned, cx)))
             })
             .child(display.to_string())
@@ -266,6 +268,7 @@ impl SchemaBrowser {
                                             .text_color(accent)
                                             .cursor_pointer()
                                             .hover(|this| this.underline())
+                                            .active(|this| this.opacity(0.65))
                                             .tooltip(|window, cx| {
                                                 Tooltip::new(t!("editor.schema_insert").to_string()).build(window, cx)
                                             })
@@ -345,7 +348,7 @@ fn kind_label(kind: &str) -> String {
 impl Render for SchemaBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let border = theme.border;
+        let border = design::subtle_hairline(cx);
         let muted = theme.muted_foreground;
         let count = self.names.len();
         let list = uniform_list(
@@ -393,12 +396,18 @@ impl Render for SchemaBrowser {
                             .prefix(Icon::new(IconName::Search).small().text_color(muted)),
                     )
                     .child(
-                        div().flex_1().min_h_0().relative().child(list).child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .child(Scrollbar::new(&self.list).axis(ScrollbarAxis::Vertical)),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .overflow_hidden()
+                            .child(ScrollBounce::new("schema-types-bounce", &self.list, list))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(Scrollbar::new(&self.list).axis(ScrollbarAxis::Vertical)),
+                            ),
                     ),
             )
             .child(

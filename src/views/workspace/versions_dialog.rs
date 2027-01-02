@@ -17,11 +17,12 @@ use crate::views::inline_confirm::inline_confirm;
 use crate::views::{close_side_drawer, open_side_drawer};
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, rems,
+    Render, Styled as _, Subscription, Task, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -152,8 +153,8 @@ impl VersionsView {
         let Some(comparing) = &self.comparing else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
+        let border = design::subtle_hairline(cx);
         let note = |text: String| div().py_6().text_sm().text_color(muted).child(text).into_any_element();
         // Where it is in the list now: none once the server no longer
         // keeps it.
@@ -243,7 +244,7 @@ impl VersionsView {
                     .id("versions-compare-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(body),
             )
             .into_any_element()
@@ -277,7 +278,7 @@ impl Render for VersionsView {
                     .iter()
                     .copied()
                     .find(|rev| !versions.iter().any(|version| version.revision == *rev));
-                let border = cx.theme().border;
+                let border = design::subtle_hairline(cx);
                 let banner = hidden_unpushed.map(|revision| {
                     h_flex()
                         .gap_2()
@@ -433,7 +434,7 @@ impl Render for VersionsView {
                     .id("versions-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(body),
             )
             .into_any_element()

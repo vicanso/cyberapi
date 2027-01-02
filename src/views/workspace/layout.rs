@@ -1,18 +1,24 @@
 //! Workspace column layout, collapsible tree sidebar, and horizontal / vertical
 //! split rendering (`F14.5`).
 
-use super::WorkspaceView;
+use super::{KEY_CONTEXT, NewApi, NewFolder, PasteCurl, WorkspaceView};
 use crate::states::AppStore;
+use crate::views::design;
 use crate::views::workspace::column_slot::ColumnSlot;
+use cyberapi_core::ItemId;
 use cyberapi_core::prefs::ColumnWidths;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::{ActiveTheme as _, Colorize as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -87,20 +93,6 @@ pub(super) fn toggle_split_direction(window: &mut Window, cx: &mut App) {
         );
     });
     window.refresh();
-}
-
-/// Recessed trough fill matching `TabsBar` so header toggle buttons sit seamlessly on it.
-fn tab_bar_background(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    let bg = theme.background;
-    let tab_bar = theme.tab_bar;
-    if (tab_bar.l - bg.l).abs() >= 0.03 {
-        tab_bar
-    } else if theme.is_dark() {
-        if bg.l > 0.08 { bg.darken(0.22) } else { bg.lighten(0.6) }
-    } else {
-        bg.darken(0.04)
-    }
 }
 
 fn header_toggle_button(
@@ -277,8 +269,8 @@ impl WorkspaceView {
         has_selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hairline = crate::views::design::subtle_hairline(cx);
-        let tab_bar_bg = tab_bar_background(cx);
+        let hairline = design::subtle_hairline(cx);
+        let tab_bar_bg = design::tab_bar_bg(cx);
         let (sidebar_icon, sidebar_tip) = if columns.tree_collapsed {
             (Icons::PanelLeftOpen, t!("workspace.show_sidebar").to_string())
         } else {
@@ -401,7 +393,14 @@ impl WorkspaceView {
                 .child(self.render_apart(columns.tree_collapsed && !show_tabs, cx))
                 .into_any_element()
         } else {
-            self.render_nothing_selected(columns.tree_collapsed, window, cx)
+            v_flex()
+                .size_full()
+                .bg(cx.theme().background)
+                .when(show_tabs, |column| {
+                    column.child(self.render_workspace_header(columns, false, cx))
+                })
+                .child(self.render_nothing_selected(columns.tree_collapsed, window, cx))
+                .into_any_element()
         };
 
         if columns.tree_collapsed {
@@ -419,6 +418,120 @@ impl WorkspaceView {
             .on_resize(cx.listener(|this, columns: &Entity<ResizableState>, window, cx| {
                 this.columns_resized(columns, window, cx)
             }))
+            .into_any_element()
+    }
+
+    /// F7: the opened tab, when it is in a window of its own.
+    fn apart_opened(&self, cx: &App) -> Option<ItemId> {
+        let state = self.state.read(cx);
+        state.opened().filter(|id| state.is_apart(id)).cloned()
+    }
+
+    /// F7: where the opened tab went, and the way back.
+    pub(super) fn render_apart(&self, show_expand: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.apart_opened(cx).unwrap_or_default();
+        let (show_id, back_id) = (id.clone(), id);
+        let state = self.state.clone();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("apart.here").to_string()),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("apart-show")
+                            .outline()
+                            .label(t!("apart.show").to_string())
+                            .on_click(move |_, window, cx| {
+                                crate::this_build::open_apart(state.clone(), show_id.clone(), window, cx)
+                            }),
+                    )
+                    .child(
+                        Button::new("apart-back")
+                            .primary()
+                            .label(t!("apart.back").to_string())
+                            .on_click(move |_, _, cx| crate::this_build::close_apart(&back_id, cx)),
+                    )
+                    .when(show_expand, |row| row.child(expand_sidebar_button())),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_nothing_selected(&self, tree_collapsed: bool, window: &Window, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let shortcuts: Vec<_> = [
+            (&NewApi as &dyn gpui_kit::Action, t!("workspace.new_api"), true),
+            (&NewFolder, t!("workspace.new_folder"), true),
+            (&PasteCurl, t!("import.paste_curl"), false),
+        ]
+        .into_iter()
+        .filter(|(_, _, new)| self.state.read(cx).editable() && (!new || crate::this_build::takes_new_keys()))
+        .filter_map(|(action, label, _)| {
+            let shortcut = Kbd::binding_for_action(action, Some(KEY_CONTEXT), window)?;
+            Some(
+                h_flex()
+                    .min_w(rems(16.5))
+                    .gap_4()
+                    .justify_between()
+                    .items_center()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(label.to_string())
+                    .child(shortcut),
+            )
+        })
+        .collect();
+        let state = self.state.read(cx);
+        let (title, hint) = if state.tree().is_empty() && state.editable() {
+            (t!("workspace.start_title"), t!("workspace.start_hint"))
+        } else {
+            (t!("workspace.nothing_selected"), t!("workspace.select_hint"))
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(cx.theme().background)
+            .justify_center()
+            .items_center()
+            .child(
+                v_flex().max_w(px(420.)).px_8().items_center().child(
+                    Empty::new()
+                        .header(
+                            EmptyHeader::new()
+                                .media(
+                                    EmptyMedia::new()
+                                        .with_variant(EmptyMediaVariant::Icon)
+                                        .child(Icon::new(IconName::FileText)),
+                                )
+                                .title(EmptyTitle::new().child(title.to_string()))
+                                .description(EmptyDescription::new().child(hint.to_string())),
+                        )
+                        .when(tree_collapsed || !shortcuts.is_empty(), |empty| {
+                            empty.content(
+                                EmptyContent::new().child(
+                                    v_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .when(tree_collapsed, |col| col.child(expand_sidebar_button()))
+                                        .when(!shortcuts.is_empty(), |col| {
+                                            col.child(v_flex().gap_2().children(shortcuts))
+                                        }),
+                                ),
+                            )
+                        }),
+                ),
+            )
             .into_any_element()
     }
 }

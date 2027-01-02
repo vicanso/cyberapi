@@ -19,16 +19,18 @@ use cyberapi_core::run::{self as rules, MAX_DELAY_MS, MAX_RETRIES, RunOptions};
 use cyberapi_core::run_plan::RunPlan;
 use cyberapi_service::StepResult;
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
-    ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px, rems, uniform_list,
+    ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, px, rems, uniform_list,
 };
 use rust_i18n::t;
 
@@ -88,6 +90,7 @@ struct RunView {
     error: Option<String>,
     /// D6: asking whether a run in production should start.
     confirming: bool,
+    results_scroll: UniformListScrollHandle,
     _observe: Subscription,
 }
 
@@ -120,6 +123,7 @@ impl RunView {
             plan_sub: None,
             error: None,
             confirming: false,
+            results_scroll: UniformListScrollHandle::new(),
             _observe: observe,
         }
     }
@@ -696,7 +700,7 @@ impl Render for RunView {
         if let Some(editor) = &self.editing_plan {
             return editor.clone().into_any_element();
         }
-        let border = cx.theme().border;
+        let border = design::subtle_hairline(cx);
         let running = self.run.read(cx).running();
         let empty = self.run.read(cx).planned().is_empty();
         let count = self.run.read(cx).results().len();
@@ -739,24 +743,36 @@ impl Render for RunView {
             })
             .child(self.render_action_section(running, empty, count, cx))
             .when(count > 0, |this| {
+                let list = uniform_list(
+                    "run-results",
+                    count,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let run = this.run.read(cx);
+                        let results = run.results().get(range.clone()).unwrap_or_default();
+                        results
+                            .iter()
+                            .zip(range)
+                            .map(|(result, index)| this.row(index, result, cx))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.results_scroll)
+                .with_sizing_behavior(ListSizingBehavior::Infer)
+                .max_h(rems(25.7));
                 this.child(
-                    div().border_t_1().border_color(border).pt_1().child(
-                        uniform_list(
-                            "run-results",
-                            count,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                let run = this.run.read(cx);
-                                let results = run.results().get(range.clone()).unwrap_or_default();
-                                results
-                                    .iter()
-                                    .zip(range)
-                                    .map(|(result, index)| this.row(index, result, cx))
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .with_sizing_behavior(ListSizingBehavior::Infer)
-                        .max_h(px(360.)),
-                    ),
+                    div()
+                        .relative()
+                        .overflow_hidden()
+                        .border_t_1()
+                        .border_color(border)
+                        .pt_1()
+                        .child(ScrollBounce::new("run-results-bounce", &self.results_scroll, list))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(Scrollbar::vertical(&self.results_scroll)),
+                        ),
                 )
             })
             .into_any_element()

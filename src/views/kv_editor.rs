@@ -911,7 +911,10 @@ impl KvEditor {
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(if is_required { warning } else { muted.opacity(0.35) })
             .when(!fixed_keys, |el| {
-                el.hover(|s| s.text_color(if is_required { warning } else { muted.opacity(0.8) }))
+                let wash = super::design::active_wash(cx);
+                el.rounded_sm()
+                    .hover(|s| s.text_color(if is_required { warning } else { muted.opacity(0.8) }))
+                    .active(move |s| s.bg(wash))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_required(index, cx)))
             })
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(req_tip.clone()).build(window, cx))

@@ -17,6 +17,7 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _, h_flex, v_flex,
@@ -24,7 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Render, SharedString, Styled as _, Subscription, Window, div, px, rems,
 };
 use rust_i18n::t;
 
@@ -384,9 +385,10 @@ fn format_utc_hm(ts: Timestamp) -> String {
 }
 
 impl Render for MonitorsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let (muted, border) = (theme.muted_foreground, design::subtle_hairline(cx));
+        let body_h = (window.bounds().size.height - px(180.)).clamp(px(300.), rems(35.7).to_pixels(theme.font_size));
         let state = self.monitors.read(cx);
         let tab = state.tab();
         let editable = state.editable(cx);
@@ -468,14 +470,14 @@ impl Render for MonitorsView {
 
         v_flex()
             .gap_3()
-            .h(px(500.))
+            .h(body_h)
             .child(tabs)
             .child(
                 div()
                     .id("monitors-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .pr_1()
                     .child(content),
             )

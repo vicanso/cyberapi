@@ -135,7 +135,6 @@ impl Render for PinsBar {
             secondary_foreground,
             muted_foreground,
             radius,
-            title_bar,
         ) = {
             let theme = cx.theme();
             (
@@ -149,14 +148,9 @@ impl Render for PinsBar {
                 theme.secondary_foreground,
                 theme.muted_foreground,
                 theme.radius,
-                theme.title_bar,
             )
         };
-        let fade_edge = if crate::views::design::translucent_active(cx) {
-            title_bar.opacity(0.96)
-        } else {
-            title_bar
-        };
+        let fade_edge = crate::views::design::pins_fade_edge(cx);
         let pin_icon_color = crate::views::design::vibrant_muted(cx);
         let pin_count = pinned.len();
         let drop_gap = self.drop_target.as_ref().and_then(|(target_id, after)| {
@@ -382,10 +376,10 @@ impl Render for PinsBar {
             .items_center()
             .child(row)
             .when(fade_left, |strip| {
-                strip.child(crate::views::design::edge_fade_mask(fade_edge, true, px(18.)))
+                strip.child(crate::views::design::edge_fade_mask(fade_edge, true, px(14.)))
             })
             .when(fade_right, |strip| {
-                strip.child(crate::views::design::edge_fade_mask(fade_edge, false, px(18.)))
+                strip.child(crate::views::design::edge_fade_mask(fade_edge, false, px(14.)))
             });
         h_flex()
             .flex_1()

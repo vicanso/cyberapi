@@ -412,7 +412,7 @@ impl AiActionDialog {
 }
 
 impl Render for AiActionDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_2p5()
             .child(self.render_header(cx))
@@ -427,7 +427,7 @@ impl Render for AiActionDialog {
                     )
                     .child(design::form_input(Input::new(&self.instruction))),
             )
-            .child(self.render_preview(cx))
+            .child(self.render_preview(window, cx))
             .child(self.render_controls(cx))
             .child(self.render_output(cx))
     }

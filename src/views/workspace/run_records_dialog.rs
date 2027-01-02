@@ -35,10 +35,10 @@ pub fn open_run_records_dialog(
 ) {
     let state = cx.new(|cx| RunRecordsState::new(workspace.clone(), initial_id, monitor, cx));
     let view = cx.new(|cx| RunRecordsView::new(workspace, state, cx));
-    open_side_drawer(window, cx, move |drawer, _, cx| {
+    open_side_drawer(window, cx, move |drawer, window, cx| {
         drawer
             .title(t!("run_records.title").to_string())
-            .width(rems(55.7).to_pixels(cx.theme().font_size))
+            .width(design::drawer_width(55.7, 640., 1000., window, cx))
             .scrollable(false)
             .child(view.clone())
             .footer(

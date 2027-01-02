@@ -25,10 +25,10 @@ pub fn open_global_history_dialog(window: &mut Window, cx: &mut App) {
     let state = cx.new(GlobalHistoryState::new);
     let view = cx.new(|cx| GlobalHistoryView::new(state, window, cx));
     let search = view.read(cx).search.clone();
-    open_side_drawer(window, cx, move |drawer, _, _| {
+    open_side_drawer(window, cx, move |drawer, window, cx| {
         drawer
             .title(t!("global_history.title").to_string())
-            .width(px(640.))
+            .width(design::drawer_width(45.7, 560., 840., window, cx))
             .scrollable(false)
             .child(view.clone())
             .footer(

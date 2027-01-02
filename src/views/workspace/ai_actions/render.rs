@@ -3,9 +3,11 @@
 use super::AiActionDialog;
 use super::prompt::{ActionKind, CandidateAssertion, describe_assertion};
 use crate::states::ApiState;
+use crate::views::design;
 use crate::views::workspace::ai_stream_view;
 use cyberapi_core::assertions::Assertion;
 use cyberapi_core::format;
+use gpui_kit::base::motion::{MotionReveal, spring};
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -21,7 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px, rems,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 use rust_i18n::t;
 use serde_json::Value;
@@ -73,15 +75,37 @@ impl AiActionDialog {
             .into_any_element()
     }
 
-    pub(super) fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.accent);
+        let wash = design::active_wash(cx);
         let bytes = self.prepared.preview_text().len();
         let icon = if self.preview_open {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
+        let target = if self.preview_open { 1.0_f32 } else { 0.0_f32 };
+        let raw_progress = spring("ai-preview-reveal", target, theme.motion.spring_control, window, cx).clamp(0.0, 1.0);
+        let progress = if self.preview_open {
+            raw_progress.max(f32::MIN_POSITIVE)
+        } else {
+            raw_progress
+        };
+        let editor = div()
+            .w_full()
+            .h(px(145.))
+            .border_t_1()
+            .border_color(border)
+            .opacity(progress)
+            .child(
+                Editor::new(&self.preview_editor)
+                    .w_full()
+                    .h_full()
+                    .bordered(false)
+                    .readonly(true),
+            )
+            .into_any_element();
 
         v_flex()
             .w_full()
@@ -96,6 +120,8 @@ impl AiActionDialog {
                     .py_1p5()
                     .gap_1p5()
                     .items_center()
+                    .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(wash))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.preview_open = !this.preview_open;
                         cx.notify();
@@ -105,20 +131,11 @@ impl AiActionDialog {
                         div()
                             .text_xs()
                             .text_color(muted)
+                            .font_features(design::tabular_nums())
                             .child(t!("ai.preview_toggle", bytes = bytes).to_string()),
                     ),
             )
-            .when(self.preview_open, |box_div| {
-                box_div.child(
-                    div().w_full().h(px(145.)).border_t_1().border_color(border).child(
-                        Editor::new(&self.preview_editor)
-                            .w_full()
-                            .h_full()
-                            .bordered(false)
-                            .readonly(true),
-                    ),
-                )
-            })
+            .child(MotionReveal::new("ai-preview-reveal-mask", progress, editor))
             .into_any_element()
     }
 

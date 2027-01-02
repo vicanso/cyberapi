@@ -10,12 +10,11 @@ use super::workspace::{
     TreeToggle,
 };
 use crate::this_build;
-use crate::views::open_side_drawer;
+use crate::views::{design, open_side_drawer};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     Action, AnyElement, App, AsKeystroke as _, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, px,
-    rems,
 };
 use rust_i18n::t;
 
@@ -26,10 +25,10 @@ fn row_height_for_font(font_size: Pixels) -> f32 {
 }
 
 pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
-    open_side_drawer(window, cx, |drawer, _, cx| {
+    open_side_drawer(window, cx, |drawer, window, cx| {
         drawer
             .title(t!("shortcuts.title").to_string())
-            .width(rems(30.).to_pixels(cx.theme().font_size))
+            .width(design::drawer_width(30., 380., 580., window, cx))
             .child(shortcuts(cx))
     });
 }

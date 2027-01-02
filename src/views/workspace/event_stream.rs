@@ -12,6 +12,7 @@ use cyberapi_core::ai_stream::AiStreamAggregator;
 use cyberapi_core::format;
 use cyberapi_core::response::HttpResponse;
 use cyberapi_core::sse::Event;
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -337,7 +338,7 @@ impl Render for EventStream {
             self.scroll.scroll_to_bottom();
         }
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let (muted, border) = (theme.muted_foreground, crate::views::design::subtle_hairline(cx));
         if count == 0 {
             let text = if live {
                 t!("response.events_waiting")
@@ -391,12 +392,18 @@ impl Render for EventStream {
             .children(toolbar)
             .child(header)
             .child(
-                div().flex_1().min_h_0().relative().child(list).child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .child(ScrollBounce::new("sse-events-bounce", &self.scroll, list))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
+                    ),
             )
             .when_some(self.picked.as_ref(), |this, picked| {
                 this.child(

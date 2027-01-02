@@ -149,8 +149,11 @@
     button:active:not(:disabled) { transform: none; }
   }
   @media (prefers-contrast: more) {
-    :root { --line: #71717a; }
+    :root { --line: #52525b; --muted: #3f3f46; }
     .card, .boot, .boot-track, input, button.ghost { border-width: 1.5px; }
+  }
+  @media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+    :root { --line: #a1a1aa; --muted: #d4d4d8; }
   }
   @media (prefers-reduced-transparency: reduce) {
     .card { backdrop-filter: none; -webkit-backdrop-filter: none; }

@@ -27,7 +27,7 @@ const CODE_TARGETS: [CodeTarget; 5] = [
 
 /// Half of the docs `ETag`. Bump it when the page markup changes so a
 /// conditional GET does not keep the previous HTML after a deploy.
-pub const RENDER: &str = "7";
+pub const RENDER: &str = "8";
 
 /// A schema table longer than this starts folded to the first rows.
 const SCHEMA_FOLD_AT: usize = 25;
@@ -1050,11 +1050,19 @@ tr.folded {{ display: none; }}
 }}
 @media (prefers-contrast: more) {{
   :root {{
-    --line: #737373;
-    --input: #737373;
+    --line: #525252;
+    --input: #525252;
+    --muted: #404040;
   }}
   .api-card, .search, .nav-tools button, .copy, .show-fields, .nav-toggle {{
     border-width: 1.5px;
+  }}
+}}
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {{
+  :root {{
+    --line: #a3a3a3;
+    --input: #a3a3a3;
+    --muted: #d4d4d8;
   }}
 }}
 @media (prefers-reduced-transparency: reduce) {{

@@ -83,20 +83,14 @@ use cyberapi_core::model::{Collection, HttpMethod};
 use cyberapi_core::send::unsent_body;
 use cyberapi_core::tree::ItemKind;
 use cyberapi_core::{CollectionId, ItemId};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::empty::{
-    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
-};
+use gpui_kit::component::button::{Button, ButtonVariant};
 use gpui_kit::component::input::Search;
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::ResizableState;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription,
-    WeakEntity, Window, div, px, rems,
+    App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable, Hsla, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
 };
 
 /// F6: how long a delete can be undone from its notice.
@@ -1097,118 +1091,6 @@ impl WorkspaceView {
     pub fn state(&self) -> &Entity<WorkspaceState> {
         &self.state
     }
-
-    /// F7: the opened tab, when it is in a window of its own.
-    fn apart_opened(&self, cx: &App) -> Option<ItemId> {
-        let state = self.state.read(cx);
-        state.opened().filter(|id| state.is_apart(id)).cloned()
-    }
-
-    /// F7: where the opened tab went, and the way back.
-    pub(super) fn render_apart(&self, show_expand: bool, cx: &mut Context<Self>) -> AnyElement {
-        let id = self.apart_opened(cx).unwrap_or_default();
-        let (show_id, back_id) = (id.clone(), id);
-        let state = self.state.clone();
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!("apart.here").to_string()),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("apart-show")
-                            .outline()
-                            .label(t!("apart.show").to_string())
-                            .on_click(move |_, window, cx| {
-                                crate::this_build::open_apart(state.clone(), show_id.clone(), window, cx)
-                            }),
-                    )
-                    .child(
-                        Button::new("apart-back")
-                            .primary()
-                            .label(t!("apart.back").to_string())
-                            .on_click(move |_, _, cx| crate::this_build::close_apart(&back_id, cx)),
-                    )
-                    .when(show_expand, |row| row.child(layout::expand_sidebar_button())),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn render_nothing_selected(&self, tree_collapsed: bool, window: &Window, cx: &App) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let shortcuts: Vec<_> = [
-            (&NewApi as &dyn gpui_kit::Action, t!("workspace.new_api"), true),
-            (&NewFolder, t!("workspace.new_folder"), true),
-            (&PasteCurl, t!("import.paste_curl"), false),
-        ]
-        .into_iter()
-        .filter(|(_, _, new)| self.state.read(cx).editable() && (!new || crate::this_build::takes_new_keys()))
-        .filter_map(|(action, label, _)| {
-            let shortcut = Kbd::binding_for_action(action, Some(KEY_CONTEXT), window)?;
-            Some(
-                h_flex()
-                    .min_w(rems(16.5))
-                    .gap_4()
-                    .justify_between()
-                    .items_center()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(label.to_string())
-                    .child(shortcut),
-            )
-        })
-        .collect();
-        let state = self.state.read(cx);
-        let (title, hint) = if state.tree().is_empty() && state.editable() {
-            (t!("workspace.start_title"), t!("workspace.start_hint"))
-        } else {
-            (t!("workspace.nothing_selected"), t!("workspace.select_hint"))
-        };
-        v_flex()
-            .size_full()
-            .bg(cx.theme().background)
-            .justify_center()
-            .items_center()
-            .child(
-                v_flex().max_w(px(420.)).px_8().items_center().child(
-                    Empty::new()
-                        .header(
-                            EmptyHeader::new()
-                                .media(
-                                    EmptyMedia::new()
-                                        .with_variant(EmptyMediaVariant::Icon)
-                                        .child(Icon::new(IconName::FileText)),
-                                )
-                                .title(EmptyTitle::new().child(title.to_string()))
-                                .description(EmptyDescription::new().child(hint.to_string())),
-                        )
-                        .when(tree_collapsed || !shortcuts.is_empty(), |empty| {
-                            empty.content(
-                                EmptyContent::new().child(
-                                    v_flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .when(tree_collapsed, |col| col.child(layout::expand_sidebar_button()))
-                                        .when(!shortcuts.is_empty(), |col| {
-                                            col.child(v_flex().gap_2().children(shortcuts))
-                                        }),
-                                ),
-                            )
-                        }),
-                ),
-            )
-            .into_any_element()
-    }
 }
 
 impl Focusable for WorkspaceView {
@@ -1292,9 +1174,9 @@ mod tests {
     use cyberapi_http::{HttpEngine, PreparedRequest, SendFuture};
     use cyberapi_service::Sender;
     use cyberapi_store::{MemoryStore, NewCollection};
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, v_flex};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, ClipboardItem, InputEvent as _, TestAppContext, div, size};
+    use gpui_kit::{AnyWindowHandle, ClipboardItem, InputEvent as _, TestAppContext, div, px, size};
     use std::sync::Arc;
 
     struct NoEngine;
@@ -2269,15 +2151,19 @@ mod tests {
         let view = view.expect("built");
         cx.run_until_parked();
 
-        // Empty-selection view: collapsing the sidebar hides TreePanel and
-        // surfaces the recovery button so users are never stranded.
+        // Empty-selection view: header stays aligned across columns with the
+        // persistent sidebar toggle; collapsing hides TreePanel and surfaces the
+        // recovery button so users are never stranded.
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("tree-new").is_some());
+            assert!(window.try_find("workspace-toggle-sidebar").is_some());
+            assert!(window.try_find("workspace-toggle-split").is_none());
             assert!(window.try_find("workspace-expand-sidebar").is_none());
             window.press("secondary-b", cx);
             window.render_frame(cx);
             assert!(window.try_find("tree-new").is_none());
+            assert!(window.try_find("workspace-toggle-sidebar").is_some());
             assert!(window.try_find("workspace-expand-sidebar").is_some());
             window.press("secondary-b", cx);
             window.render_frame(cx);

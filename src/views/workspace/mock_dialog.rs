@@ -9,11 +9,12 @@ use cyberapi_core::mock::Heard;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, rems,
 };
 use rust_i18n::t;
 
@@ -336,8 +337,8 @@ impl Render for MockView {
                                 .into_any_element(),
                             false => div()
                                 .id("mock-log")
-                                .max_h(px(260.))
-                                .overflow_y_scroll()
+                                .max_h(rems(18.5))
+                                .overflow_y_scrollbar()
                                 .child(v_flex().children(rows))
                                 .into_any_element(),
                         }),
@@ -360,7 +361,7 @@ mod tests {
     use cyberapi_store::{MemoryStore, NewCollection};
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, TestAppContext, size};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
     use std::sync::Arc;
 
     struct NoEngine;

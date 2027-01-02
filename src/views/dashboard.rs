@@ -19,6 +19,8 @@ use cyberapi_core::directory::Team;
 use cyberapi_core::model::Collection;
 use cyberapi_core::{CollectionId, TeamId, Timestamp};
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::base::ScrollBounce;
+use gpui_kit::base::motion::{MotionReveal, spring};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::empty::{
@@ -37,7 +39,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, px, rems,
 };
 use rust_i18n::t;
 use std::cell::{Cell, RefCell};
@@ -647,33 +649,74 @@ impl DashboardView {
                     let collections: Vec<Collection> = groups.into_iter().flat_map(|(_, list, _)| list).collect();
                     self.render_grid(&collections, &keyword, columns, now, cx)
                 } else {
-                    let mut sections = Vec::new();
-                    for (index, (name, collections, folded)) in groups.into_iter().enumerate() {
-                        let header = self.render_group_header(index, name, collections.len(), folded, cx);
-                        let grid = (!folded).then(|| self.render_grid(&collections, &keyword, columns, now, cx));
-                        sections.push(v_flex().gap_3().child(header).children(grid));
-                    }
-                    v_flex().gap_6().children(sections).into_any_element()
+                    self.render_grouped_sections(groups, &keyword, columns, now, window, cx)
                 };
+                let grid = div()
+                    .id("dashboard-grid")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.grid_scroll)
+                    .px_6()
+                    .pt_4()
+                    .pb_6()
+                    .child(body);
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("dashboard-grid")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.grid_scroll)
-                            .px_6()
-                            .pt_4()
-                            .pb_6()
-                            .child(body),
-                    )
+                    .overflow_hidden()
+                    .child(ScrollBounce::new("dashboard-grid-bounce", &self.grid_scroll, grid))
                     .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.grid_scroll)))
                     .into_any_element()
             }
         }
+    }
+
+    fn render_grouped_sections(
+        &self,
+        groups: Vec<(Option<String>, Vec<Collection>, bool)>,
+        keyword: &str,
+        columns: u16,
+        now: Timestamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let policy = cx.theme().motion.spring_control;
+        let mut sections = Vec::with_capacity(groups.len());
+        for (index, (name, collections, folded)) in groups.into_iter().enumerate() {
+            let group_key: SharedString = match &name {
+                Some(name) => format!("dashboard-group-reveal:{name}").into(),
+                None => "dashboard-group-reveal:__ungrouped".into(),
+            };
+            let target = if folded { 0.0_f32 } else { 1.0_f32 };
+            let raw_progress = spring(group_key.clone(), target, policy, window, cx).clamp(0.0, 1.0);
+            let progress = if !folded {
+                raw_progress.max(f32::MIN_POSITIVE)
+            } else {
+                raw_progress
+            };
+            let header = self.render_group_header(index, name, collections.len(), folded, cx);
+            let grid_inner = div()
+                .id(("dashboard-group-grid", index))
+                .test_support()
+                .px_3()
+                .pt_3()
+                .pb_2()
+                .opacity(progress)
+                .child(self.render_grid(&collections, keyword, columns, now, cx))
+                .into_any_element();
+            let reveal = div()
+                .mx(px(-12.))
+                .id(("dashboard-group-reveal-box", index))
+                .test_support()
+                .child(MotionReveal::new(
+                    SharedString::from(format!("{group_key}-mask")),
+                    progress,
+                    grid_inner,
+                ));
+            sections.push(v_flex().child(header).child(reveal));
+        }
+        v_flex().gap_4().children(sections).into_any_element()
     }
 
     fn render_grid(
@@ -718,8 +761,11 @@ impl DashboardView {
         let hover = theme.accent;
         let wash = crate::views::design::active_wash(cx);
         let radius = theme.radius;
+        let group_hover_id = SharedString::from(format!("dashboard-group-row-{index}"));
         h_flex()
             .id(("dashboard-group", index))
+            .group(group_hover_id.clone())
+            .test_support()
             .self_start()
             .min_h(rems(2.0))
             .gap_2()
@@ -745,7 +791,12 @@ impl DashboardView {
             .child(div().text_sm().font_semibold().child(label))
             .child(
                 div()
+                    .min_w(rems(1.35))
+                    .min_h(rems(1.35))
                     .px_1p5()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded_full()
                     .bg(theme.muted)
                     .text_xs()
@@ -758,6 +809,8 @@ impl DashboardView {
                     // The menu's own clicks must not fold or press-flash the group.
                     div()
                         .id(("dashboard-group-actions", index))
+                        .opacity(0.65)
+                        .group_hover(group_hover_id, |style| style.opacity(1.0))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -1000,5 +1053,132 @@ mod tests {
             let route = AppStore::global(cx).state().read(cx).route().clone();
             assert_eq!(route, crate::states::Route::Workspace(beta));
         });
+    }
+
+    #[gpui_kit::test]
+    async fn group_fold_animates_with_interruptible_spring_and_snaps_on_reduce_motion(cx: &mut TestAppContext) {
+        use cyberapi_core::prefs::AppPrefs;
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        let store = MemoryStore::new();
+        let storage = store.storage();
+        let alpha = storage
+            .collections()
+            .create(NewCollection {
+                name: "Alpha".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create alpha");
+
+        let mut project_groups = BTreeMap::new();
+        project_groups.insert(alpha.id.clone(), "Core".to_string());
+        let prefs = AppPrefs {
+            project_groups,
+            ..Default::default()
+        };
+        let engine: Arc<dyn HttpEngine> = Arc::new(StaticSpecEngine(b"{}"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::component::Theme::update(cx, crate::views::design::apply_motion_tokens);
+            bind_keys(cx);
+            AppStore::init(storage.clone(), engine, prefs, crate::Extras::default(), cx);
+        });
+
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                let dashboard = cx.new(|cx| DashboardView::new(window, cx));
+                Root::new(dashboard, window, cx)
+            })
+            .into();
+        cx.run_until_parked();
+
+        // Initially unfolded: complete measure pass and verify open height + no 1-frame collapse flash when starting to fold.
+        let full_height = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let reveal_box = window.find(("dashboard-group-reveal-box", 0usize)).bounds();
+                assert!(reveal_box.size.height > px(80.), "grid should be open: {reveal_box:?}");
+                assert!(window.try_find(("dashboard-group-grid", 0usize)).is_some());
+                // Click group header to fold and render immediately: must not collapse to 0px on frame 1.
+                window.click(("dashboard-group", 0usize), cx);
+                window.render_frame(cx);
+                let frame_one = window.find(("dashboard-group-reveal-box", 0usize)).bounds();
+                assert!(
+                    frame_one.size.height > px(0.),
+                    "fold start must not flash 0px on frame 1: {frame_one:?}"
+                );
+                reveal_box.size.height
+            })
+            .expect("open window");
+        cx.run_until_parked();
+
+        // Mid-flight after 80ms: height is partially collapsed (interruptible reveal).
+        cx.executor().advance_clock(Duration::from_millis(80));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let mid = window.find(("dashboard-group-reveal-box", 0usize)).bounds();
+            assert!(
+                mid.size.height > px(0.) && mid.size.height < full_height,
+                "expected mid-flight reveal height between 0 and {full_height:?}, got {:?}",
+                mid.size.height
+            );
+            // Reverse mid-flight back open!
+            window.click(("dashboard-group", 0usize), cx);
+            window.render_frame(cx);
+        })
+        .expect("mid-flight fold");
+        cx.run_until_parked();
+
+        // Settles open cleanly.
+        cx.executor().advance_clock(Duration::from_millis(450));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let reopened = window.find(("dashboard-group-reveal-box", 0usize)).bounds();
+            assert!(
+                (reopened.size.height - full_height).abs() < px(1.),
+                "expected settled open height near {full_height:?}, got {:?}",
+                reopened.size.height
+            );
+            // Fold to completion.
+            window.click(("dashboard-group", 0usize), cx);
+            window.render_frame(cx);
+        })
+        .expect("fold to completion");
+        cx.run_until_parked();
+
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let settled = window.find(("dashboard-group-reveal-box", 0usize)).bounds();
+            assert_eq!(settled.size.height, px(0.));
+            assert!(
+                window.try_find(("dashboard-group-grid", 0usize)).is_none(),
+                "settled folded group keeps child excluded from prepaint/hit-testing"
+            );
+        })
+        .expect("settled fold unmounted");
+
+        // Under reduce_motion(true), folding/unfolding snaps in a single frame.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, window, cx| {
+            window.click(("dashboard-group", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(("dashboard-group-reveal-box", 0usize)).bounds().size.height,
+                full_height
+            );
+            assert!(window.try_find(("dashboard-group-grid", 0usize)).is_some());
+            window.click(("dashboard-group", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(("dashboard-group-reveal-box", 0usize)).bounds().size.height,
+                px(0.)
+            );
+            assert!(window.try_find(("dashboard-group-grid", 0usize)).is_none());
+        })
+        .expect("reduce motion instant snap");
     }
 }
